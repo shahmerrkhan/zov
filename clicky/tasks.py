@@ -86,6 +86,7 @@ class BgTask:
     request: str
     target: object  # the WritingTarget of the window the user was in when they asked
     box: object = None  # the box that had focus there then (a Field), None when unknown
+    box_focus: str = "unknown"  # did a box have focus there then: "yes", "no", or "unknown" (couldn't be read)
     payload: object = None  # whatever the writer needs (the parsed prompt)
     # A follow-up to what Clicky typed before? Decided once, when the user asks, and kept here with
     # those earlier pieces: never re-read from whatever Clicky last typed in that window by the
@@ -117,6 +118,12 @@ class BgTask:
         if window_id is None:
             return None
         return window_id, getattr(self.box, "id", None)
+
+    def focus_note(self) -> str:
+        """For the log: whether a box had focus when the user asked: "yes (its kind)", "no" or "unknown"."""
+        if self.box is not None:
+            return f"yes ({getattr(self.box, 'role', '') or 'box'})"
+        return "no" if self.box_focus == "no" else "unknown"
 
 
 Write = Callable[[BgTask], Awaitable[str]]
@@ -151,7 +158,7 @@ class BackgroundTasks:
         self._max_tries, self._draft_gaps_s = max_tries, draft_gaps_s
         self._idle_needed_s, self._show_wait_s = idle_before_focus_s, show_wait_s
         self._tasks: list[BgTask] = []
-        self._typed_boxes: set[tuple] = set()  # boxes a background draft went into
+        self._typed_boxes: dict[tuple, str] = {}  # boxes a background draft went into -> the task that typed
         self._lock = asyncio.Lock()  # one delivery at a time
         self._closed = False
         self._held_at: float | None = None  # the reminder is open: no try starts, and the cap stands still
@@ -249,9 +256,10 @@ class BackgroundTasks:
         idle = self._idle_seconds()
         return idle is not None and idle >= self._idle_needed_s
 
-    def _box_taken(self, task: BgTask) -> bool:
+    def _box_taken(self, task: BgTask) -> str | None:
+        """The id of the task whose background draft went into this task's box, or None."""
         key = task.box_key()
-        return key is not None and key in self._typed_boxes
+        return None if key is None else self._typed_boxes.get(key)
 
     async def _run(self, task: BgTask) -> None:
         started = self._clock()
@@ -378,7 +386,11 @@ class BackgroundTasks:
             if not announced:
                 self._announce(task)
                 announced = True
-            if self._box_taken(task):
+            other = self._box_taken(task)
+            if other is not None:
+                # Ids and a kind only, never text: did a box have focus when the user asked?
+                logger.info("background: task %s: box_taken; the box focused when asked: %s; same window as task %s",
+                            task.id, task.focus_note(), other)
                 await self._end_untyped(task, "another background draft was already typed into that box", "box_taken")
                 return
             if task.typing_started:  # can't happen twice: a delivery that reached typing is never retried
@@ -404,7 +416,7 @@ class BackgroundTasks:
             if result.outcome == TYPED:
                 key = task.box_key()
                 if key is not None:
-                    self._typed_boxes.add(key)
+                    self._typed_boxes[key] = task.id
                 task.state = DONE
                 return
             if result.outcome == FINAL or task.typing_started:

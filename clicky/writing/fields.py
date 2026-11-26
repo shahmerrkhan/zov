@@ -101,6 +101,15 @@ TYPE, ADD_START, ADD_END, REPLACE = "type", "add_start", "add_end", "replace"
 REWRITE = "rewrite"  # a follow-up: the text Clicky typed last time in that box, swapped for a new version
 ACTIONS = (TYPE, ADD_START, ADD_END, REPLACE, REWRITE)
 NAME_SLOT = "{MY_NAME}"  # where the user's own name goes (filled in by Clicky)
+CHECK_THINKING_LEVEL = "low"  # every where-to-type request
+# Why the model answered "unsure" or "stop", as a code for the log (the reply's "reason").
+REASONS = ("no_box", "box_hidden", "wrong_place", "needs_open", "page_blocked", "box_has_text",
+           "draft_mismatch", "unsure_which", "other")
+NO_REASON = "none"  # no reason given, or one that isn't on the list
+# How one request of the check ended, for the log (`RequestLog`).
+WON, LOST, TIMED_OUT, UNREADABLE, NOT_USED = "won", "lost (cancelled)", "timed out", "unreadable", "not used"
+# The accessibility helper's answer when no editable box has focus (atspi_helper._focused_field).
+NO_FOCUSED_BOX = "no focused text field found"
 
 # The bubble text when nothing could be typed (the draft follows it).
 FAILED_TEXT = "Couldn't find a suitable place to type or paste the text in. Here is what you can type in it:"
@@ -154,6 +163,7 @@ status:
 - "go": you know where everything goes.
 - "unsure": you can't tell which box is meant. still give the steps, without "box" or "point".
 - "stop": existing text would have to change unasked, or this can't be done here. "why": one short sentence for the user.
+- with "unsure" or "stop" also give "reason", exactly one of: "no_box" (the window has no box for this text), "box_hidden" (the box exists but can't be seen or reached now), "wrong_place" (this window isn't the place for it), "needs_open" (something has to be opened or pressed first), "page_blocked" (a sign-in, captcha or similar page), "box_has_text" (text already there would have to change), "draft_mismatch" (the draft doesn't fit the boxes here), "unsure_which" (more than one box could be meant), "other".
 
 "name_on_screen": the user's own name if the screen clearly shows it (the signed-in account, a "from" line), else null.
 
@@ -312,6 +322,7 @@ class CheckResult:
     # Quick-reply buttons for when Clicky asks the user something: (label, what it means). Pressing
     # one only sends its label as the user's answer; nothing on the page is ever pressed.
     replies: list[tuple[str, str]] = dc_field(default_factory=list)
+    reason: str = NO_REASON  # the model's reason code with "unsure" or "stop" (REASONS); for the log only
 
 
 Capture = Callable[[], Awaitable[list[CapturedScreen]]]
@@ -355,6 +366,20 @@ async def focused_field(pid: int) -> Field | None:
         return _field_from(result["field"])
     except (TypeError, ValueError):
         return None
+
+
+async def focus_when_asked(pid: int | None) -> tuple[Field | None, str]:
+    """The editable box that has focus right now, and whether a box had focus: "yes", "no" (the
+    app was read and no box has focus) or "unknown" (it couldn't be read)."""
+    if pid is None:
+        return None, "unknown"
+    result = await atspi("focused", pid)
+    if result.get("ok") and isinstance(result.get("field"), dict):
+        try:
+            return _field_from(result["field"]), "yes"
+        except (TypeError, ValueError):
+            return None, "unknown"
+    return None, "no" if result.get("why") == NO_FOCUSED_BOX else "unknown"
 
 
 def _normalized(screens: list[CapturedScreen], gx: int, gy: int) -> str:
@@ -593,8 +618,8 @@ def read_reply(
     """The model's answer as a result, or None when it's unreadable (the next model is asked).
 
     "open", "focus" and "blocked" count only with `acting` (the tray switch on); without it
-    they are unreadable, as before. The optional extras (`steps_left`, `label`, `replies`) never make an answer
-    unreadable: one that isn't exactly as asked is dropped and the rest of the answer stands.
+    they are unreadable, as before. The optional extras (`steps_left`, `label`, `replies`, `reason`) never
+    make an answer unreadable: one that isn't exactly as asked is dropped and the rest of the answer stands.
     """
     data = _json_object(reply)
     if data is None:
@@ -604,7 +629,13 @@ def read_reply(
         result.steps_left = valid_hints(data.get("steps_left"))
         result.label = task_label(data.get("label"))
         result.replies = quick_replies(data.get("replies"))
+        result.reason = reason_code(data.get("reason"))
     return result
+
+
+def reason_code(value: object) -> str:
+    """The reply's "reason" when it is one of REASONS, otherwise "none"."""
+    return value if isinstance(value, str) and value in REASONS else NO_REASON
 
 
 DONE, NOT_NOW, SKIP_NAME, USE_SCREEN_NAME = "done", "not now", "skip name", "use the name on screen"
@@ -733,6 +764,38 @@ def _note_failure(
     logger.warning("where-to-type check by %s%s failed: %s", model, copy, describe_error(exc, timeout_s))
 
 
+class RequestLog:
+    """Numbers the requests of one check and logs how each one ended: its role, the thinking
+    level, when it was sent, how long it took, the reply's length and the reason code. Never
+    any text from the reply, the draft or a box."""
+
+    def __init__(self, thinking: str = CHECK_THINKING_LEVEL) -> None:
+        self.thinking, self.count, self._start = thinking, 0, None
+
+    def sent(self, role: str) -> tuple[int, str, float]:
+        now = asyncio.get_running_loop().time()
+        if self._start is None:
+            self._start = now
+        self.count += 1
+        return self.count, role, now
+
+    def ended(self, sent: tuple[int, str, float], outcome: str, reply: object = None, reason: str = NO_REASON) -> None:
+        number, role, at = sent
+        logger.info(
+            "where-to-type: request %d (%s, thinking %s) sent at %.1f s: %s after %.1f s, %d characters, reason %s",
+            number, role, self.thinking, at - (self._start or at), outcome,
+            asyncio.get_running_loop().time() - at, len(reply) if isinstance(reply, str) else 0, reason,
+        )
+
+
+def failure_outcome(exc: BaseException) -> str:
+    """How a failed request ended, for the request log: timed out, busy, rate-limited or error."""
+    if isinstance(exc, TimeoutError):
+        return TIMED_OUT
+    kind = classify_error(exc)
+    return "busy" if kind == GeminiErrorKind.BUSY else "rate-limited" if kind == GeminiErrorKind.RATE_LIMITED else "error"
+
+
 # Failures a second identical request may get past; a daily limit, a bad key, an unknown model
 # or a bad request can't be helped by asking again.
 _TEMPORARY = (GeminiErrorKind.BUSY, GeminiErrorKind.RATE_LIMITED)
@@ -747,23 +810,34 @@ def _note_unreadable(model: str, reply: str, copy: str = "") -> None:
     logger.warning("where-to-type check by %s%s: unreadable reply (%d characters)", model, copy, len(reply or ""))
 
 
-async def _single(ask: Ask, read: Read, model: str, timeout_s: float, limits: DailyLimits) -> CheckResult | None:
+async def _single(
+    ask: Ask, read: Read, model: str, timeout_s: float, limits: DailyLimits,
+    log: RequestLog | None = None, role: str = "",
+) -> CheckResult | None:
     """One request under its timer: the plan, or None (failed, too slow or unreadable)."""
+    log = log or RequestLog()
+    sent = log.sent(role or model)
     try:
         reply = await asyncio.wait_for(ask(), timeout=timeout_s)
     except asyncio.CancelledError:
+        log.ended(sent, LOST)
         raise
     except Exception as exc:  # noqa: BLE001 - the next stage, then the click wait
         _note_failure(model, exc, limits, timeout_s=timeout_s)
+        log.ended(sent, failure_outcome(exc))
         return None
     result = read(reply)
     if result is None:
         _note_unreadable(model, reply)
+        log.ended(sent, UNREADABLE, reply)
+    else:
+        log.ended(sent, WON, reply, result.reason)
     return result
 
 
 async def _race(
-    ask: Ask, read: Read, model: str, timeout_s: float, second_at_s: float, limits: DailyLimits
+    ask: Ask, read: Read, model: str, timeout_s: float, second_at_s: float, limits: DailyLimits,
+    log: RequestLog | None = None, role: str = "",
 ) -> CheckResult | None:
     """The fast stage: request 1 at once; the same request 2 at `second_at_s` if 1 hasn't answered yet.
 
@@ -775,11 +849,17 @@ async def _race(
     key, unknown model, bad request) ends the stage, since asking again can't help.
     Request 2 is sent at most once, never after the timer, and never when the model is
     remembered as daily-limited by then. Cancelling (Esc, bubble closed) cancels both.
+    Every request's ending is logged (`RequestLog`), the loser's and a timed-out one's too.
     """
     loop = asyncio.get_running_loop()
     start = loop.time()
     deadline = start + timeout_s
-    running: dict[asyncio.Future, int] = {asyncio.ensure_future(ask()): 1}
+    log = log or RequestLog()
+    role = role or model
+    first = asyncio.ensure_future(ask())
+    running: dict[asyncio.Future, int] = {first: 1}
+    sent_as = {first: log.sent(role)}
+    left_as = LOST  # how a request still running at the end is logged
     second_sent = second_at_s >= timeout_s  # no room for a second request
     try:
         while running:
@@ -791,18 +871,22 @@ async def _race(
             for task in sorted(done, key=lambda t: running[t]):  # together: request 1 first
                 copy = running.pop(task)
                 label = f" (request {copy})"
+                sent = sent_as.pop(task)
                 exc = task.exception()
                 if exc is not None:
                     _note_failure(model, exc, limits, label)
+                    log.ended(sent, failure_outcome(exc))
                     worth_asking_again = _temporary(exc)
                     continue
                 reply = task.result()
                 result = read(reply)
                 if result is None:
                     _note_unreadable(model, reply, label)
+                    log.ended(sent, UNREADABLE, reply)
                     worth_asking_again = True
                     continue
                 logger.info("where-to-type: request %d answered first, after %.1f s", copy, loop.time() - start)
+                log.ended(sent, WON, reply, result.reason)
                 return result
             if done:
                 if running or second_sent:
@@ -815,6 +899,7 @@ async def _race(
                 # Nothing came back and request 2 is already out: the only wake-up left is the
                 # deadline (even when the timer fires a hair early), so this is the timeout.
                 logger.warning("where-to-type check by %s: no usable plan within %g s", model, timeout_s)
+                left_as = TIMED_OUT
                 return None
             else:
                 why = f"after {second_at_s:g} s with no answer"
@@ -822,11 +907,14 @@ async def _race(
             if limits.is_daily_limited(model):
                 continue
             logger.info("where-to-type: the same request is sent again, %s", why)
-            running[asyncio.ensure_future(ask())] = 2
+            second = asyncio.ensure_future(ask())
+            running[second] = 2
+            sent_as[second] = log.sent(role)
         return None
     finally:
         for task in running:
             task.cancel()
+            log.ended(sent_as[task], left_as)  # its reply, if one came, is never read
         if running:
             await asyncio.gather(*running, return_exceptions=True)
 
@@ -888,22 +976,28 @@ async def _unless_browser(work: Awaitable[CheckResult | None], pending: asyncio.
 
 
 async def _text_only(
-    ask: Ask, fields: list[Field], name_known: bool, model: str, timeout_s: float, limits: DailyLimits
+    ask: Ask, fields: list[Field], name_known: bool, model: str, timeout_s: float, limits: DailyLimits,
+    log: RequestLog | None = None, role: str = "fast, text only",
 ) -> CheckResult | None:
     """The easy case: one request without the screenshot. A "go" or "stop" plan, or None (the screenshot is needed)."""
     loop = asyncio.get_running_loop()
     start = loop.time()
     outcome = ""
+    log = log or RequestLog()
+    sent = log.sent(role)
     try:
         reply = await asyncio.wait_for(ask(), timeout=timeout_s)
     except asyncio.CancelledError:
+        log.ended(sent, LOST)
         raise
     except Exception as exc:  # noqa: BLE001 - the screenshot request next
         _note_failure(model, exc, limits, " (text only)", timeout_s)
+        log.ended(sent, failure_outcome(exc))
         outcome = "failed"
     else:
         data = _json_object(reply or "")
         result = read_reply(reply, fields, [])
+        reason = result.reason if result is not None else NO_REASON
         if data is not None and data.get("status") in (NEED_SCREEN, OPEN, FOCUS, BLOCKED):
             outcome = "need the screen"
         elif result is None:
@@ -916,7 +1010,9 @@ async def _text_only(
         else:
             result.name_on_screen, result.text_only = None, True
             logger.info("where-to-type: text only: %s after %.1f s", result.status, loop.time() - start)
+            log.ended(sent, WON, reply, reason)
             return result
+        log.ended(sent, UNREADABLE if outcome == "unreadable" else NOT_USED, reply, reason)
     logger.info(
         "where-to-type: text only: %s after %.1f s, so the screenshot is taken", outcome, loop.time() - start
     )
@@ -975,16 +1071,26 @@ async def check_plan(
 async def _buttons_for(
     acting: ActingContext | None, fields: list[Field], pid: int, always: bool = False
 ) -> list[Button]:
-    if acting is None or acting.buttons_of is None or not (always or needs_buttons(fields)):
+    """The window's buttons for the prompt, when they are needed. The log says whether they were
+    listed and why (never a button's name), and whether the cap was reached."""
+    if acting is None or acting.buttons_of is None:
+        logger.info("where-to-type: buttons not listed (acting off)")
         return []
+    if not (always or needs_buttons(fields)):
+        why_not = "a box has focus" if any(f.focused for f in fields) else "an empty multi-line box exists"
+        logger.info("where-to-type: buttons not listed (%s)", why_not)
+        return []
+    why = "asked again with the buttons" if always else "no box to write in"
     try:
-        found = await acting.buttons_of(pid)
+        found = list(await acting.buttons_of(pid) or [])
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - no buttons: the check still runs
         logger.info("where-to-type: couldn't list buttons: %s", exc)
-        return []
-    return list(found or [])[:BUTTON_LIMIT]
+        found = []
+    logger.info("where-to-type: buttons listed (%s): %d buttons listed, cap %d reached: %s", why,
+                min(len(found), BUTTON_LIMIT), BUTTON_LIMIT, "yes" if len(found) >= BUTTON_LIMIT else "no")
+    return found[:BUTTON_LIMIT]
 
 
 async def _check_plan(
@@ -1014,8 +1120,11 @@ async def _check_plan(
 
     def ask_with(request_obj: GeminiRequest, system_prompt: str, model: str) -> Ask:
         return lambda: client.generate_text(
-            request_obj, system_prompt, model, thinking_level="low", max_output_tokens=max_output_tokens
+            request_obj, system_prompt, model, thinking_level=CHECK_THINKING_LEVEL,
+            max_output_tokens=max_output_tokens,
         )
+
+    requests = RequestLog(CHECK_THINKING_LEVEL)  # every request of this check, numbered in the order sent
 
     not_easy = easy_case(target, fields, earlier, browser_check)
     if not not_easy and with_buttons:
@@ -1031,7 +1140,7 @@ async def _check_plan(
         text_request = GeminiRequest(user_prompt=_prompt(draft, request, target, fields, [], earlier))
         result = await _unless_browser(_text_only(
             ask_with(text_request, PLAN_SYSTEM_PROMPT + TEXT_ONLY_PROMPT, fast_model),
-            fields, name_known, fast_model, min(text_only_timeout_s, left()), limits,
+            fields, name_known, fast_model, min(text_only_timeout_s, left()), limits, requests,
         ), pending)
         if result is not None:
             result.decided_by, result.fields, result.focused = "fast, text only", fields, focused
@@ -1054,9 +1163,6 @@ async def _check_plan(
         return CheckResult(FAILED, why="couldn't take a screenshot")
     logger.info("where-to-type: screenshot (%d KB) and buttons ready in %.2f s",
                 sum(len(s.image_data) for s in screens) // 1024, loop.time() - shot_started)
-    if buttons:
-        why_listed = "asked again with the buttons" if with_buttons else "no box to write in yet"
-        logger.info("where-to-type: %d buttons listed (%s)", len(buttons), why_listed)
     images = [LabeledImage(data=s.image_data, label=s.label_for_model()) for s in screens]
     # The re-ask: the model may point at a button it sees when accessibility doesn't list it
     # (an app that shows accessibility nothing gets "none could be read" instead of a list).
@@ -1093,9 +1199,9 @@ async def _check_plan(
         asked = True
         ask = ask_with(request_obj, system_prompt, model)
         if role == "fast":
-            result = await _race(ask, read, model, timeout_s, second_request_s, limits)
+            result = await _race(ask, read, model, timeout_s, second_request_s, limits, requests, role)
         else:
-            result = await _single(ask, read, model, timeout_s, limits)
+            result = await _single(ask, read, model, timeout_s, limits, requests, role)
         if result is None:
             continue
         if result.status == UNSURE and not result.steps:

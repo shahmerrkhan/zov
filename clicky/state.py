@@ -104,6 +104,7 @@ from .writing.fields import (
     check_plan,
     click_wait_result,
     earlier_for,
+    focus_when_asked,
     focused_field,
     task_label,
     replies_for,
@@ -119,6 +120,7 @@ from .writing.fields import (
 )
 from .writing.fill import (
     WAIT_S,
+    FOREGROUND,
     FillOutcome,
     click_wait,
     is_done,
@@ -1675,9 +1677,9 @@ class CompanionStateMachine(QObject):
         kept on the task (`follow_up`, `earlier`) and never worked out again at delivery.
         """
         try:
-            task.box = await focused_field(task.target.pid)
+            task.box, task.box_focus = await focus_when_asked(task.target.pid)
         except Exception:  # noqa: BLE001 - unknown box: the window alone is the key
-            task.box = None
+            task.box, task.box_focus = None, "unknown"
         found = False
         if typed_before:
             try:
@@ -2026,6 +2028,7 @@ class CompanionStateMachine(QObject):
                 raise _Handoff
 
         with_buttons = False  # the one re-ask of a check, with the window's buttons listed
+        follow_up_logged = False  # the foreground's follow-up check line: logged once, at the first check
         while True:
             handoff_point()
             if job is not None:
@@ -2062,6 +2065,19 @@ class CompanionStateMachine(QObject):
                     job.label = result.label
                 if bg is not None:
                     bg.label = result.label
+            if bg is None and not follow_up_logged:
+                # For the log only (nothing is decided by it): how many of the earlier pieces are
+                # still in one of the boxes this check listed.
+                follow_up_logged = True
+                if earlier:
+                    still = sum(
+                        1 for e in earlier
+                        if e.box is not None and any(
+                            e.box.same_box(f) and f.text and find_span(f.text, e.text) is not None
+                            for f in result.fields)
+                    )
+                    logger.info("where-to-type: follow-up check: %d earlier piece(s), %d still in a box -> %s",
+                                len(earlier), still, "follow-up" if still else "not a follow-up")
             if job is not None:
                 job.progress.finish(stages.CHECK)
                 job.progress.set_left(result.steps_left)  # a hint: changes the percent only
@@ -2181,7 +2197,8 @@ class CompanionStateMachine(QObject):
             task.typing_started = True  # right before the first character: never delivered a second time
             self._save_tasks()  # on disk before anything is typed: a crash now never leads to a second typing
 
-        status = await self._type_checked(task.draft, task.request, target, result, earlier=earlier, on_typing=typing_starts)
+        status = await self._type_checked(task.draft, task.request, target, result, earlier=earlier,
+                                          on_typing=typing_starts, asked_box=task.box)
         typed = status == TYPED_STATUS
         return Delivery(TYPED if typed else FINAL, "" if typed else "it wasn't typed in full", "typed" if typed else "not_typed")
 
@@ -2310,11 +2327,13 @@ class CompanionStateMachine(QObject):
         self, draft: str, request: str, target: WritingTarget | None, result: CheckResult,
         earlier: list[Earlier] | None = None,
         on_typing: Callable[[], None] | None = None,
+        asked_box: object = FOREGROUND,
     ) -> str | None:
         """The check said where to type (or why not): the safety rules (fill.py), then typing.
 
         `earlier`: what this request is a follow-up to. None: whatever Clicky typed last in that
         window (the foreground); a background task hands in what it noted when the user asked.
+        `asked_box`: a background task's box that had focus when the user asked (for the log only).
         `on_typing`: called once, right before the first character can be typed."""
         if earlier is None:
             earlier = self._earlier_in(target)
@@ -2362,7 +2381,7 @@ class CompanionStateMachine(QObject):
                     on_typing()  # Esc is held and the rules passed: typing starts now
                 return run_steps(
                     target, steps, self._typer.type_draft, cancel, self._typer.activate, self._move_to_clear,
-                    earlier, self._typer.rewrite_part,
+                    earlier, self._typer.rewrite_part, asked_box,
                 )
 
             outcome = await self._with_esc_grab(

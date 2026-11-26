@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 
+from ..logsafe import log_name
 from .blank import holds_only_objects, is_empty
 from .fields import (
     ADD_END,
@@ -235,6 +236,28 @@ class FillOutcome:
         return not self.rest and not self.why and not self.stopped
 
 
+# `run_steps(asked_box=...)`: not a background task, so which box had focus when the user asked
+# isn't recorded and the typed-box line leaves that part out.
+FOREGROUND = object()
+
+
+def typed_line(typed: Typed, asked_box: object = FOREGROUND) -> str:
+    """For the log, one line per box typed into: its kind, its name when that is made of plain
+    interface words (logsafe.py), how many characters and how. Never the text. A background task
+    (`asked_box`: the box that had focus when the user asked, None when none was recorded) also
+    says whether that is the box typed into."""
+    box = typed.box
+    line = (f"fill: typed into a {(box.role if box is not None else '') or 'box'} named {log_name(typed.label)}, "
+            f"{typed.result.typed_chars} characters, by {typed.result.method or 'no method'}")
+    if asked_box is FOREGROUND:
+        return line
+    if asked_box is None:
+        focus = "none"
+    else:
+        focus = "same" if box is not None and box.same_box(asked_box) else "other"
+    return f"{line}; the box focused when asked: {focus}"
+
+
 Move = Callable[[WritingTarget, Place], Awaitable[tuple[bool, str, Field | None]]]
 TypeText = Callable[[WritingTarget, str, asyncio.Event, str], Awaitable[TypeResult]]  # DraftTyper.type_draft
 Rewrite = Callable[[WritingTarget, str, str, asyncio.Event], Awaitable[TypeResult]]  # DraftTyper.rewrite_part
@@ -249,9 +272,17 @@ async def run_steps(
     move: Move = move_to,
     earlier: list[Earlier] = (),
     rewrite: Rewrite | None = None,
+    asked_box: object = FOREGROUND,
 ) -> FillOutcome:
-    """Type each piece into its box, in order. Stops at the first piece that can't be typed safely."""
+    """Type each piece into its box, in order. Stops at the first piece that can't be typed safely.
+
+    `asked_box`: a background task hands in the box that had focus when the user asked (for the log only)."""
     outcome = FillOutcome()
+
+    def note(typed: Typed) -> None:
+        outcome.typed.append(typed)
+        logger.info("%s", typed_line(typed, asked_box))
+
     for index, step in enumerate(steps):
         label = place_label(step.place)
 
@@ -295,11 +326,11 @@ async def run_steps(
             result = await type_text(target, with_gap(step, box), cancel, WHERE[step.do])
         if result.stopped or not result.typed or result.why_not:
             if result.typed_chars:
-                outcome.typed.append(Typed(step, label, box, result))
+                note(Typed(step, label, box, result))
             if result.stopped:
                 return stop("", stopped=True)
             return stop(f"{result.why_not or 'nothing could be typed'} (in {label})", code="typing_failed")
-        outcome.typed.append(Typed(step, label, box, result))
+        note(Typed(step, label, box, result))
     return outcome
 
 
