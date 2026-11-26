@@ -120,6 +120,8 @@ ja: 支払う | 支払い | お支払い | 購入 | 今すぐ購入 | 注文 | �
 ko: 결제 | 지불 | 구매 | 바로 구매 | 주문 | 주문하기 | 장바구니 담기 | 장바구니에 추가 | 기부 | 구독 | 구독 취소 | 송금 | 이체 | 출금 | 입금 | 충전 | 판매 | 예약
 tl: magbayad | bilhin | bumili | mag-order | idagdag sa cart | mag-donate | mag-subscribe | ilipat | mag-withdraw
 sw: lipa | nunua | agiza | ongeza kwenye kikapu | changia | jisajili | hamisha | toa pesa
+# Nouns of short English words above (a short word matches only itself and its -s, -ed, -ing forms):
+en: donation | submission | deletion | removal | renewal | savings | investment | payee | buyer
 
 # --- Delete, remove, discard, trash, archive, block, report, leave ---------------
 en: delete | remove | discard | trash | move to trash | bin | archive | erase | clear | clear all | wipe | purge | empty trash | destroy | uninstall | block | report | report spam | mark as spam | spam | leave | leave group | unfriend | unfollow | deactivate | close account | reset | revoke | disconnect | unlink | overwrite | replace all | kick | ban | dismiss
