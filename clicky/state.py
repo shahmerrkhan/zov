@@ -1668,7 +1668,7 @@ class CompanionStateMachine(QObject):
         return True
 
     async def _note_background_window(self, task: BgTask, typed_before: list[Earlier]) -> None:
-        """What the window held when the user asked: which box had focus (for "two tasks, one box"),
+        """What the window held when the user asked: which box had focus (for the log),
         and whether this request is a follow-up to what Clicky typed there before.
 
         It is a follow-up only when that earlier text is still in one of the window's boxes right
@@ -2183,6 +2183,16 @@ class CompanionStateMachine(QObject):
         if result.status in (FAILED, UNSURE):
             # No box for it right now: nothing was typed, so it can be tried again later.
             return Delivery(RETRY, result.why or "the box for it couldn't be found", f"check_{result.status}")
+        # Two background drafts never go into the same box. Now that the plan says which boxes this
+        # one is for, each is looked up among the boxes earlier background drafts were typed into.
+        for step in result.steps:
+            place = step.place
+            other = None if place is None else self._tasks.taken_by(target.window_id, place.field, place.point)
+            if other is not None:
+                # Ids and a kind only, never text: did a box have focus when the user asked?
+                logger.info("background: task %s: box_taken; the box focused when asked: %s; same window as task %s",
+                            task.id, task.focus_note(), other)
+                return Delivery(GIVE_UP, "another background draft was already typed into that box", "box_taken")
         steps, rule, why = self._vetted(result, task.request, task.draft, earlier)
         if rule == "model_said_stop":
             # The model's own "stop" is a failed try: the screen may be different next time.
@@ -2197,10 +2207,12 @@ class CompanionStateMachine(QObject):
             task.typing_started = True  # right before the first character: never delivered a second time
             self._save_tasks()  # on disk before anything is typed: a crash now never leads to a second typing
 
+        typed_into: list[tuple[int, Field]] = []  # this run's typed pieces only (never `_last_fill`)
         status = await self._type_checked(task.draft, task.request, target, result, earlier=earlier,
-                                          on_typing=typing_starts, asked_box=task.box)
+                                          on_typing=typing_starts, asked_box=task.box, typed_into=typed_into)
         typed = status == TYPED_STATUS
-        return Delivery(TYPED if typed else FINAL, "" if typed else "it wasn't typed in full", "typed" if typed else "not_typed")
+        return Delivery(TYPED if typed else FINAL, "" if typed else "it wasn't typed in full",
+                        "typed" if typed else "not_typed", boxes=typed_into if typed else [])
 
     async def _act_step(
         self, act: ActTask, actor: Actor, result: CheckResult, target: WritingTarget, acting: ActingContext
@@ -2328,12 +2340,14 @@ class CompanionStateMachine(QObject):
         earlier: list[Earlier] | None = None,
         on_typing: Callable[[], None] | None = None,
         asked_box: object = FOREGROUND,
+        typed_into: list | None = None,
     ) -> str | None:
         """The check said where to type (or why not): the safety rules (fill.py), then typing.
 
         `earlier`: what this request is a follow-up to. None: whatever Clicky typed last in that
         window (the foreground); a background task hands in what it noted when the user asked.
         `asked_box`: a background task's box that had focus when the user asked (for the log only).
+        `typed_into`: filled with the (window id, box) of every piece typed in this run.
         `on_typing`: called once, right before the first character can be typed."""
         if earlier is None:
             earlier = self._earlier_in(target)
@@ -2396,6 +2410,8 @@ class CompanionStateMachine(QObject):
                 ", ".join(methods) or "no method", sum(t.result.typed_chars for t in outcome.typed),
                 time.monotonic() - fill_started, "complete" if outcome.complete else outcome.code or "stopped",
             )
+            if typed_into is not None:
+                typed_into += [(target.window_id, t.box) for t in outcome.typed if t.box is not None]
             status = await self._report_fill(outcome, result, target, earlier)
             acted = self._act_task is not None and self._act_task.steps_used > 0
             service = service_for(target.app_class, target.title)

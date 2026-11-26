@@ -26,6 +26,8 @@ Rules, all in this file so they can be tested with fakes:
   - Gemini failing to write the draft is tried again up to len(DRAFT_GAPS_S) times, with those
     pauses. These are not delivery tries. If every one fails, the bubble says so.
   - Two tasks never type into the same box: the second one's draft goes to the bubble instead.
+    "The same box" is the box a task really typed into (same window, same place on screen),
+    recorded when its draft is typed and looked up once the next task's plan is known (`taken_by`).
   - While Clicky reminds the user of an unfinished task (`hold` / `release`), no try starts and
     the cap stands still.
   - Cancelled or quit: nothing more is typed.
@@ -79,6 +81,8 @@ class Delivery:
     outcome: str
     why: str = ""
     code: str = ""  # for the log
+    # TYPED: the (window id, box) pairs typed into in this very run, never boxes from an older run.
+    boxes: list = field(default_factory=list)
 
 
 @dataclass
@@ -111,13 +115,6 @@ class BgTask:
     ready_at: float | None = None  # real clock time when the draft was ready
     typing_started: bool = False  # set once, right before the first character could be typed
     job: asyncio.Task | None = None
-
-    def box_key(self) -> tuple | None:
-        """The box this task is for, to keep two tasks out of the same one."""
-        window_id = getattr(self.target, "window_id", None)
-        if window_id is None:
-            return None
-        return window_id, getattr(self.box, "id", None)
 
     def focus_note(self) -> str:
         """For the log: whether a box had focus when the user asked: "yes (its kind)", "no" or "unknown"."""
@@ -158,7 +155,8 @@ class BackgroundTasks:
         self._max_tries, self._draft_gaps_s = max_tries, draft_gaps_s
         self._idle_needed_s, self._show_wait_s = idle_before_focus_s, show_wait_s
         self._tasks: list[BgTask] = []
-        self._typed_boxes: dict[tuple, str] = {}  # boxes a background draft went into -> the task that typed
+        # The boxes a background draft was typed into: (window id, the box, the task that typed).
+        self._typed_boxes: list[tuple] = []
         self._lock = asyncio.Lock()  # one delivery at a time
         self._closed = False
         self._held_at: float | None = None  # the reminder is open: no try starts, and the cap stands still
@@ -256,10 +254,21 @@ class BackgroundTasks:
         idle = self._idle_seconds()
         return idle is not None and idle >= self._idle_needed_s
 
-    def _box_taken(self, task: BgTask) -> str | None:
-        """The id of the task whose background draft went into this task's box, or None."""
-        key = task.box_key()
-        return None if key is None else self._typed_boxes.get(key)
+    def taken_by(self, window_id: object, box: object = None, point: tuple[int, int] | None = None) -> str | None:
+        """The id of the task whose background draft was already typed into this box, or None.
+
+        The same box: the same window and the same place on screen (`Field.same_box`; boxes that
+        report no size count as the same when their name and kind match). The page title plays
+        no part. `point`: a piece placed by the backup click is taken when its point is inside a
+        recorded box."""
+        for typed_window, typed_box, task_id in self._typed_boxes:
+            if typed_window != window_id or typed_box is None:
+                continue
+            if box is not None and typed_box.same_box(box):
+                return task_id
+            if point is not None and typed_box.contains(*point):
+                return task_id
+        return None
 
     async def _run(self, task: BgTask) -> None:
         started = self._clock()
@@ -386,13 +395,6 @@ class BackgroundTasks:
             if not announced:
                 self._announce(task)
                 announced = True
-            other = self._box_taken(task)
-            if other is not None:
-                # Ids and a kind only, never text: did a box have focus when the user asked?
-                logger.info("background: task %s: box_taken; the box focused when asked: %s; same window as task %s",
-                            task.id, task.focus_note(), other)
-                await self._end_untyped(task, "another background draft was already typed into that box", "box_taken")
-                return
             if task.typing_started:  # can't happen twice: a delivery that reached typing is never retried
                 await self._end_untyped(task, "it was already delivered once", "already_delivered")
                 return
@@ -414,9 +416,7 @@ class BackgroundTasks:
                         result.outcome, f" ({result.code})" if result.code else "",
                         "" if counted or result.outcome != NO_ANSWER else ", not counted as a try")
             if result.outcome == TYPED:
-                key = task.box_key()
-                if key is not None:
-                    self._typed_boxes[key] = task.id
+                self._typed_boxes += [(window_id, box, task.id) for window_id, box in result.boxes if box is not None]
                 task.state = DONE
                 return
             if result.outcome == FINAL or task.typing_started:
