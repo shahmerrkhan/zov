@@ -47,6 +47,9 @@ through the same check: the model also gets what Clicky typed last time and into
 which boxes ("earlier"). It may rewrite that text ("rewrite": only the part Clicky
 typed is replaced; Clicky finds it in the box, and the rest of the box stays) and
 fill boxes that are still empty.
+A request is a follow-up only when that earlier text is still in one of the window's boxes
+(`still_typed`): a browser is one window for all its tabs, so "Clicky typed in this window last
+time" alone doesn't say the text is on the page the user is asking from.
 
 The general safety rules (nothing removed unasked, made-up addresses, focus
 confirmed before typing) are applied to the result in fill.py.
@@ -73,7 +76,7 @@ from ..screen.capture import CapturedScreen
 from .blank import CODES_LIMIT, ROLES_LIMIT, blank_note, holds_only_objects, is_empty
 from .browsers import BrowserCheck, listed
 from .target import WritingTarget, active_window_target
-from .typer import _run, atspi
+from .typer import _run, atspi, find_span
 
 logger = logging.getLogger(__name__)
 
@@ -283,6 +286,19 @@ def earlier_for(box: Field | None, earlier: list[Earlier]) -> Earlier | None:
     return next((e for e in earlier if e.box is not None and e.box.same_box(box)), None)
 
 
+def still_typed(fields: list[Field], earlier: list[Earlier]) -> list[Earlier]:
+    """The earlier pieces whose text is still in its box, among the boxes listed now.
+
+    All or nothing for the caller: when none is found the request is not a follow-up (the window
+    shows another tab or page, or the user changed the text) and no earlier piece counts; when
+    one is found they all do."""
+    return [
+        e for e in earlier
+        if e.box is not None
+        and any(e.box.same_box(f) and f.text and find_span(f.text, e.text) is not None for f in fields)
+    ]
+
+
 @dataclass(frozen=True)
 class ClickSpot:
     """A button the model can see on the screenshot but accessibility doesn't list (acting only)."""
@@ -323,6 +339,9 @@ class CheckResult:
     # one only sends its label as the user's answer; nothing on the page is ever pressed.
     replies: list[tuple[str, str]] = dc_field(default_factory=list)
     reason: str = NO_REASON  # the model's reason code with "unsure" or "stop" (REASONS); for the log only
+    # `decide_follow_up` only: the earlier pieces that count for this request (empty: not a
+    # follow-up). None when it wasn't asked for, or the boxes couldn't be listed.
+    earlier: list[Earlier] | None = None
 
 
 Capture = Callable[[], Awaitable[list[CapturedScreen]]]
@@ -1041,8 +1060,13 @@ async def check_plan(
     tag: object = None,
     with_buttons: bool = False,
     browser_check: BrowserCheck | None = None,
+    decide_follow_up: bool = False,
 ) -> CheckResult:
     """What to type into which box of the target window, for this draft (`earlier`: a follow-up).
+
+    `decide_follow_up`: `earlier` is only what Clicky typed last in that window. It counts when one
+    of those pieces is still in a box listed now (`still_typed`); otherwise this isn't a follow-up
+    and the check runs with none. What was decided comes back as `result.earlier`.
 
     `max_output_tokens`: the reply cap (MAX_TOKENS), high so a long email never comes back cut off.
     `name_known`: the user's name is already known (setting or saved), so a plan may sign without the screen.
@@ -1057,11 +1081,15 @@ async def check_plan(
     it runs beside the text-only request and never delays the check.
     """
     started = asyncio.get_running_loop().time()
+    decided: list[list[Earlier]] = []  # filled by `_check_plan` once the boxes are listed
     result = await _check_plan(
         draft, request, target, client, fast_model, strong_model, limits, capture, fields_of,
         fast_timeout_s, strong_timeout_s, earlier, max_output_tokens, retry_timeout_s, second_request_s,
         name_known, text_only_timeout_s, acting, with_buttons, browser_check,
+        decided=decided if decide_follow_up else None,
     )
+    if decided:
+        result.earlier = decided[0]
     logger.info("where-to-type: the check took %.1f s in all (%s)", asyncio.get_running_loop().time() - started,
                 result.status)
     result.tag = tag
@@ -1096,7 +1124,7 @@ async def _buttons_for(
 async def _check_plan(
     draft, request, target, client, fast_model, strong_model, limits, capture, fields_of,
     fast_timeout_s, strong_timeout_s, earlier, max_output_tokens, retry_timeout_s, second_request_s,
-    name_known, text_only_timeout_s, acting, with_buttons=False, browser_check=None,
+    name_known, text_only_timeout_s, acting, with_buttons=False, browser_check=None, decided=None,
 ) -> CheckResult:
     if target is None or target.pid is None:
         return CheckResult(FAILED, why="there was no window to type into")
@@ -1108,6 +1136,14 @@ async def _check_plan(
         return CheckResult(FAILED, why=f"couldn't list the text boxes in {target.app_name}")
     logger.info("where-to-type: %s", fields_summary(fields, target.app_class))
     logger.info("where-to-type: the boxes were listed in %.2f s", asyncio.get_running_loop().time() - listing_started)
+    if decided is not None:
+        # Decided here, from the boxes just listed: is what Clicky typed last time still in one of them?
+        still = still_typed(fields, list(earlier))
+        if earlier:
+            logger.info("where-to-type: follow-up check: %d earlier piece(s), %d still in a box -> %s",
+                        len(earlier), len(still), "follow-up" if still else "not a follow-up")
+        earlier = list(earlier) if still else []
+        decided.append(earlier)
     if earlier:
         logger.info("where-to-type: a follow-up, Clicky typed into %d box(es) last time", len(earlier))
     focused = next((f for f in fields if f.focused), None)

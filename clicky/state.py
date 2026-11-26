@@ -84,7 +84,7 @@ from .acting.links import LINKS, service_of_title
 from .acting.services import CHAT, CODE, EMAIL, service_for
 from .acting.options import LINK, WINDOW, ActingContext, OpenOption, cheapest
 from .writing.browsers import BrowserCheck, listed
-from .writing.typer import DraftTyper, TypedDraft, TypeResult, explanation, find_span, set_clipboard_text
+from .writing.typer import DraftTyper, TypedDraft, TypeResult, explanation, set_clipboard_text
 from .writing.fields import (
     BLOCKED,
     FAILED,
@@ -103,9 +103,9 @@ from .writing.fields import (
     Step,
     check_plan,
     click_wait_result,
-    earlier_for,
     focus_when_asked,
     focused_field,
+    still_typed,
     task_label,
     replies_for,
     DEFAULT_REPLIES,
@@ -1686,11 +1686,7 @@ class CompanionStateMachine(QObject):
                 boxes = await list_fields(task.target.pid) or []
             except Exception:  # noqa: BLE001 - can't be read: not a follow-up (nothing is overwritten either way)
                 boxes = []
-            for box in boxes:
-                mine = earlier_for(box, typed_before)
-                if mine is not None and box.text and find_span(box.text, mine.text) is not None:
-                    found = True
-                    break
+            found = bool(still_typed(boxes, typed_before))
         task.follow_up, task.earlier = found, list(typed_before) if found else []
         logger.info("background: task %s: %s", task.id,
                     f"a follow-up to {len(task.earlier)} earlier piece(s)" if found else "not a follow-up")
@@ -2028,13 +2024,19 @@ class CompanionStateMachine(QObject):
                 raise _Handoff
 
         with_buttons = False  # the one re-ask of a check, with the window's buttons listed
-        follow_up_logged = False  # the foreground's follow-up check line: logged once, at the first check
+        # The foreground: is this request a follow-up to what Clicky typed last in this window? Decided
+        # once, at the first check (from the boxes it lists), as (that window's id, the pieces that
+        # count), and kept for the rest of the request; like the background's rule, see below.
+        kept: tuple[int | None, list[Earlier]] | None = None
         while True:
             handoff_point()
             if job is not None:
                 job.stage = "check"
-            if bg is None:
-                earlier = self._earlier_in(target)
+            decide = bg is None and kept is None
+            if decide:
+                earlier = self._earlier_in(target)  # only a candidate: the first check decides
+            elif bg is None:  # only in the window it was decided for (never a window Clicky switched to)
+                earlier = kept[1] if target is not None and target.window_id == kept[0] else []
             else:  # what the task noted when the user asked, and only in the window it was asked from
                 earlier = bg.earlier if target is not None and target.window_id == bg.target.window_id else []
             name_known = my_name.pick_name(settings.my_name, None, self._persisted.my_name)[0] is not None
@@ -2046,6 +2048,7 @@ class CompanionStateMachine(QObject):
                     self._usage, lambda target=target: self._capture_target_window(target), earlier=earlier,
                     max_output_tokens=settings.max_tokens, name_known=name_known,
                     acting=acting, tag=asked, with_buttons=with_buttons, browser_check=self._browser_check,
+                    decide_follow_up=decide,
                 )
             )
             self._check_task = check
@@ -2065,19 +2068,11 @@ class CompanionStateMachine(QObject):
                     job.label = result.label
                 if bg is not None:
                     bg.label = result.label
-            if bg is None and not follow_up_logged:
-                # For the log only (nothing is decided by it): how many of the earlier pieces are
-                # still in one of the boxes this check listed.
-                follow_up_logged = True
-                if earlier:
-                    still = sum(
-                        1 for e in earlier
-                        if e.box is not None and any(
-                            e.box.same_box(f) and f.text and find_span(f.text, e.text) is not None
-                            for f in result.fields)
-                    )
-                    logger.info("where-to-type: follow-up check: %d earlier piece(s), %d still in a box -> %s",
-                                len(earlier), still, "follow-up" if still else "not a follow-up")
+            if decide:
+                # What the first check decided (none when the boxes couldn't be listed): from here on
+                # the safety rules and the typing get this list, never whatever was typed last.
+                earlier = list(result.earlier or [])
+                kept = (target.window_id if target is not None else None, earlier)
             if job is not None:
                 job.progress.finish(stages.CHECK)
                 job.progress.set_left(result.steps_left)  # a hint: changes the percent only
@@ -2171,7 +2166,7 @@ class CompanionStateMachine(QObject):
             if job is not None:
                 job.typing = True  # from here on it always finishes in the foreground
 
-        return await self._type_checked(draft, request, target, result, on_typing=typing_starts)
+        return await self._type_checked(draft, request, target, result, earlier=earlier, on_typing=typing_starts)
 
     async def _type_background(
         self, task: BgTask, target: WritingTarget, result: CheckResult, earlier: list[Earlier]
@@ -2337,20 +2332,21 @@ class CompanionStateMachine(QObject):
 
     async def _type_checked(
         self, draft: str, request: str, target: WritingTarget | None, result: CheckResult,
-        earlier: list[Earlier] | None = None,
+        *,
+        earlier: list[Earlier],
         on_typing: Callable[[], None] | None = None,
         asked_box: object = FOREGROUND,
         typed_into: list | None = None,
     ) -> str | None:
         """The check said where to type (or why not): the safety rules (fill.py), then typing.
 
-        `earlier`: what this request is a follow-up to. None: whatever Clicky typed last in that
-        window (the foreground); a background task hands in what it noted when the user asked.
         `asked_box`: a background task's box that had focus when the user asked (for the log only).
         `typed_into`: filled with the (window id, box) of every piece typed in this run.
+
+        `earlier`: what this request is a follow-up to (empty: it isn't one). Always handed in: the
+        foreground's first check decided it, a background task noted it when the user asked. It is
+        never read again from whatever Clicky typed last in that window.
         `on_typing`: called once, right before the first character can be typed."""
-        if earlier is None:
-            earlier = self._earlier_in(target)
         if result.status == FAILED:
             logger.info("where-to-type check failed: %s", result.why)
             logger.info("fill: nothing typed: check_failed")
