@@ -34,6 +34,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 
+from ..hands import api as hands_api
 from .words import forbidden_hits
 
 logger = logging.getLogger(__name__)
@@ -253,3 +254,160 @@ class ActTask:
         """The action ran: the next Gemini answer belongs to the next step."""
         with self._lock:
             self.step += 1
+
+
+# --- Act mode (plan-hands H3) ---------------------------------------------------------------
+#
+# Act mode has its OWN kind list and its own task class. Write's ALLOWED_KINDS and ActTask are
+# untouched, so Write's actor can never authorize an Act kind, and an AgentTask never authorizes
+# a Write kind.
+
+# Every hands action kind (hands/api.py). finish and ask_user are not actions on the screen and
+# drag is not in Ring 1 (D11): none of them is here.
+ACT_KINDS = frozenset(hands_api.ACTION_KINDS)
+ACT_OPENS_SOMETHING = frozenset({hands_api.LAUNCH, hands_api.OPEN_LINK})
+
+
+@dataclass(frozen=True)
+class Limits:
+    steps: int
+    seconds: float
+    opened: int  # new windows or tabs
+
+
+ACT_LIMITS = Limits(30, 300.0, 4)  # D6
+# Act's share of each model's daily Gemini requests (R22): Act stops with `limit` at this share
+# and never uses Write's part. Used by the loop (H9).
+ACT_QUOTA_SHARE = 0.5
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why an Act action must not run now: a result code (hands/api.py) and a reason."""
+
+    code: str
+    why: str
+
+
+class AgentTask:
+    """One Act mode task: its id, limits, stop flag, and the model answers it has used.
+
+    One model answer covers a batch of 1 to MAX_BATCH actions (R9): the loop asks for
+    `answer_tag()`, `accept_answer(tag, n)` takes the answer once, and every action of the
+    batch carries that tag; each action counts one step. A batch ends at its first refusal.
+    """
+
+    def __init__(self, limits: Limits = ACT_LIMITS, clock=time.monotonic) -> None:
+        self.id = uuid.uuid4().hex[:12]
+        self.limits = limits
+        self._clock = clock
+        self._started = clock()
+        self._paused_at: float | None = None
+        self._paused_total = 0.0
+        self._stop = threading.Event()  # set straight from the Esc grab's thread or Stop all
+        self._lock = threading.Lock()
+        self.stop_reason = ""
+        self.answers = 0  # model answers accepted
+        self.steps_used = 0  # actions authorized
+        self.opened = 0  # new windows or tabs authorized
+        self._used_tags: set[str] = set()
+        self._batch_tag = ""
+        self._batch_left = 0
+
+    # stop -------------------------------------------------------------------------
+    def stop(self, reason: str = "stopped") -> None:
+        """Stop for good (Esc, Stop all, a limit). Safe from any thread; the first reason stays."""
+        with self._lock:
+            self._stop_locked(reason)
+
+    def _stop_locked(self, reason: str) -> None:
+        if not self._stop.is_set():
+            self.stop_reason = reason
+            self._stop.set()
+        self._batch_left = 0
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    # time ---------------------------------------------------------------------------
+    def elapsed(self) -> float:
+        now = self._clock()
+        paused = self._paused_total + (now - self._paused_at if self._paused_at is not None else 0.0)
+        return now - self._started - paused
+
+    def time_left(self) -> float:
+        return self.limits.seconds - self.elapsed()
+
+    def pause(self) -> None:
+        """Waiting for the user: the clock stops."""
+        if self._paused_at is None:
+            self._paused_at = self._clock()
+
+    def resume(self) -> None:
+        if self._paused_at is not None:
+            self._paused_total += self._clock() - self._paused_at
+            self._paused_at = None
+
+    # answers ------------------------------------------------------------------------
+    def answer_tag(self) -> str:
+        """What the next model request carries; its answer's actions carry it back."""
+        return f"{self.id}:{self.answers}"
+
+    def accept_answer(self, tag: object, count: int) -> bool:
+        """True once for the answer to this live task's current request holding 1 to MAX_BATCH
+        actions; False for anything else (a stale, reused or foreign tag, a bad count)."""
+        with self._lock:
+            if self._stop.is_set() or not isinstance(tag, str) or tag in self._used_tags:
+                return False
+            if tag != f"{self.id}:{self.answers}":
+                return False
+            if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= hands_api.MAX_BATCH:
+                return False
+            self._used_tags.add(tag)
+            self.answers += 1
+            self._batch_tag, self._batch_left = tag, count
+            return True
+
+    # actions ------------------------------------------------------------------------
+    def authorize(self, action: object, obs: object, *, switch_on: bool, act_mode: bool) -> Refusal | None:
+        """Why this action must not run now (None: it may run). Counts its step when allowed.
+
+        Called right before the action starts, once per action. `obs`: the last observation.
+        """
+        with self._lock:
+            refusal = self._refusal_locked(action, obs, switch_on, act_mode)
+            if refusal is not None:
+                self._batch_left = 0  # the batch stops at its first refusal
+                return refusal
+            self._batch_left -= 1
+            self.steps_used += 1
+            if action.kind in ACT_OPENS_SOMETHING:
+                self.opened += 1
+            return None
+
+    def _refusal_locked(self, action: object, obs: object, switch_on: bool, act_mode: bool) -> Refusal | None:
+        if self._stop.is_set():
+            return Refusal(hands_api.STOPPED, self.stop_reason or "stopped")
+        if not switch_on:
+            return Refusal(hands_api.REFUSED, "acting is switched off in the tray")
+        if not act_mode:
+            return Refusal(hands_api.REFUSED, "Act mode is not on")
+        if not isinstance(action, hands_api.Action):
+            return Refusal(hands_api.REFUSED, "not an action")
+        if action.kind not in ACT_KINDS:
+            return Refusal(hands_api.REFUSED, f"Clicky doesn't do that in Act mode ({action.kind})")
+        if not action.tag or action.tag != self._batch_tag or self._batch_left <= 0:
+            return Refusal(hands_api.REFUSED, "that action doesn't belong to the current model answer")
+        if self.steps_used >= self.limits.steps:
+            self._stop_locked(f"it took more than {self.limits.steps} steps")
+            return Refusal(hands_api.LIMIT, self.stop_reason)
+        if self.time_left() <= 0:
+            self._stop_locked(f"it took longer than {self.limits.seconds:.0f} s")
+            return Refusal(hands_api.LIMIT, self.stop_reason)
+        if action.kind in ACT_OPENS_SOMETHING and self.opened >= self.limits.opened:
+            return Refusal(hands_api.LIMIT, f"it would open more than {self.limits.opened} windows or tabs")
+        shape = hands_api.action_problem(action, obs)
+        if shape is not None:
+            return Refusal(hands_api.REFUSED, shape)
+        return None
