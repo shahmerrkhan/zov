@@ -16,6 +16,8 @@ from ..writing.target import WritingTarget
 logger = logging.getLogger(__name__)
 
 WINDOW_LIMIT = 20  # windows offered to the check
+STICKY = -1  # a window shown on every workspace (_NET_WM_DESKTOP 0xFFFFFFFF)
+_ALL_DESKTOPS = 0xFFFFFFFF
 ACTIVATE_WAIT_S = 2.0
 
 
@@ -29,6 +31,8 @@ class WindowInfo:
     y: int = 0
     width: int = 0
     height: int = 0
+    workspace: int | None = None  # 0-based; STICKY (-1) = on every workspace; None = unreadable
+    hidden: bool = False  # minimized (_NET_WM_STATE_HIDDEN)
 
     def as_target(self) -> WritingTarget:
         return WritingTarget(self.window_id, self.pid, self.app_class, self.title, self.x, self.y, self.width, self.height)
@@ -45,8 +49,14 @@ def _read(disp, window_id: int) -> WindowInfo | None:
     title = name_prop.value.decode("utf-8", "replace") if name_prop is not None else ""
     geometry = window.get_geometry()
     origin = window.translate_coords(disp.screen().root, 0, 0)
+    desk_prop = window.get_full_property(disp.intern_atom("_NET_WM_DESKTOP"), X.AnyPropertyType)
+    workspace = None
+    if desk_prop is not None and len(desk_prop.value):
+        workspace = STICKY if int(desk_prop.value[0]) == _ALL_DESKTOPS else int(desk_prop.value[0])
+    states = window.get_full_property(disp.intern_atom("_NET_WM_STATE"), X.AnyPropertyType)
+    hidden = states is not None and disp.intern_atom("_NET_WM_STATE_HIDDEN") in list(states.value)
     return WindowInfo(window_id, pid, str(wm_class[1]), title, -origin.x, -origin.y,
-                      int(geometry.width), int(geometry.height))
+                      int(geometry.width), int(geometry.height), workspace, hidden)
 
 
 def _normal(disp, window_id: int) -> bool:
@@ -111,6 +121,25 @@ def window_info(window_id: int) -> WindowInfo | None:
             disp.close()
     except Exception:  # noqa: BLE001 - no X11 or the window is gone
         return None
+
+
+def workspaces() -> tuple[int | None, int]:
+    """(the current workspace, 0-based, or None; how many there are, 0 when unreadable). Read only."""
+    try:
+        from Xlib import X, display
+
+        disp = display.Display()
+        try:
+            root = disp.screen().root
+            count = root.get_full_property(disp.intern_atom("_NET_NUMBER_OF_DESKTOPS"), X.AnyPropertyType)
+            current = root.get_full_property(disp.intern_atom("_NET_CURRENT_DESKTOP"), X.AnyPropertyType)
+            n = int(count.value[0]) if count is not None and len(count.value) else 0
+            now = int(current.value[0]) if current is not None and len(current.value) else None
+            return (now if now is not None and 0 <= now < n else None), n
+        finally:
+            disp.close()
+    except Exception:  # noqa: BLE001 - no X11: nothing to read
+        return None, 0
 
 
 def active_window_id() -> int | None:

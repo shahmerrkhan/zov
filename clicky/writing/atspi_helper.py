@@ -41,6 +41,12 @@ Commands (each prints one JSON line):
                  press that button (an id from `buttons`) through its accessibility action,
                  only if it is still there, still has exactly that name and isn't a text box
                  → {"ok": true}
+  elements <pid> read only: the buttons, links, tabs, menu items, list rows and text boxes showing
+                 in the app's active window, at most ELEMENT_LIMIT, in reading order
+                 → {"ok": true, "window": "<title>", "frame": [x, y, w, h] or null,
+                 "elements": [{"id", "role", "name", "kind": "control" | "box", "focused",
+                 "x", "y", "w", "h"}, ...]}; a box inside another box (the paragraphs of a
+                 rich-text box) is left out. Names are screen text.
   at <pid> <x> <y>
                  what is at that screen point in the app: {"ok": true, "found": false} or
                  {"ok": true, "found": true, "kind": "text" | "control" | "other", "role",
@@ -69,6 +75,20 @@ PRESSABLE_ROLES = {
     "icon", "image map", "switch",
 }
 PRESS_ACTIONS = ("press", "click", "activate", "jump", "open", "toggle", "select")
+# `elements` (the hands' observation, plan-hands H2). A copy lives in clicky/hands/desktop.py (this
+# program can't import Clicky's code; a test keeps the two the same).
+ELEMENT_LIMIT = 80  # numbered elements per observation (S10)
+ELEMENT_SCAN_LIMIT = 800  # objects looked at for them
+ELEMENT_WALK_LIMIT_S = 2.5
+ELEMENT_NAME_LIMIT = 200  # characters of a name
+CONTROL_ROLES = frozenset({
+    "push button", "toggle button", "split button", "button",  # buttons
+    "link",  # links
+    "page tab",  # tabs
+    "menu item", "check menu item", "radio menu item", "menu",  # menu items
+    "list item", "tree item", "table row",  # list rows
+})
+BOX_ROLES = frozenset({"password text", "terminal"})  # boxes even when they don't say "editable"
 PLACEHOLDER = "\ufffc"  # stands in for a child object (e.g. one line of a rich-text box)
 
 
@@ -467,6 +487,94 @@ def list_buttons(pid):
     return {"ok": True, "buttons": buttons[:BUTTON_LIMIT]}
 
 
+def element_kind(node, Atspi):
+    """"box" (a text box), "control" (a button, link, tab, menu item or list row) or None."""
+    role = node.get_role_name() or ""
+    if node.get_state_set().contains(Atspi.StateType.EDITABLE) or role in BOX_ROLES:
+        return "box"
+    if role in CONTROL_ROLES:
+        return "control"
+    return None
+
+
+def collect_elements(window, window_index, Atspi, clock=time.monotonic):
+    """The elements showing under `window` (see `elements`), read only: one walk, nothing pressed."""
+    try:
+        frame = Atspi.Component.get_extents(window, Atspi.CoordType.SCREEN)
+        bounds = (frame.x, frame.y, frame.x + frame.width, frame.y + frame.height)
+    except Exception:  # noqa: BLE001 - no frame: positions aren't filtered
+        frame, bounds = None, None
+    found, seen, started = [], [0], clock()
+
+    def walk(node, depth, path):
+        if node is None or depth > 40 or seen[0] >= ELEMENT_SCAN_LIMIT:
+            return
+        if clock() - started > ELEMENT_WALK_LIMIT_S:
+            return
+        seen[0] += 1
+        try:
+            states = node.get_state_set()
+            if depth > 0 and not states.contains(Atspi.StateType.SHOWING):
+                return
+            kind = element_kind(node, Atspi) if depth > 0 else None
+        except Exception:  # noqa: BLE001 - an object that just went away
+            return
+        if kind is not None:
+            item = _element_item(node, Atspi, kind, f"{window_index}:" + ".".join(str(i) for i in path), states)
+            if item is not None and _inside(item, bounds):
+                found.append(item)
+            if kind == "box":
+                return  # the paragraphs of a rich-text box: the outer box is the element
+        try:
+            count = min(node.get_child_count(), 200)
+        except Exception:  # noqa: BLE001
+            return
+        for i in range(count):
+            try:
+                child = node.get_child_at_index(i)
+            except Exception:  # noqa: BLE001 - gone: walk() skips None
+                child = None
+            walk(child, depth + 1, path + [i])
+
+    walk(window, 0, [])
+    found.sort(key=lambda e: (e["y"], e["x"]))  # reading order: top to bottom, then left to right
+    framed = [frame.x, frame.y, frame.width, frame.height] if frame is not None else None
+    return {"ok": True, "window": window.get_name() or "", "frame": framed, "elements": found[:ELEMENT_LIMIT]}
+
+
+def _element_item(node, Atspi, kind, element_id, states):
+    if not states.contains(Atspi.StateType.VISIBLE) or not states.contains(Atspi.StateType.SENSITIVE):
+        return None  # hidden or disabled
+    try:
+        box = Atspi.Component.get_extents(node, Atspi.CoordType.SCREEN)
+        x, y, w, h = int(box.x), int(box.y), int(box.width), int(box.height)
+    except Exception:  # noqa: BLE001 - no position: it can't be numbered on the screenshot
+        return None
+    if w <= 0 or h <= 0:
+        return None
+    return {
+        "id": element_id, "role": node.get_role_name() or "", "name": (node.get_name() or "")[:ELEMENT_NAME_LIMIT],
+        "kind": kind, "focused": bool(states.contains(Atspi.StateType.FOCUSED)), "x": x, "y": y, "w": w, "h": h,
+    }
+
+
+def _inside(item, bounds):
+    """The element's centre is inside the window (not scrolled out of it)."""
+    if bounds is None:
+        return True
+    cx, cy = item["x"] + item["w"] // 2, item["y"] + item["h"] // 2
+    return bounds[0] <= cx < bounds[2] and bounds[1] <= cy < bounds[3]
+
+
+def list_elements(pid):
+    Atspi = _atspi()
+    found, why = _active_window(pid)
+    if found is None:
+        return {"ok": False, "why": why}
+    window_index, window = found
+    return collect_elements(window, window_index, Atspi)
+
+
 def _node_at_path(pid, node_id):
     """The object with that id in the app's active window (any kind), or (None, why)."""
     found, why = _active_window(pid)
@@ -564,6 +672,9 @@ def main():
         return
     if command == "buttons":
         print(json.dumps(list_buttons(pid)))
+        return
+    if command == "elements":
+        print(json.dumps(list_elements(pid)))
         return
     if command == "press":
         print(json.dumps(press(pid, sys.argv[3], sys.argv[4])))
