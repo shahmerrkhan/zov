@@ -28,13 +28,19 @@ Rules:
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..hands import api as hands_api
+from ..writing.browsers import KNOWN_CLASSES as BROWSER_CLASSES
+from .links import LINKS
+from .services import never_press_hits, services_for
 from .words import forbidden_hits
 
 logger = logging.getLogger(__name__)
@@ -370,13 +376,19 @@ class AgentTask:
             return True
 
     # actions ------------------------------------------------------------------------
-    def authorize(self, action: object, obs: object, *, switch_on: bool, act_mode: bool) -> Refusal | None:
+    def authorize(self, action: object, obs: object, *, switch_on: bool, act_mode: bool, request: str = "",
+                  projects_root: str | Path | None = None, at_point: object | None = None) -> Refusal | None:
         """Why this action must not run now (None: it may run). Counts its step when allowed.
 
-        Called right before the action starts, once per action. `obs`: the last observation.
+        Called right before the action starts, once per action. `obs`: the last observation;
+        `request`, `projects_root`, `at_point`: as for `action_refusal`, whose rules apply too.
         """
         with self._lock:
             refusal = self._refusal_locked(action, obs, switch_on, act_mode)
+            if refusal is None:
+                why = action_refusal(action, obs, request=request, projects_root=projects_root, at_point=at_point)
+                if why is not None:
+                    refusal = Refusal(hands_api.REFUSED, why)
             if refusal is not None:
                 self._batch_left = 0  # the batch stops at its first refusal
                 return refusal
@@ -411,3 +423,262 @@ class AgentTask:
         if shape is not None:
             return Refusal(hands_api.REFUSED, shape)
         return None
+
+
+# --- Act mode: per-kind rules (H3b) -----------------------------------------------------------
+
+# Where Act clicks and types in Ring 1 (R2): browsers, text editors, terminals and the scratch
+# apps, by exact WM_CLASS class (lower case). Every other app is look-only.
+ACT_EDITOR_CLASSES = frozenset({
+    "mousepad", "xed", "gedit", "gnome-text-editor", "org.gnome.texteditor", "kate", "kwrite", "pluma",
+    "leafpad", "featherpad", "geany",
+})
+ACT_TERMINAL_CLASSES = frozenset({
+    "xfce4-terminal", "gnome-terminal", "gnome-terminal-server", "konsole", "kitty", "alacritty", "xterm",
+    "tilix", "terminator", "urxvt", "wezterm", "foot", "qterminal", "lxterminal", "mate-terminal", "ptyxis",
+    "kgx", "org.gnome.console",
+})
+ACT_SCRATCH_CLASSES = frozenset({"zenity"})
+ACT_APP_CLASSES = BROWSER_CLASSES | ACT_EDITOR_CLASSES | ACT_TERMINAL_CLASSES | ACT_SCRATCH_CLASSES
+# Shortcuts go only to Firefox, Chrome and Opera windows (R11).
+SHORTCUT_CLASSES = frozenset({
+    "firefox", "firefox-esr", "firefox-beta", "firefox-nightly", "firefox-developer-edition",
+    "firefoxdeveloperedition", "org.mozilla.firefox",
+    "google-chrome", "google-chrome-beta", "google-chrome-unstable", "google-chrome-canary",
+    "opera", "opera gx", "opera beta", "opera developer", "opera-beta", "opera-developer", "opera-gx",
+})
+
+# Accessibility roles (lower case, "_" and "-" read as spaces).
+CLICK_ROLES = frozenset({  # D8: buttons, links, tabs, menu items, list rows
+    "push button", "button", "link", "page tab", "tab", "menu item", "list item", "table row", "tree item",
+})
+EDIT_ROLES = frozenset({"entry", "text", "terminal", "document text", "editbar"})  # D7
+PASSWORD_ROLES = frozenset({"password text"})
+# Page_Up / Page_Down never go where they could change a value or reach a shell (R12).
+_NO_PAGE_KEY_ROLES = EDIT_ROLES | PASSWORD_ROLES | frozenset({
+    "slider", "spin button", "list", "list box", "combo box", "table", "tree", "tree table",
+})
+# No line break of any kind in Act text, in any box (R4).
+LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85  ")
+_URL_EDGES_START = "<([{\"'"
+_URL_EDGES_END = ">)]}\"'.,;:!?"
+
+
+def default_projects_root() -> Path:
+    """The one folder run_template works in (R18); the setting comes with H12."""
+    return Path.home() / "Projects"
+
+
+def _role(element: object) -> str:
+    """The element's accessibility role, or "" when it can't be read (screen-numbered ones too)."""
+    if getattr(element, "source", "") != "a11y":
+        return ""
+    return " ".join((getattr(element, "role", "") or "").lower().replace("_", " ").replace("-", " ").split())
+
+
+def _cls(window: object) -> str:
+    return (getattr(window, "app_class", "") or "").strip().lower()
+
+
+def act_app_refusal(window: object) -> str | None:
+    """Why Act may not click or type in this window (R2), or None."""
+    if window is None:
+        return "Clicky can't tell which app that is in"
+    if _cls(window) not in ACT_APP_CLASSES:
+        return f"Act only looks in {_cls(window) or 'that app'}; it clicks and types in browsers, editors and terminals"
+    return None
+
+
+def _target_refusal(element: object, obs: hands_api.Observation) -> str | None:
+    """The app and role checks shared by click and type."""
+    app = act_app_refusal(obs.window(getattr(element, "window_id", None)))
+    if app:
+        return app
+    if not _role(element):
+        return "Clicky can't read what that is, so it only looks there"  # R3
+    return None
+
+
+def _click_refusal(element: object, action: hands_api.Action, obs: hands_api.Observation) -> str | None:
+    problem = _target_refusal(element, obs)
+    if problem:
+        return problem
+    role = _role(element)
+    if role not in CLICK_ROLES:
+        return f"Act doesn't click a {role}"
+    name = getattr(element, "name", "") or ""
+    if not name.strip():
+        return "it has no name, so Clicky can't tell what it does"
+    texts = (name, action.label, action.does)
+    found = forbidden_hits(*texts)
+    if found:
+        return f'its text matches the forbidden word "{found[0]}"'
+    window = obs.window(element.window_id)
+    extra = never_press_hits(services_for(window.app_class, window.title), *texts)
+    if extra:
+        return f'its text matches "{extra[0]}", which Clicky never presses in this app'
+    return None  # the model's own "safe" is never counted in Act (R6)
+
+
+def act_text_refusal(text: object) -> str | None:
+    """Why this text may not be typed in Act mode: one line only, everywhere (R4)."""
+    if not isinstance(text, str) or not text:
+        return "there is no text"
+    if any(ch in LINE_BREAKS for ch in text):
+        return "Act types one line only, with no line break"
+    if not text_safe_for_keys(text):
+        return "the text holds control characters"
+    return None
+
+
+def _type_refusal(element: object, action: hands_api.Action, obs: hands_api.Observation) -> str | None:
+    problem = _target_refusal(element, obs)
+    if problem:
+        return problem
+    role = _role(element)
+    if role in PASSWORD_ROLES:
+        return "Clicky never types into a password box"
+    if role not in EDIT_ROLES:
+        return f"Act doesn't type into a {role}"
+    return act_text_refusal(action.args.get("text"))
+
+
+def _same_element(a: object, b: object) -> bool:
+    return getattr(a, "window_id", None) == getattr(b, "window_id", None) and getattr(a, "box", None) == getattr(
+        b, "box", None)
+
+
+def _shortcut_refusal(action: hands_api.Action, obs: hands_api.Observation) -> str | None:
+    if action.args.get("name") not in hands_api.SHORTCUT_NAMES:
+        return "that shortcut isn't on the list"
+    window = obs.window(obs.active)
+    if window is None or _cls(window) not in SHORTCUT_CLASSES:
+        return "shortcuts go only to Firefox, Chrome and Opera"
+    role = _role(obs.focused)
+    if not role:
+        return "Clicky can't read where the focus is"
+    if role in EDIT_ROLES or role in PASSWORD_ROLES:
+        return "the focus is in a text box"
+    return None
+
+
+def page_keys_refusal(obs: hands_api.Observation) -> str | None:
+    """Why scroll may not use Page_Up / Page_Down here (R12), or None. Never in a terminal, never
+    where the focus can't be read or is in a box whose value a Page key could change."""
+    window = obs.window(obs.active)
+    if window is None:
+        return "Clicky can't tell which window is active"
+    if _cls(window) in ACT_TERMINAL_CLASSES:
+        return "Page keys never go to a terminal"
+    role = _role(obs.focused)
+    if not role:
+        return "Clicky can't read where the focus is"
+    if role in _NO_PAGE_KEY_ROLES:
+        return f"the focus is in a {role}"
+    return None
+
+
+def _https_url(url: object) -> bool:
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return False
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf") for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and bool(parts.hostname)
+
+
+def _in_request(url: str, request: str) -> bool:
+    """The URL appears word for word in the user's own request (R1)."""
+    for word in (request or "").split():
+        if word.lstrip(_URL_EDGES_START).rstrip(_URL_EDGES_END) == url:
+            return True
+    return False
+
+
+def open_link_refusal(link: object, request: str) -> str | None:
+    """A link from the table (its key or URL), or an https URL written word for word in the user's
+    request (R1); never one the model wrote."""
+    if any(link in (lk.key, lk.url) for lk in LINKS):
+        return None
+    if not _https_url(link):
+        return "Clicky opens only https links"
+    if not _in_request(link, request):
+        return "Clicky opens only links from its table or written in your request"
+    return None
+
+
+def template_refusal(template: object, path: object, url: object, root: str | Path | None = None) -> str | None:
+    """mkdir -p / git clone: the path strictly inside the one projects folder (R18), no `..`, no
+    option-looking part, symlinks followed; git clone needs an https URL, mkdir takes none (D10)."""
+    if template not in hands_api.TEMPLATES:
+        return "that command isn't one of the two templates"
+    if not isinstance(path, str) or not path.strip():
+        return "there is no folder"
+    if any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in path) or path.startswith("~"):
+        return "that folder name isn't allowed"
+    parts = Path(path).parts
+    if ".." in parts or any(p.startswith("-") for p in parts):
+        return "that folder name isn't allowed"
+    base = Path(root).expanduser() if root is not None else default_projects_root()
+    if not base.is_absolute():
+        return "the projects folder isn't set"
+    target = Path(os.path.normpath(base / path))
+    real_base = Path(os.path.realpath(base))
+    real_target = Path(os.path.realpath(target))
+    for t, b in ((target, Path(os.path.normpath(base))), (real_target, real_base)):
+        if t == b or b not in t.parents:
+            return f"the folder must be inside {base}"
+    if template == hands_api.GIT_CLONE:
+        if not _https_url(url) or str(url).startswith("-"):
+            return "git clone needs an https link"
+    elif url is not None:
+        return "mkdir takes no link"
+    return None
+
+
+def action_refusal(action: object, obs: object, *, request: str = "", projects_root: str | Path | None = None,
+                   at_point: object | None = None) -> str | None:
+    """Why this Act action is refused by its kind's rules (None: the rules allow it).
+
+    `obs`: the last observation; `request`: the user's own words for this task (R1); `at_point`:
+    for a click on a raw point, what accessibility reads at that spot (an ElementRef, None when
+    nothing can be read). The model's own "safe" is never read here (R6).
+    """
+    if not isinstance(action, hands_api.Action) or not isinstance(obs, hands_api.Observation):
+        return "not an action"
+    kind, args = action.kind, action.args
+    if kind in hands_api.REFUSED_KINDS:
+        return f"{kind} is not allowed"
+    if kind not in ACT_KINDS:
+        return f"Clicky doesn't do that in Act mode ({kind})"
+    if kind == hands_api.CLICK:
+        if "element" in args:
+            element = obs.element(args["element"])
+            if element is None:
+                return "that number wasn't drawn in the last look"
+            return _click_refusal(element, action, obs)
+        if at_point is None or not _role(at_point):
+            return "Clicky can't read what is at that spot, so it only looks there"  # R3
+        if any(_same_element(at_point, e) for e in obs.elements):
+            return "that spot has a number: use the number"  # D5
+        return _click_refusal(at_point, action, obs)
+    if kind == hands_api.TYPE:
+        element = obs.element(args.get("element"))
+        if element is None:
+            return "that number wasn't drawn in the last look"
+        return _type_refusal(element, action, obs)
+    if kind == hands_api.CLOSE_WINDOW:
+        window = obs.window(args.get("window"))
+        if window is None or not window.opened_by_clicky:
+            return "Clicky closes only windows it opened in this task"  # D9
+        return None
+    if kind == hands_api.SHORTCUT:
+        return _shortcut_refusal(action, obs)
+    if kind == hands_api.OPEN_LINK:
+        return open_link_refusal(args.get("link"), request)
+    if kind == hands_api.RUN_TEMPLATE:
+        return template_refusal(args.get("template"), args.get("path"), args.get("url"), projects_root)
+    return None  # observe, list, workspace, move, focus, launch, scroll, read: limits and window checks
