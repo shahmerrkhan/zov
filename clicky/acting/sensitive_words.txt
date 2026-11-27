@@ -1,0 +1,343 @@
+# Sensitive pages (plan-privacy §6): a window title, web address, box label or text that matches is
+# private in the privacy check (Vision, Write and Act). Same line format as blocked_page_words.txt
+# (`lang: a | b | =short`), split by [category] headers. [weak] words never flag alone: they only add
+# weight next to other signs (OCR context).
+#
+# Matched by the phrase rule (clicky/privacy/forms.py): whole phrases, each word as written or with
+# one ending from its language's table. Every entry of 4 letters or fewer is written with `=` and
+# takes no ending; in scripts written without spaces (Chinese, Japanese, Korean, Thai, Arabic,
+# Hebrew, Persian) `=` only marks the entry as short and it still matches anywhere.
+#
+# Translations were written by the builder and NOT REVIEWED BY A NATIVE SPEAKER: fixes welcome.
+# Left out on purpose (false hits): bank, account, balance (weak only), health, government,
+# permissions, terms, cookie, test results, name, email, phone, address.
+
+[sign-in]
+en: forgot password | forgot your password | reset password | reset your password | change password | one-time code | one-time password | verification code | security code | passkey | recovery code | backup codes | single sign-on | magic link | =sso | =otp | two-factor authentication | enter the code
+es: olvidé mi contraseña | olvidaste tu contraseña | restablecer contraseña | cambiar contraseña | código de verificación | código de seguridad | código de un solo uso | códigos de respaldo | clave de acceso
+pt: esqueci a senha | esqueceu a senha | esqueceu sua senha | redefinir senha | alterar senha | código de verificação | código de segurança | código de uso único | chave de acesso
+fr: mot de passe oublié | réinitialiser le mot de passe | changer le mot de passe | code de vérification | code de sécurité | code à usage unique | clé d'accès | codes de secours
+de: passwort vergessen | passwort zurücksetzen | passwort ändern | bestätigungscode | sicherheitscode | einmalcode | einmalpasswort | wiederherstellungscode | passkey
+it: password dimenticata | reimposta password | cambia password | codice di verifica | codice di sicurezza | codice monouso | passkey
+nl: wachtwoord vergeten | wachtwoord herstellen | wachtwoord wijzigen | verificatiecode | beveiligingscode | eenmalige code | herstelcode
+sv: glömt lösenordet | återställ lösenord | byt lösenord | verifieringskod | säkerhetskod | engångskod | återställningskod
+no/da: glemt passord | tilbakestill passord | glemt adgangskode | nulstil adgangskode | bekreftelseskode | sikkerhedskode | engangskode
+fi: unohtunut salasana | unohditko salasanasi | palauta salasana | vaihda salasana | vahvistuskoodi | turvakoodi | kertakäyttökoodi
+pl: nie pamiętam hasła | zapomniałeś hasła | resetuj hasło | zmień hasło | kod weryfikacyjny | kod bezpieczeństwa | kod jednorazowy
+cs: zapomenuté heslo | obnovit heslo | změnit heslo | ověřovací kód | bezpečnostní kód | jednorázový kód
+hu: elfelejtett jelszó | jelszó visszaállítása | jelszó módosítása | ellenőrző kód | biztonsági kód | egyszer használatos kód
+ro: ai uitat parola | resetează parola | schimbă parola | cod de verificare | cod de securitate | cod unic
+tr: şifremi unuttum | şifre sıfırlama | şifreyi değiştir | doğrulama kodu | güvenlik kodu | tek kullanımlık kod
+el: ξεχάσατε τον κωδικό | επαναφορά κωδικού | αλλαγή κωδικού | κωδικός επαλήθευσης | κωδικός ασφαλείας
+ru: забыли пароль | сбросить пароль | восстановить пароль | сменить пароль | код подтверждения | одноразовый код | код безопасности
+uk: забули пароль | скинути пароль | відновити пароль | змінити пароль | код підтвердження | одноразовий код
+ar: نسيت كلمة المرور | إعادة تعيين كلمة المرور | رمز التحقق | رمز الأمان
+he: שכחתי סיסמה | איפוס סיסמה | קוד אימות | סיסמה חד פעמית
+fa: فراموشی رمز عبور | بازیابی رمز عبور | کد تایید | رمز یکبار مصرف
+hi: पासवर्ड भूल गए | पासवर्ड रीसेट | सत्यापन कोड | =ओटीपी
+id/ms: lupa kata sandi | atur ulang kata sandi | kode verifikasi | kode keamanan | lupa kata laluan | kod pengesahan
+vi: quên mật khẩu | đặt lại mật khẩu | mã xác minh | mã bảo mật | mã otp
+th: ลืมรหัสผ่าน | รีเซ็ตรหัสผ่าน | รหัสยืนยัน | รหัสโอทีพี
+zh: =忘记密码 | =忘記密碼 | =重置密码 | =重設密碼 | =验证码 | =驗證碼 | =动态密码 | 一次性密码
+ja: パスワードを忘れた | パスワードの再設定 | 確認コード | 認証コード | セキュリティコード | ワンタイムパスワード
+ko: 비밀번호 찾기 | 비밀번호 재설정 | 인증번호 | 인증 코드 | 보안 코드 | 일회용 비밀번호
+
+[payment]
+en: card number | credit card | debit card | expiry date | expiration date | payment method | payment details | billing address | place order | complete purchase | buy now | shopping cart | gift card | top up | =cvv | =cvc | invoice | add a card | secure checkout | order summary
+es: número de tarjeta | tarjeta de crédito | tarjeta de débito | fecha de caducidad | fecha de vencimiento | método de pago | dirección de facturación | realizar pedido | finalizar pedido | carrito de compra | tarjeta regalo | factura | recargar saldo
+pt: número do cartão | cartão de crédito | cartão de débito | data de validade | método de pagamento | forma de pagamento | endereço de cobrança | finalizar pedido | carrinho de compras | cartão presente | fatura
+fr: numéro de carte | carte de crédit | carte bancaire | carte de débit | date d'expiration | moyen de paiement | adresse de facturation | passer la commande | valider la commande | mon panier | votre panier | carte cadeau | facture
+de: kartennummer | kreditkarte | debitkarte | ablaufdatum | gültig bis | zahlungsmethode | zahlungsart | rechnungsadresse | bestellung abschließen | jetzt kaufen | zahlungspflichtig bestellen | warenkorb | geschenkkarte | gutschein | rechnung | prüfnummer
+it: numero di carta | numero della carta | carta di credito | carta di debito | data di scadenza | metodo di pagamento | indirizzo di fatturazione | completa l'ordine | acquista ora | carrello | carta regalo | fattura
+nl: kaartnummer | creditcard | betaalkaart | vervaldatum | betaalmethode | factuuradres | bestelling plaatsen | nu kopen | winkelwagen | cadeaukaart | factuur | opwaarderen
+sv: kortnummer | kreditkort | betalkort | utgångsdatum | betalningsmetod | betalningssätt | faktureringsadress | slutför köp | köp nu | varukorg | presentkort | faktura
+no/da: kortnummer | kredittkort | kreditkort | betalingskort | utløpsdato | udløbsdato | betalingsmetode | fakturaadresse | fullfør kjøp | gennemfør køb | handlekurv | indkøbskurv | gavekort | faktura
+fi: kortin numero | luottokortti | pankkikortti | voimassaolopäivä | maksutapa | laskutusosoite | vahvista tilaus | osta nyt | ostoskori | lahjakortti
+pl: numer karty | karta kredytowa | karta debetowa | data ważności | metoda płatności | adres rozliczeniowy | złóż zamówienie | kup teraz | twój koszyk | mój koszyk | karta podarunkowa | faktura | doładuj
+cs: číslo karty | kreditní karta | debetní karta | platnost do | způsob platby | fakturační adresa | dokončit objednávku | koupit nyní | nákupní košík | dárková karta | faktura
+hu: kártyaszám | hitelkártya | bankkártya | lejárati dátum | fizetési mód | számlázási cím | megrendelés leadása | vásárlás most | a kosaram | ajándékkártya
+ro: număr card | numărul cardului | card de credit | card de debit | data expirării | metodă de plată | adresa de facturare | plasează comanda | cumpără acum | coș de cumpărături | card cadou | factură
+tr: kart numarası | kredi kartı | banka kartı | son kullanma tarihi | ödeme yöntemi | fatura adresi | siparişi tamamla | hemen satın al | sepetim | hediye kartı | fatura
+el: αριθμός κάρτας | πιστωτική κάρτα | χρεωστική κάρτα | ημερομηνία λήξης | τρόπος πληρωμής | διεύθυνση χρέωσης | ολοκλήρωση παραγγελίας | αγορά τώρα | καλάθι αγορών | δωροκάρτα | τιμολόγιο
+ru: номер карты | кредитная карта | дебетовая карта | срок действия карты | способ оплаты | платёжный адрес | оформить заказ | купить сейчас | подарочная карта | счёт на оплату | платёж | пополнить счёт
+uk: номер картки | кредитна картка | дебетова картка | термін дії картки | спосіб оплати | оформити замовлення | купити зараз | подарункова картка | рахунок-фактура | платіж | платежі | поповнити рахунок
+ar: رقم البطاقة | بطاقة ائتمان | بطاقة الائتمان | تاريخ الانتهاء | طريقة الدفع | عنوان الفوترة | إتمام الطلب | اشتر الآن | سلة التسوق | بطاقة هدايا | فاتورة
+he: מספר כרטיס | כרטיס אשראי | תוקף הכרטיס | אמצעי תשלום | כתובת לחיוב | השלמת הזמנה | קנה עכשיו | עגלת קניות | כרטיס מתנה | חשבונית
+fa: شماره کارت | کارت اعتباری | تاریخ انقضا | روش پرداخت | آدرس صورتحساب | تکمیل خرید | سبد خرید | کارت هدیه | فاکتور
+hi: कार्ड नंबर | क्रेडिट कार्ड | डेबिट कार्ड | समाप्ति तिथि | भुगतान विधि | बिलिंग पता | ऑर्डर करें | अभी खरीदें | शॉपिंग कार्ट | गिफ्ट कार्ड | =चालान
+id/ms: nomor kartu | kartu kredit | kartu debit | tanggal kedaluwarsa | metode pembayaran | alamat penagihan | buat pesanan | beli sekarang | keranjang belanja | kartu hadiah | faktur | tagihan | isi ulang | nombor kad | kad kredit
+vi: số thẻ | thẻ tín dụng | thẻ ghi nợ | ngày hết hạn | phương thức thanh toán | địa chỉ thanh toán | đặt hàng | mua ngay | giỏ hàng | thẻ quà tặng | hóa đơn | nạp tiền
+th: หมายเลขบัตร | บัตรเครดิต | บัตรเดบิต | วันหมดอายุ | วิธีการชำระเงิน | ที่อยู่สำหรับการเรียกเก็บเงิน | =สั่งซื้อ | ซื้อเลย | ตะกร้าสินค้า | บัตรของขวัญ | ใบแจ้งหนี้ | เติมเงิน
+zh: =卡号 | =信用卡 | =借记卡 | =付款方式 | =支付方式 | =账单地址 | =提交订单 | =立即购买 | =购物车 | =礼品卡 | =发票 | =充值 | =信用卡號 | =購物車 | =帳單地址
+ja: カード番号 | クレジットカード | デビットカード | =有効期限 | 支払い方法 | お支払い方法 | 請求先住所 | 注文を確定 | 今すぐ購入 | ショッピングカート | ギフトカード | =請求書
+ko: 카드 번호 | 신용카드 | 체크카드 | 유효기간 | 결제 수단 | 청구지 주소 | 주문하기 | 바로 구매 | 장바구니 | 기프트 카드 | 청구서
+
+[banking]
+en: online banking | internet banking | mobile banking | bank account | account number | routing number | sort code | swift code | wire transfer | bank transfer | send money | account balance | seed phrase | recovery phrase | private key | crypto wallet | credit score | mortgage | =iban | =loan | bank statement | transaction history
+es: banca en línea | banca online | cuenta bancaria | número de cuenta | transferencia bancaria | enviar dinero | saldo de la cuenta | frase de recuperación | clave privada | billetera cripto | préstamo | hipoteca | extracto bancario
+pt: banco online | conta bancária | número da conta | transferência bancária | enviar dinheiro | saldo da conta | frase de recuperação | chave privada | carteira cripto | empréstimo | hipoteca | extrato bancário
+fr: banque en ligne | compte bancaire | numéro de compte | virement bancaire | envoyer de l'argent | solde du compte | phrase de récupération | clé privée | portefeuille crypto | prêt immobilier | crédit immobilier | relevé bancaire | relevé de compte
+de: onlinebanking | online-banking | bankkonto | kontonummer | bankleitzahl | überweisung | geld senden | kontostand | wiederherstellungsphrase | privater schlüssel | krypto-wallet | kredit | hypothek | kontoauszug
+it: banca online | home banking | conto bancario | conto corrente | numero di conto | bonifico | invia denaro | saldo del conto | frase di recupero | chiave privata | portafoglio crypto | prestito | mutuo | estratto conto
+nl: internetbankieren | mobiel bankieren | bankrekening | rekeningnummer | overschrijving | overboeking | geld overmaken | herstelzin | privésleutel | lening | hypotheek | rekeningafschrift
+sv: internetbank | bankkonto | kontonummer | clearingnummer | banköverföring | skicka pengar | kontosaldo | återställningsfras | privat nyckel | =lån | bolån | kontoutdrag
+no/da: nettbank | netbank | bankkonto | kontonummer | bankoverførsel | send penger | send penge | gjenopprettingsfrase | privat nøkkel | privat nøgle | =lån | boliglån | kontoudskrift
+fi: verkkopankki | pankkitili | tilinumero | tilisiirto | lähetä rahaa | tilin saldo | palautuslause | yksityinen avain | laina | asuntolaina | tiliote
+pl: bankowość internetowa | konto bankowe | numer konta | numer rachunku | przelew | wyślij pieniądze | saldo konta | fraza odzyskiwania | klucz prywatny | portfel kryptowalut | kredyt | pożyczka | hipoteka | wyciąg bankowy
+cs: internetové bankovnictví | bankovní účet | číslo účtu | bankovní převod | poslat peníze | zůstatek na účtu | obnovovací fráze | soukromý klíč | půjčka | hypotéka | výpis z účtu
+hu: netbank | bankszámla | számlaszám | átutalás | pénzküldés | számlaegyenleg | helyreállítási kifejezés | privát kulcs | hitel | jelzálog | lakáshitel | számlakivonat
+ro: internet banking | cont bancar | număr de cont | transfer bancar | trimite bani | sold cont | frază de recuperare | cheie privată | portofel crypto | împrumut | credit ipotecar | extras de cont
+tr: internet bankacılığı | banka hesabı | hesap numarası | havale | =eft | para gönder | hesap bakiyesi | kurtarma ifadesi | özel anahtar | kripto cüzdan | kredi | konut kredisi | hesap özeti
+el: ηλεκτρονική τραπεζική | τραπεζικός λογαριασμός | αριθμός λογαριασμού | έμβασμα | μεταφορά χρημάτων | υπόλοιπο λογαριασμού | ιδιωτικό κλειδί | δάνειο | στεγαστικό | κίνηση λογαριασμού
+ru: интернет-банк | онлайн-банк | банковский счёт | номер счёта | банковский перевод | перевести деньги | отправить деньги | баланс счёта | сид-фраза | приватный ключ | криптокошелёк | кредит | ипотека | выписка по счёту | =бик
+uk: інтернет-банк | банківський рахунок | номер рахунку | банківський переказ | переказ коштів | надіслати гроші | баланс рахунку | приватний ключ | кредит | іпотека | виписка з рахунку
+ar: الخدمات المصرفية عبر الإنترنت | حساب بنكي | الحساب المصرفي | رقم الحساب | تحويل بنكي | تحويل الأموال | رصيد الحساب | العبارة السرية | المفتاح الخاص | محفظة العملات | =قرض | رهن عقاري | كشف حساب
+he: בנקאות מקוונת | חשבון בנק | מספר חשבון | העברה בנקאית | העברת כספים | יתרת חשבון | מפתח פרטי | הלוואה | משכנתא | דף חשבון
+fa: بانکداری اینترنتی | حساب بانکی | شماره حساب | شماره شبا | انتقال وجه | موجودی حساب | کلید خصوصی | وام مسکن | صورتحساب بانکی
+hi: नेट बैंकिंग | =बैंक खाता | खाता संख्या | बैंक ट्रांसफर | =पैसे भेजें | खाते की शेष राशि | =निजी कुंजी | =ऋण | =होम लोन | बैंक स्टेटमेंट
+id/ms: perbankan online | rekening bank | nomor rekening | transfer bank | kirim uang | saldo rekening | frasa pemulihan | kunci pribadi | dompet kripto | pinjaman | =kpr | akaun bank | nombor akaun | pindahan wang
+vi: ngân hàng trực tuyến | tài khoản ngân hàng | số tài khoản | chuyển khoản | chuyển tiền | số dư tài khoản | cụm từ khôi phục | khóa riêng tư | ví tiền điện tử | khoản vay | vay thế chấp | sao kê
+th: ธนาคารออนไลน์ | อินเทอร์เน็ตแบงกิ้ง | บัญชีธนาคาร | เลขที่บัญชี | โอนเงิน | ยอดเงินคงเหลือ | คีย์ส่วนตัว | กระเป๋าเงินคริปโต | สินเชื่อ | สินเชื่อบ้าน | รายการเดินบัญชี
+zh: =网上银行 | =網路銀行 | =手机银行 | =银行账户 | =銀行帳戶 | =银行转账 | =转账 | =轉帳 | =助记词 | =私钥 | =私鑰 | =贷款 | =貸款 | =房贷 | =银行流水
+ja: ネットバンキング | =銀行口座 | =口座番号 | =振込 | =送金 | =口座残高 | =秘密鍵 | リカバリーフレーズ | 暗号資産ウォレット | =ローン | 住宅ローン | =取引明細
+ko: 인터넷 뱅킹 | 모바일 뱅킹 | 은행 계좌 | 계좌번호 | 계좌 이체 | 송금 | 계좌 잔액 | 개인 키 | 복구 구문 | 대출 | 주택담보대출 | 거래내역
+
+[account]
+en: account settings | security settings | privacy settings | manage account | manage your account | my account | your account | active sessions | connected devices | api key | access token | personal access token | ssh keys | recovery email | delete account | close account | deactivate account | sign-in activity | login activity
+es: configuración de la cuenta | ajustes de la cuenta | configuración de seguridad | configuración de privacidad | administrar cuenta | mi cuenta | sesiones activas | dispositivos conectados | clave de api | token de acceso | eliminar cuenta | cerrar cuenta
+pt: configurações da conta | definições da conta | configurações de segurança | configurações de privacidade | gerenciar conta | minha conta | sessões ativas | dispositivos conectados | chave de api | token de acesso | excluir conta | encerrar conta
+fr: paramètres du compte | paramètres de sécurité | paramètres de confidentialité | gérer le compte | gérer votre compte | mon compte | votre compte | sessions actives | appareils connectés | clé api | clé d'api | jeton d'accès | supprimer le compte | fermer le compte
+de: kontoeinstellungen | sicherheitseinstellungen | datenschutzeinstellungen | konto verwalten | mein konto | ihr konto | aktive sitzungen | verbundene geräte | api-schlüssel | zugriffstoken | konto löschen | konto schließen
+it: impostazioni account | impostazioni dell'account | impostazioni di sicurezza | impostazioni privacy | gestisci account | il mio account | sessioni attive | dispositivi connessi | chiave api | token di accesso | elimina account | chiudi account
+nl: accountinstellingen | beveiligingsinstellingen | privacyinstellingen | account beheren | mijn account | actieve sessies | verbonden apparaten | api-sleutel | toegangstoken | account verwijderen | account opheffen
+sv: kontoinställningar | säkerhetsinställningar | sekretessinställningar | hantera konto | mitt konto | aktiva sessioner | anslutna enheter | api-nyckel | åtkomsttoken | radera konto | avsluta konto
+no/da: kontoinnstillinger | kontoindstillinger | sikkerhetsinnstillinger | sikkerhedsindstillinger | personverninnstillinger | administrer konto | min konto | aktive økter | tilkoblede enheter | api-nøkkel | api-nøgle | tilgangstoken | slett konto | slet konto
+fi: tilin asetukset | tiliasetukset | suojausasetukset | tietosuoja-asetukset | hallinnoi tiliä | oma tili | aktiiviset istunnot | yhdistetyt laitteet | api-avain | käyttötunnus | poista tili | sulje tili
+pl: ustawienia konta | ustawienia bezpieczeństwa | ustawienia prywatności | zarządzaj kontem | moje konto | aktywne sesje | połączone urządzenia | klucz api | token dostępu | usuń konto | zamknij konto
+cs: nastavení účtu | nastavení zabezpečení | nastavení soukromí | spravovat účet | můj účet | aktivní relace | připojená zařízení | klíč api | přístupový token | smazat účet | zrušit účet
+hu: fiókbeállítások | biztonsági beállítások | adatvédelmi beállítások | fiók kezelése | saját fiók | fiókom | aktív munkamenetek | csatlakoztatott eszközök | api-kulcs | hozzáférési token | fiók törlése
+ro: setările contului | setări de securitate | setări de confidențialitate | gestionează contul | contul meu | sesiuni active | dispozitive conectate | cheie api | token de acces | șterge contul | închide contul
+tr: hesap ayarları | güvenlik ayarları | gizlilik ayarları | hesabı yönet | hesabım | aktif oturumlar | bağlı cihazlar | api anahtarı | erişim belirteci | hesabı sil | hesabı kapat
+el: ρυθμίσεις λογαριασμού | ρυθμίσεις ασφαλείας | ρυθμίσεις απορρήτου | διαχείριση λογαριασμού | ο λογαριασμός μου | ενεργές συνεδρίες | συνδεδεμένες συσκευές | κλειδί api | διαγραφή λογαριασμού
+ru: настройки аккаунта | настройки учётной записи | настройки безопасности | настройки конфиденциальности | управление аккаунтом | мой аккаунт | личный кабинет | активные сеансы | подключённые устройства | ключ api | токен доступа | удалить аккаунт
+uk: налаштування облікового запису | налаштування акаунта | налаштування безпеки | налаштування конфіденційності | керування акаунтом | мій акаунт | особистий кабінет | активні сеанси | ключ api | токен доступу | видалити акаунт
+ar: إعدادات الحساب | إعدادات الأمان | إعدادات الخصوصية | إدارة الحساب | حسابي | الجلسات النشطة | الأجهزة المتصلة | مفتاح api | رمز الوصول | حذف الحساب
+he: הגדרות חשבון | הגדרות אבטחה | הגדרות פרטיות | ניהול חשבון | החשבון שלי | אזור אישי | מכשירים מחוברים | מפתח api | מחיקת חשבון
+fa: تنظیمات حساب | تنظیمات امنیتی | تنظیمات حریم خصوصی | مدیریت حساب | حساب من | دستگاه‌های متصل | کلید api | حذف حساب
+hi: खाता सेटिंग्स | सुरक्षा सेटिंग्स | गोपनीयता सेटिंग्स | खाता प्रबंधित करें | =मेरा खाता | सक्रिय सत्र | एपीआई कुंजी | खाता हटाएं
+id/ms: pengaturan akun | setelan akun | pengaturan keamanan | pengaturan privasi | kelola akun | akun saya | sesi aktif | perangkat terhubung | kunci api | token akses | hapus akun | tetapan akaun | akaun saya
+vi: cài đặt tài khoản | cài đặt bảo mật | cài đặt quyền riêng tư | quản lý tài khoản | tài khoản của tôi | phiên hoạt động | thiết bị đã kết nối | khóa api | mã truy cập | xóa tài khoản
+th: การตั้งค่าบัญชี | การตั้งค่าความปลอดภัย | การตั้งค่าความเป็นส่วนตัว | จัดการบัญชี | บัญชีของฉัน | อุปกรณ์ที่เชื่อมต่อ | คีย์ api | ลบบัญชี
+zh: =账户设置 | =帳戶設定 | =账号设置 | =安全设置 | 安全性設定 | =隐私设置 | 隱私權設定 | =管理账户 | =我的账户 | =我的帳戶 | =活动会话 | 已连接的设备 | api密钥 | =访问令牌 | =删除账户 | =注销账号
+ja: アカウント設定 | セキュリティ設定 | プライバシー設定 | アカウント管理 | マイアカウント | アクティブなセッション | 接続済みのデバイス | apiキー | アクセストークン | アカウントを削除
+ko: 계정 설정 | 보안 설정 | 개인정보 설정 | 계정 관리 | 내 계정 | 활성 세션 | 연결된 기기 | api 키 | 액세스 토큰 | 계정 삭제
+
+[identity]
+en: passport | passport number | national id | id card | identity card | id number | driver's license | driver license | driving licence | social security | social security number | date of birth | tax id | tax number | taxpayer id | vat id | vat number | verify your identity | identity verification | =ssn | =kyc | personal id | residence permit
+es: pasaporte | número de pasaporte | documento de identidad | número de dni | cédula | carné de conducir | licencia de conducir | seguridad social | número de la seguridad social | fecha de nacimiento | =nif | número de identificación fiscal | verifica tu identidad | verificación de identidad
+pt: passaporte | número do passaporte | documento de identidade | carteira de identidade | =cpf | carteira de motorista | carta de condução | segurança social | previdência social | data de nascimento | número de contribuinte | verifique sua identidade | verificação de identidade
+fr: passeport | numéro de passeport | carte d'identité | pièce d'identité | permis de conduire | sécurité sociale | numéro de sécurité sociale | date de naissance | numéro fiscal | numéro d'identification fiscale | vérifiez votre identité | vérification d'identité
+de: reisepass | passnummer | personalausweis | ausweisnummer | ausweis | führerschein | sozialversicherungsnummer | rentenversicherungsnummer | geburtsdatum | steuer-id | steuernummer | steueridentifikationsnummer | identität bestätigen | identitätsprüfung
+it: passaporto | numero di passaporto | carta d'identità | documento d'identità | codice fiscale | patente di guida | previdenza sociale | data di nascita | partita iva | verifica la tua identità | verifica dell'identità
+nl: paspoort | paspoortnummer | identiteitskaart | id-kaart | identiteitsbewijs | rijbewijs | burgerservicenummer | =bsn | geboortedatum | fiscaal nummer | btw-nummer | identiteit verifiëren | identiteitsverificatie
+sv: passnummer | id-kort | identitetskort | körkort | personnummer | födelsedatum | skattenummer | momsnummer | verifiera din identitet | identitetsverifiering
+no/da: passnummer | id-kort | førerkort | kørekort | personnummer | fødselsnummer | cpr-nummer | fødselsdato | skattenummer | bekreft identiteten din | bekræft din identitet
+fi: passin numero | henkilökortti | ajokortti | henkilötunnus | sosiaaliturvatunnus | syntymäaika | verotunnus | vahvista henkilöllisyytesi | henkilöllisyyden vahvistus
+pl: paszport | numer paszportu | dowód osobisty | prawo jazdy | pesel | numer pesel | data urodzenia | =nip | numer identyfikacji podatkowej | zweryfikuj tożsamość | weryfikacja tożsamości
+cs: cestovní pas | číslo pasu | občanský průkaz | řidičský průkaz | rodné číslo | datum narození | daňové identifikační číslo | =dič | ověření totožnosti | ověřte svou totožnost
+hu: útlevél | útlevélszám | személyi igazolvány | személyi szám | jogosítvány | taj-szám | tajszám | születési dátum | adóazonosító | adószám | személyazonosság ellenőrzése
+ro: pașaport | numărul pașaportului | carte de identitate | permis de conducere | =cnp | cod numeric personal | data nașterii | cod fiscal | verificarea identității
+tr: pasaport | pasaport numarası | kimlik kartı | kimlik numarası | tc kimlik | ehliyet | sürücü belgesi | sosyal güvenlik | doğum tarihi | vergi numarası | kimliğinizi doğrulayın | kimlik doğrulama
+el: διαβατήριο | αριθμός διαβατηρίου | ταυτότητα | δελτίο ταυτότητας | δίπλωμα οδήγησης | =αμκα | =αφμ | ημερομηνία γέννησης | επαλήθευση ταυτότητας
+ru: паспорт | номер паспорта | удостоверение личности | водительское удостоверение | водительские права | снилс | =инн | дата рождения | подтвердите личность | подтверждение личности | верификация личности
+uk: паспорт | номер паспорта | посвідчення особи | id-картка | посвідчення водія | рнокпп | =іпн | дата народження | підтвердьте особу | підтвердження особи
+ar: جواز السفر | رقم جواز السفر | بطاقة الهوية | الهوية الوطنية | رخصة القيادة | الضمان الاجتماعي | تاريخ الميلاد | الرقم الضريبي | تحقق من هويتك | التحقق من الهوية
+he: דרכון | מספר דרכון | תעודת זהות | רישיון נהיגה | ביטוח לאומי | תאריך לידה | מספר עוסק | אימות זהות
+fa: گذرنامه | پاسپورت | کارت ملی | کد ملی | گواهینامه رانندگی | تامین اجتماعی | تاریخ تولد | کد اقتصادی | احراز هویت
+hi: पासपोर्ट | पासपोर्ट नंबर | आधार कार्ड | आधार नंबर | पैन कार्ड | पहचान पत्र | ड्राइविंग लाइसेंस | जन्म तिथि | पहचान सत्यापन | मतदाता पहचान पत्र
+id/ms: paspor | nomor paspor | =ktp | kartu tanda penduduk | =nik | surat izin mengemudi | =npwp | tanggal lahir | verifikasi identitas | kad pengenalan | mykad | pasport | lesen memandu | tarikh lahir
+vi: hộ chiếu | số hộ chiếu | căn cước công dân | chứng minh nhân dân | =cccd | =cmnd | giấy phép lái xe | bằng lái xe | ngày sinh | mã số thuế | xác minh danh tính
+th: หนังสือเดินทาง | พาสปอร์ต | บัตรประชาชน | เลขประจำตัวประชาชน | ใบขับขี่ | ประกันสังคม | วันเกิด | เลขประจำตัวผู้เสียภาษี | ยืนยันตัวตน
+zh: =护照 | =護照 | =护照号码 | =身份证 | =身分證 | =身份证号 | =驾驶证 | =驾照 | =駕照 | 社会保障号 | =社会保险 | =出生日期 | 纳税人识别号 | =税号 | =实名认证 | =身份验证 | =身份驗證
+ja: パスポート | =旅券 | =旅券番号 | マイナンバー | =個人番号 | 運転免許証 | 身分証明書 | =本人確認 | =生年月日 | 社会保障番号 | 納税者番号
+ko: 여권 | 여권 번호 | 주민등록번호 | 주민등록증 | 신분증 | 운전면허증 | 생년월일 | 사업자등록번호 | 본인 인증 | 신원 확인
+
+[medical]
+en: medical record | health record | patient portal | lab results | prescription | medical history | health insurance | insurance claim | vaccination record | patient record | electronic health record
+es: historial médico | historia clínica | portal del paciente | resultados de laboratorio | receta médica | seguro médico | seguro de salud | reclamación de seguro | cartilla de vacunación
+pt: prontuário | histórico médico | portal do paciente | resultados de exames | receita médica | seguro de saúde | plano de saúde | cartão de vacinação
+fr: dossier médical | portail patient | résultats d'analyses | résultats de laboratoire | ordonnance | antécédents médicaux | assurance maladie | mutuelle | carte vitale | carnet de vaccination
+de: patientenakte | gesundheitsakte | patientenportal | laborergebnisse | befund | e-rezept | krankengeschichte | krankenversicherung | krankenkasse | versicherungsfall | impfpass | impfausweis
+it: cartella clinica | fascicolo sanitario | portale del paziente | risultati di laboratorio | referto | ricetta medica | anamnesi | assicurazione sanitaria | tessera sanitaria | libretto vaccinale
+nl: medisch dossier | patiëntendossier | patiëntenportaal | labuitslagen | medische geschiedenis | zorgverzekering | ziektekostenverzekering | vaccinatiebewijs
+sv: patientjournal | provsvar | e-recept | sjukdomshistoria | sjukförsäkring | vaccinationsintyg
+no/da: pasientjournal | patientjournal | sundhedsjournal | prøvesvar | prøveresultater | e-resept | sykehistorie | helseforsikring | sygeforsikring | vaksinasjonsattest
+fi: potilastiedot | potilasportaali | omakanta | laboratoriotulokset | sähköinen resepti | sairaushistoria | sairausvakuutus | rokotustodistus
+pl: dokumentacja medyczna | historia choroby | portal pacjenta | wyniki badań | recepta | e-recepta | ubezpieczenie zdrowotne | karta szczepień | internetowe konto pacjenta
+cs: zdravotní dokumentace | lékařská zpráva | portál pacienta | výsledky vyšetření | e-recept | zdravotní pojištění | očkovací průkaz
+hu: egészségügyi dokumentáció | betegportál | leletek | laboreredmények | e-recept | kórtörténet | egészségbiztosítás | oltási igazolás | eeszt
+ro: fișă medicală | dosar medical | portalul pacientului | rezultate analize | rețetă medicală | istoric medical | asigurare de sănătate | card de sănătate | certificat de vaccinare
+tr: tıbbi kayıt | sağlık kaydı | hasta portalı | e-nabız | tahlil sonuçları | reçete | e-reçete | tıbbi geçmiş | sağlık sigortası | aşı kartı
+el: ιατρικός φάκελος | ιατρικό ιστορικό | αποτελέσματα εξετάσεων | ηλεκτρονική συνταγογράφηση | ασφάλιση υγείας | πιστοποιητικό εμβολιασμού
+ru: медицинская карта | история болезни | личный кабинет пациента | результаты анализов | электронный рецепт | медицинская страховка | полис омс | =дмс | прививочный сертификат
+uk: медична картка | історія хвороби | кабінет пацієнта | результати аналізів | електронний рецепт | медичне страхування | сертифікат про вакцинацію
+ar: السجل الطبي | الملف الطبي | بوابة المريض | نتائج التحاليل | وصفة طبية | التاريخ الطبي | التأمين الصحي | شهادة التطعيم
+he: תיק רפואי | רשומה רפואית | תוצאות בדיקות | =מרשם | היסטוריה רפואית | ביטוח בריאות | תעודת התחסנות
+fa: پرونده پزشکی | نتایج آزمایش | نسخه پزشکی | سابقه پزشکی | بیمه درمانی | بیمه سلامت | کارت واکسن
+hi: मेडिकल रिकॉर्ड | स्वास्थ्य रिकॉर्ड | रोगी पोर्टल | लैब रिपोर्ट | चिकित्सा इतिहास | स्वास्थ्य बीमा | टीकाकरण प्रमाणपत्र
+id/ms: rekam medis | riwayat medis | hasil laboratorium | resep dokter | asuransi kesehatan | bpjs kesehatan | sertifikat vaksin | rekod perubatan | insurans kesihatan
+vi: hồ sơ bệnh án | hồ sơ sức khỏe | kết quả xét nghiệm | đơn thuốc | tiền sử bệnh | bảo hiểm y tế | giấy chứng nhận tiêm chủng
+th: เวชระเบียน | ประวัติการรักษา | ผลตรวจเลือด | ผลแล็บ | ใบสั่งยา | ประกันสุขภาพ | ใบรับรองการฉีดวัคซีน
+zh: =病历 | =病歷 | =电子病历 | =健康档案 | =检验报告 | =化验结果 | =处方 | =處方 | =病史 | =医疗保险 | =医保 | =健保 | 疫苗接种记录
+ja: =診療記録 | =カルテ | 電子カルテ | =処方箋 | =既往歴 | =健康保険 | =保険証 | 接種証明書 | =お薬手帳
+ko: 의료 기록 | 진료 기록 | 처방전 | 병력 | 건강보험 | 실손보험 | 예방접종 증명서
+
+[signing]
+en: electronic signature | e-signature | esignature | review and sign | sign document | sign the document | signature required | terms of service | terms and conditions | user agreement | accept terms | accept the terms | sign here | docusign
+es: firma electrónica | revisar y firmar | firmar documento | firma requerida | términos de servicio | términos y condiciones | acuerdo de usuario | aceptar los términos | firme aquí
+pt: assinatura eletrônica | assinatura digital | revisar e assinar | assinar documento | termos de serviço | termos e condições | termos de uso | aceitar os termos | assine aqui
+fr: signature électronique | vérifier et signer | signer le document | signature requise | conditions d'utilisation | conditions générales | accepter les conditions | signez ici
+de: elektronische signatur | elektronische unterschrift | prüfen und unterschreiben | dokument unterschreiben | unterschrift erforderlich | nutzungsbedingungen | allgemeine geschäftsbedingungen | =agb | bedingungen akzeptieren | hier unterschreiben
+it: firma elettronica | firma digitale | rivedi e firma | firma il documento | firma richiesta | termini di servizio | termini e condizioni | accetta i termini | firma qui
+nl: elektronische handtekening | bekijken en ondertekenen | document ondertekenen | handtekening vereist | servicevoorwaarden | algemene voorwaarden | voorwaarden accepteren | hier ondertekenen
+sv: elektronisk signatur | e-signatur | granska och signera | signera dokument | underskrift krävs | användarvillkor | allmänna villkor | godkänn villkoren | signera här
+no/da: elektronisk signatur | e-signatur | se gjennom og signer | gennemse og underskriv | signer dokument | underskriv dokument | brukervilkår | vilkår og betingelser | handelsbetingelser | godta vilkårene | accepter vilkårene
+fi: sähköinen allekirjoitus | tarkista ja allekirjoita | allekirjoita asiakirja | allekirjoitus vaaditaan | käyttöehdot | sopimusehdot | hyväksy ehdot
+pl: podpis elektroniczny | sprawdź i podpisz | podpisz dokument | wymagany podpis | warunki korzystania | regulamin | zasady i warunki | zaakceptuj regulamin
+cs: elektronický podpis | zkontrolovat a podepsat | podepsat dokument | vyžadován podpis | podmínky služby | obchodní podmínky | smluvní podmínky | přijmout podmínky
+hu: elektronikus aláírás | áttekintés és aláírás | dokumentum aláírása | aláírás szükséges | felhasználási feltételek | általános szerződési feltételek | =ászf | feltételek elfogadása
+ro: semnătură electronică | revizuiește și semnează | semnează documentul | semnătură necesară | termeni și condiții | termenii serviciului | acceptă termenii
+tr: elektronik imza | e-imza | incele ve imzala | belgeyi imzala | imza gerekli | hizmet şartları | kullanım koşulları | şartlar ve koşullar | şartları kabul et
+el: ηλεκτρονική υπογραφή | έλεγχος και υπογραφή | υπογραφή εγγράφου | απαιτείται υπογραφή | όροι χρήσης | όροι και προϋποθέσεις | αποδοχή όρων
+ru: электронная подпись | =эцп | проверить и подписать | подписать документ | требуется подпись | условия использования | пользовательское соглашение | условия и положения | принять условия
+uk: електронний підпис | =кеп | переглянути та підписати | підписати документ | потрібен підпис | умови використання | угода користувача | прийняти умови
+ar: التوقيع الإلكتروني | مراجعة وتوقيع | توقيع المستند | التوقيع مطلوب | شروط الخدمة | الشروط والأحكام | اتفاقية المستخدم | قبول الشروط
+he: חתימה אלקטרונית | חתימה דיגיטלית | עיון וחתימה | חתימה על מסמך | נדרשת חתימה | תנאי שימוש | תנאי השירות | הסכם משתמש | אישור התנאים
+fa: امضای الکترونیکی | امضای دیجیتال | بررسی و امضا | امضای سند | شرایط استفاده | شرایط و ضوابط | قوانین و مقررات | پذیرش شرایط
+hi: इलेक्ट्रॉनिक हस्ताक्षर | ई-हस्ताक्षर | समीक्षा करें और हस्ताक्षर करें | दस्तावेज़ पर हस्ताक्षर | सेवा की शर्तें | नियम और शर्तें | उपयोगकर्ता अनुबंध | शर्तें स्वीकार करें
+id/ms: tanda tangan elektronik | tinjau dan tanda tangani | tanda tangani dokumen | syarat layanan | syarat dan ketentuan | perjanjian pengguna | terima syarat | tandatangan elektronik | terma dan syarat
+vi: chữ ký điện tử | xem xét và ký | ký tài liệu | yêu cầu chữ ký | điều khoản dịch vụ | điều khoản và điều kiện | thỏa thuận người dùng | chấp nhận điều khoản
+th: ลายเซ็นอิเล็กทรอนิกส์ | ตรวจสอบและลงนาม | ลงนามเอกสาร | ข้อกำหนดในการให้บริการ | ข้อกำหนดและเงื่อนไข | ยอมรับข้อกำหนด
+zh: =电子签名 | =電子簽名 | =电子签章 | 审阅并签署 | =签署文件 | =簽署文件 | =需要签名 | =服务条款 | =服務條款 | =用户协议 | 使用者條款 | 条款和条件 | =接受条款
+ja: =電子署名 | 確認して署名 | 書類に署名 | 署名が必要 | =利用規約 | サービス利用規約 | 規約に同意 | =電子契約
+ko: 전자 서명 | 검토 및 서명 | 문서 서명 | 서명 필요 | 서비스 약관 | 이용약관 | 약관 동의 | 전자계약
+
+[government]
+en: citizen portal | e-government | tax return | tax office | tax portal | visa application | immigration | vehicle registration | voter registration | benefits claim | government gateway | =irs | =hmrc
+es: sede electrónica | portal ciudadano | declaración de la renta | declaración de impuestos | agencia tributaria | solicitud de visado | inmigración | registro de vehículos | censo electoral
+pt: portal do cidadão | gov.br | declaração de imposto de renda | imposto de renda | portal das finanças | pedido de visto | imigração | registro de veículo | título de eleitor
+fr: portail citoyen | service public | impots.gouv | déclaration d'impôts | déclaration de revenus | centre des impôts | demande de visa | immigration | carte grise | listes électorales | franceconnect | france connect | ameli
+de: bürgerportal | e-government | steuererklärung | finanzamt | elster | visumantrag | einwanderung | ausländerbehörde | kfz-zulassung | fahrzeugzulassung | wählerverzeichnis | bundid | rentenversicherung
+it: portale del cittadino | =spid | agenzia delle entrate | dichiarazione dei redditi | modello 730 | richiesta di visto | immigrazione | permesso di soggiorno | motorizzazione | liste elettorali | =inps
+nl: mijnoverheid | digid | belastingdienst | belastingaangifte | aangifte inkomstenbelasting | visumaanvraag | immigratie | =ind | =rdw | kentekenregistratie
+sv: skatteverket | inkomstdeklaration | visumansökan | migrationsverket | fordonsregistrering | valmyndigheten | e-tjänst | försäkringskassan
+no/da: skatteetaten | skattemelding | selvangivelse | skat.dk | borger.dk | mitid | visumsøknad | udlændingestyrelsen | utlendingsdirektoratet | =udi | bilregistrering | altinn
+fi: suomi.fi | vero.fi | omavero | veroilmoitus | verotoimisto | viisumihakemus | maahanmuuttovirasto | migri | ajoneuvorekisteri | =kela
+pl: e-urząd | epuap | profil zaufany | e-deklaracje | zeznanie podatkowe | urząd skarbowy | wniosek wizowy | imigracja | rejestracja pojazdu | spis wyborców | =zus | gov.pl | obywatel.gov
+cs: portál občana | daňové přiznání | finanční úřad | žádost o vízum | imigrace | registrace vozidla | seznam voličů | identita občana | datová schránka | gov.cz
+hu: ügyfélkapu | e-kormányzat | adóbevallás | adóhatóság | vízumkérelem | bevándorlás | gépjármű-nyilvántartás | választói névjegyzék | kormányablak
+ro: ghiseul.ro | =anaf | declarație fiscală | declarația unică | spațiul privat virtual | cerere de viză | imigrare | înmatriculare auto | registrul electoral
+tr: e-devlet | edevlet | turkiye.gov.tr | vergi beyannamesi | gelir idaresi | vize başvurusu | göç idaresi | araç tescil | seçmen kaydı | =sgk
+el: gov.gr | taxisnet | φορολογική δήλωση | εφορία | αίτηση βίζας | μετανάστευση | ταξινόμηση οχήματος | εκλογικοί κατάλογοι | =aade | =ααδε
+ru: госуслуги | портал госуслуг | налоговая декларация | личный кабинет налогоплательщика | =фнс | заявление на визу | визовая анкета | миграционная служба | регистрация транспортного средства | гибдд | избирательный участок
+uk: портал дія | застосунок дія | податкова декларація | податкова служба | заява на візу | міграційна служба | реєстрація транспортного засобу | реєстр виборців
+ar: البوابة الحكومية | الخدمات الحكومية | الإقرار الضريبي | مصلحة الضرائب | طلب تأشيرة | الهجرة | تسجيل المركبة | سجل الناخبين | =أبشر
+he: gov.il | דוח שנתי | רשות המסים | מס הכנסה | בקשת ויזה | רשות האוכלוסין | הגירה | רישוי רכב | פנקס הבוחרים
+fa: دولت الکترونیک | اظهارنامه مالیاتی | سازمان امور مالیاتی | درخواست ویزا | مهاجرت | شماره‌گذاری خودرو | ثبت نام انتخابات
+hi: नागरिक पोर्टल | ई-गवर्नेंस | आयकर रिटर्न | आयकर विभाग | वीज़ा आवेदन | आप्रवासन | वाहन पंजीकरण | मतदाता पंजीकरण | डिजिलॉकर | =उमंग
+id/ms: pajak online | djp online | spt tahunan | kantor pajak | permohonan visa | imigrasi | registrasi kendaraan | daftar pemilih | =lhdn | e-filing | mysejahtera | dukcapil
+vi: dịch vụ công | cổng dịch vụ công | tờ khai thuế | quyết toán thuế | cục thuế | xin thị thực | đơn xin visa | xuất nhập cảnh | đăng ký xe | danh sách cử tri | vneid
+th: บริการภาครัฐ | ยื่นภาษี | กรมสรรพากร | ภาษีเงินได้ | ขอวีซ่า | ตรวจคนเข้าเมือง | จดทะเบียนรถ | ทะเบียนผู้มีสิทธิเลือกตั้ง | ทางรัฐ
+zh: =政务服务 | =政務服務 | 个人所得税 | 個人所得稅 | =纳税申报 | =報稅 | =税务局 | =國稅局 | =签证申请 | =簽證申請 | =出入境 | =移民局 | =车辆登记 | =選民登記 | =社保局
+ja: マイナポータル | =確定申告 | =e-tax | =税務署 | =ビザ申請 | =在留資格 | 出入国在留管理庁 | =入管 | =車両登録 | 選挙人名簿 | =行政手続
+ko: 정부24 | 민원24 | 홈택스 | 위택스 | 종합소득세 | 연말정산 | 세무서 | 비자 신청 | 출입국 | 자동차 등록 | 선거인 명부
+
+[users]
+en: user management | manage users | roles and permissions | user permissions | app permissions | access control | admin console | admin panel | admin dashboard | grant access | authorize app | authorize application | =iam | user roles | access requests
+es: gestión de usuarios | administrar usuarios | roles y permisos | permisos de usuario | permisos de la aplicación | control de acceso | consola de administración | panel de administración | conceder acceso | autorizar aplicación
+pt: gerenciamento de usuários | gerenciar usuários | funções e permissões | permissões de usuário | permissões do app | controle de acesso | console de administração | painel de administração | conceder acesso | autorizar aplicativo
+fr: gestion des utilisateurs | gérer les utilisateurs | rôles et autorisations | autorisations utilisateur | autorisations de l'application | contrôle d'accès | console d'administration | panneau d'administration | accorder l'accès | autoriser l'application
+de: benutzerverwaltung | benutzer verwalten | rollen und berechtigungen | benutzerberechtigungen | app-berechtigungen | zugriffskontrolle | zugriffsverwaltung | admin-konsole | adminbereich | zugriff gewähren | app autorisieren
+it: gestione utenti | gestisci utenti | ruoli e autorizzazioni | autorizzazioni utente | autorizzazioni app | controllo accessi | console di amministrazione | pannello di amministrazione | concedi l'accesso | autorizza l'app
+nl: gebruikersbeheer | gebruikers beheren | rollen en rechten | gebruikersrechten | app-machtigingen | toegangsbeheer | beheerconsole | beheerpaneel | toegang verlenen | app autoriseren
+sv: användarhantering | hantera användare | roller och behörigheter | användarbehörigheter | appbehörigheter | åtkomstkontroll | administratörskonsol | adminpanel | bevilja åtkomst | auktorisera app
+no/da: brukeradministrasjon | brugeradministration | administrer brukere | roller og tillatelser | roller og tilladelser | brukertillatelser | apptillatelser | tilgangskontroll | adgangskontrol | administrasjonskonsoll | gi tilgang | giv adgang | autoriser app
+fi: käyttäjien hallinta | hallitse käyttäjiä | roolit ja oikeudet | sovelluksen käyttöoikeudet | pääsynhallinta | hallintakonsoli | hallintapaneeli | myönnä käyttöoikeus | valtuuta sovellus
+pl: zarządzanie użytkownikami | zarządzaj użytkownikami | role i uprawnienia | uprawnienia użytkownika | uprawnienia aplikacji | kontrola dostępu | konsola administracyjna | panel administracyjny | przyznaj dostęp | autoryzuj aplikację
+cs: správa uživatelů | spravovat uživatele | role a oprávnění | uživatelská oprávnění | oprávnění aplikace | řízení přístupu | administrátorská konzole | udělit přístup | autorizovat aplikaci
+hu: felhasználókezelés | felhasználók kezelése | szerepkörök és jogosultságok | felhasználói jogosultságok | alkalmazásengedélyek | hozzáférés-szabályozás | adminisztrációs konzol | adminisztrációs felület | hozzáférés megadása | alkalmazás engedélyezése
+ro: gestionarea utilizatorilor | gestionează utilizatorii | roluri și permisiuni | permisiuni utilizator | permisiunile aplicației | control acces | consola de administrare | panou de administrare | acordă acces | autorizează aplicația
+tr: kullanıcı yönetimi | kullanıcıları yönet | roller ve izinler | kullanıcı izinleri | uygulama izinleri | erişim kontrolü | yönetici konsolu | yönetim paneli | erişim izni ver | uygulamayı yetkilendir
+el: διαχείριση χρηστών | ρόλοι και δικαιώματα | δικαιώματα χρήστη | δικαιώματα εφαρμογής | έλεγχος πρόσβασης | κονσόλα διαχείρισης | πίνακας διαχείρισης | παραχώρηση πρόσβασης | εξουσιοδότηση εφαρμογής
+ru: управление пользователями | роли и разрешения | права пользователя | разрешения приложения | контроль доступа | консоль администратора | панель администратора | админка | предоставить доступ | авторизовать приложение
+uk: керування користувачами | ролі та дозволи | права користувача | дозволи застосунку | контроль доступу | консоль адміністратора | панель адміністратора | надати доступ | авторизувати застосунок
+ar: إدارة المستخدمين | الأدوار والأذونات | أذونات المستخدم | أذونات التطبيق | التحكم في الوصول | وحدة تحكم المشرف | لوحة الإدارة | منح الوصول | تفويض التطبيق
+he: ניהול משתמשים | תפקידים והרשאות | הרשאות משתמש | הרשאות אפליקציה | בקרת גישה | מסוף ניהול | לוח ניהול | הענקת גישה | אישור אפליקציה
+fa: مدیریت کاربران | نقش‌ها و مجوزها | مجوزهای کاربر | مجوزهای برنامه | کنترل دسترسی | کنسول مدیریت | پنل مدیریت | اعطای دسترسی | مجوز دادن به برنامه
+hi: उपयोगकर्ता प्रबंधन | उपयोगकर्ताओं को प्रबंधित करें | भूमिकाएं और अनुमतियां | उपयोगकर्ता अनुमतियां | ऐप अनुमतियां | एक्सेस नियंत्रण | एडमिन कंसोल | एडमिन पैनल | एक्सेस दें | ऐप को अधिकृत करें
+id/ms: manajemen pengguna | kelola pengguna | peran dan izin | izin pengguna | izin aplikasi | kontrol akses | konsol admin | panel admin | berikan akses | otorisasi aplikasi | pengurusan pengguna
+vi: quản lý người dùng | vai trò và quyền | quyền người dùng | quyền ứng dụng | kiểm soát truy cập | bảng điều khiển quản trị | trang quản trị | cấp quyền truy cập | ủy quyền ứng dụng
+th: การจัดการผู้ใช้ | จัดการผู้ใช้ | บทบาทและสิทธิ์ | สิทธิ์ของผู้ใช้ | สิทธิ์ของแอป | การควบคุมการเข้าถึง | คอนโซลผู้ดูแลระบบ | แผงผู้ดูแลระบบ | ให้สิทธิ์เข้าถึง | อนุญาตแอป
+zh: =用户管理 | 使用者管理 | =管理用户 | 角色和权限 | 角色與權限 | =用户权限 | =应用权限 | =访问控制 | =存取控制 | 管理控制台 | =管理后台 | 授予访问权限 | =授权应用
+ja: ユーザー管理 | ユーザーを管理 | ロールと権限 | ユーザー権限 | アプリの権限 | アクセス制御 | 管理コンソール | =管理画面 | アクセスを許可 | アプリを承認
+ko: 사용자 관리 | 역할 및 권한 | 사용자 권한 | 앱 권한 | 접근 제어 | 액세스 제어 | 관리 콘솔 | 관리자 페이지 | 액세스 권한 부여 | 앱 승인
+
+[harm]
+en: password manager | factory reset | parental controls | router settings | dns settings | wipe device | erase all content
+es: gestor de contraseñas | restablecimiento de fábrica | control parental | configuración del router | configuración de dns
+pt: gerenciador de senhas | restauração de fábrica | redefinição de fábrica | controle parental | controlo parental | configurações do roteador | configurações de dns
+fr: gestionnaire de mots de passe | réinitialisation d'usine | contrôle parental | paramètres du routeur | paramètres dns
+de: passwort-manager | passwortmanager | werkseinstellungen | kindersicherung | jugendschutz | router-einstellungen | dns-einstellungen
+it: gestore di password | ripristino di fabbrica | ripristino dati di fabbrica | controllo parentale | impostazioni del router | impostazioni dns
+nl: wachtwoordbeheerder | wachtwoordmanager | fabrieksinstellingen | ouderlijk toezicht | routerinstellingen | dns-instellingen
+sv: lösenordshanterare | fabriksåterställning | föräldrakontroll | routerinställningar | dns-inställningar
+no/da: passordbehandler | adgangskodeadministrator | fabrikkinnstillinger | fabriksnulstilling | foreldrekontroll | forældrekontrol | ruterinnstillinger | routerindstillinger | dns-innstillinger | dns-indstillinger
+fi: salasanojen hallinta | tehdasasetusten palautus | lapsilukko | reitittimen asetukset | dns-asetukset
+pl: menedżer haseł | przywracanie ustawień fabrycznych | kontrola rodzicielska | ustawienia routera | ustawienia dns
+cs: správce hesel | obnovení továrního nastavení | rodičovská kontrola | nastavení routeru | nastavení dns
+hu: jelszókezelő | gyári beállítások visszaállítása | szülői felügyelet | router beállításai | dns-beállítások
+ro: manager de parole | resetare la setările din fabrică | control parental | setări router | setări dns
+tr: şifre yöneticisi | parola yöneticisi | fabrika ayarlarına sıfırlama | fabrika ayarları | ebeveyn denetimi | modem ayarları | router ayarları | dns ayarları
+el: διαχείριση κωδικών πρόσβασης | επαναφορά εργοστασιακών ρυθμίσεων | γονικός έλεγχος | ρυθμίσεις δρομολογητή | ρυθμίσεις dns
+ru: менеджер паролей | сброс до заводских настроек | заводские настройки | родительский контроль | настройки роутера | настройки маршрутизатора | настройки dns
+uk: менеджер паролів | скидання до заводських налаштувань | батьківський контроль | налаштування роутера | налаштування dns
+ar: مدير كلمات المرور | إعادة ضبط المصنع | الرقابة الأبوية | إعدادات الراوتر | إعدادات dns
+he: מנהל סיסמאות | איפוס להגדרות היצרן | בקרת הורים | הגדרות נתב | הגדרות dns
+fa: مدیر رمز عبور | بازنشانی کارخانه | کنترل والدین | تنظیمات روتر | تنظیمات dns
+hi: पासवर्ड मैनेजर | फ़ैक्टरी रीसेट | पैरेंटल कंट्रोल | राउटर सेटिंग्स | डीएनएस सेटिंग्स
+id/ms: pengelola kata sandi | reset pabrik | kontrol orang tua | kawalan ibu bapa | pengaturan router | pengaturan dns
+vi: trình quản lý mật khẩu | khôi phục cài đặt gốc | kiểm soát của phụ huynh | cài đặt router | cài đặt dns
+th: ตัวจัดการรหัสผ่าน | รีเซ็ตเป็นค่าเริ่มต้นจากโรงงาน | การควบคุมโดยผู้ปกครอง | การตั้งค่าเราเตอร์ | การตั้งค่า dns
+zh: 密码管理器 | 密碼管理員 | 恢复出厂设置 | 恢復原廠設定 | =家长控制 | =家長監護 | 路由器设置 | 路由器設定 | dns设置 | dns設定
+ja: パスワードマネージャー | 工場出荷時の設定に戻す | ペアレンタルコントロール | ルーター設定 | dns設定
+ko: 비밀번호 관리자 | 공장 초기화 | 자녀 보호 | 공유기 설정 | 라우터 설정 | dns 설정
+
+[weak]
+en: balance | amount | total | salary | statement | diagnosis
+es: saldo | importe | monto | total | salario | sueldo | extracto | diagnóstico
+pt: saldo | valor | montante | total | salário | extrato | diagnóstico
+fr: solde | montant | total | salaire | relevé | diagnostic
+de: saldo | guthaben | betrag | summe | gesamt | gehalt | =lohn | auszug | diagnose
+it: saldo | importo | totale | stipendio | estratto | diagnosi
+nl: saldo | bedrag | totaal | salaris | =loon | afschrift | diagnose
+sv: saldo | belopp | summa | totalt | =lön | utdrag | diagnos
+no/da: saldo | beløp | beløb | =sum | totalt | =lønn | =løn | utskrift | diagnose
+fi: saldo | summa | yhteensä | palkka | =ote | diagnoosi
+pl: saldo | kwota | =suma | razem | pensja | wynagrodzenie | wyciąg | diagnoza
+cs: zůstatek | částka | celkem | =mzda | =plat | výpis | diagnóza
+hu: egyenleg | összeg | összesen | =bér | kivonat | diagnózis
+ro: =sold | =sumă | total | salariu | extras | diagnostic
+tr: bakiye | tutar | toplam | =maaş | ekstre | teşhis | =tanı
+el: υπόλοιπο | =ποσό | σύνολο | μισθός | διάγνωση
+ru: баланс | остаток | сумма | итого | зарплата | выписка | диагноз
+uk: баланс | залишок | =сума | разом | зарплата | виписка | діагноз
+ar: الرصيد | المبلغ | الإجمالي | الراتب | التشخيص
+he: =יתרה | =סכום | =סה"כ | משכורת | =שכר | אבחנה
+fa: موجودی | =مبلغ | جمع کل | =حقوق | تشخیص
+hi: =शेष राशि | =राशि | =कुल | =वेतन | =निदान
+id/ms: saldo | jumlah | total | =gaji | mutasi | diagnosis | =baki
+vi: =số dư | số tiền | tổng cộng | lương | sao kê | chẩn đoán
+th: ยอดคงเหลือ | จำนวนเงิน | ยอดรวม | เงินเดือน | ใบแจ้งยอด | การวินิจฉัย
+zh: =余额 | =餘額 | =金额 | =金額 | =合计 | =总计 | =工资 | =薪资 | =对账单 | =诊断 | =診斷
+ja: =残高 | =金額 | =合計 | =給与 | =明細 | =診断
+ko: 잔액 | 금액 | 합계 | 총액 | 급여 | 월급 | 명세서 | 진단

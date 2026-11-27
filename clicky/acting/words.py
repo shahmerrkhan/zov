@@ -244,3 +244,135 @@ def forbidden_hits(*texts: str) -> list[str]:
 def blocked_page_hits(*texts: str) -> list[str]:
     """Sign-in, password, two-factor, captcha or payment words in these texts (window titles)."""
     return hits(list(texts), load(BLOCKED_PAGE_FILE))
+
+
+# ---------- The privacy check's lists (plan-privacy B1). Additions only: everything above, and Write's
+# own `blocked_page_hits`, match as they always did.
+#
+# sensitive_words.txt: same line format, split by `[category]` headers; `[weak]` words never flag alone.
+# The privacy check matches BOTH lists (this one and the pinned Write list) with the phrase rule of
+# clicky/privacy/forms.py, and fails closed: a list that is missing, empty or unreadable makes every
+# text a hit.
+
+SENSITIVE_FILE = HERE / "sensitive_words.txt"
+WRITE_LIST_CATEGORY = "sign-in or payment"  # the Write list's hits in the privacy check
+WEAK = "weak"
+UNREADABLE = "unreadable"
+UNREADABLE_HIT = (UNREADABLE, "(a privacy word list couldn't be read)")
+ACCENT_LANGS = frozenset({"vi"})  # matched with accents kept: without them "số thẻ" would be "so the"
+CATEGORIES = ("sign-in", "payment", "banking", "account", "identity", "medical", "signing",
+              "government", "users", "harm")
+_CATEGORY_HEADER = re.compile(r"^\s*\[([a-z][a-z-]*)\]\s*$")
+
+
+@dataclass(frozen=True)
+class PrivacyEntry:
+    category: str
+    entry: Entry
+    inflect: bool  # its words may take one ending (privacy/forms.py)
+    accent_words: tuple[str, ...] = ()  # an ACCENT_LANGS entry: its words with accents kept
+
+
+def _privacy_entry(category: str, e: Entry) -> PrivacyEntry:
+    from ..privacy import forms
+
+    accent = tuple(with_accents(e.raw.lstrip("=")).split()) if e.words and e.lang in ACCENT_LANGS else ()
+    return PrivacyEntry(category, e, bool(e.words) and forms.may_inflect(e.words, e.exact), accent)
+
+
+def parse_sensitive(lines: list[str]) -> list[PrivacyEntry]:
+    """The entries of sensitive_words.txt with their categories. Lines before the first header are
+    comments only."""
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for line in lines:
+        header = _CATEGORY_HEADER.match(line.split("#", 1)[0])
+        if header:
+            current = header.group(1)
+            sections.setdefault(current, [])
+        elif current:
+            sections[current].append(line)
+    return [_privacy_entry(category, e) for category, body in sections.items() for e in parse(body)]
+
+
+@lru_cache(maxsize=4)
+def load_sensitive(path: Path) -> tuple[PrivacyEntry, ...]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        logger.error("couldn't read %s: every text counts as private", path)
+        return ()
+    return tuple(parse_sensitive(lines))
+
+
+@lru_cache(maxsize=4)
+def _privacy_entries(sensitive: Path, write_list: Path) -> tuple[PrivacyEntry, ...]:
+    """Both lists for the privacy check, or () when either can't be read or is empty."""
+    new = load_sensitive(sensitive)
+    try:
+        old = load(write_list)
+    except (UnicodeError, ValueError):  # an unreadable file that `load` doesn't catch (bad encoding)
+        logger.error("couldn't read %s: every text counts as private", write_list)
+        return ()
+    if not new or not old:
+        return ()
+    pinned = tuple(_privacy_entry(WRITE_LIST_CATEGORY, e) for e in old)
+    return pinned + new
+
+
+def _privacy_match(p: PrivacyEntry, text: str, words: list[str], joined: str, accent_words: list[str]) -> bool:
+    from ..privacy import forms
+
+    e = p.entry
+    if e.symbol:
+        return e.symbol in text
+    if e.joined:
+        return e.joined in joined
+    if p.accent_words:
+        return forms.phrase_in(p.accent_words, e.lang, False, accent_words)
+    return forms.phrase_in(e.words, e.lang, p.inflect, words)
+
+
+def _scan(texts: tuple[str, ...], entries: tuple[PrivacyEntry, ...]) -> list[PrivacyEntry]:
+    found: list[PrivacyEntry] = []
+    for text in texts:
+        if not text:
+            continue
+        norm = normalize(text)
+        words, joined, accent_words = norm.split(), norm.replace(" ", ""), with_accents(text).split()
+        for p in entries:
+            if p not in found and _privacy_match(p, text, words, joined, accent_words):
+                found.append(p)
+    return found
+
+
+def privacy_entries() -> tuple[PrivacyEntry, ...]:
+    return _privacy_entries(SENSITIVE_FILE, BLOCKED_PAGE_FILE)
+
+
+def privacy_hits(*texts: str) -> list[tuple[str, str]]:
+    """(category, entry as written) for each list phrase found in these texts, both lists, `[weak]`
+    left out. Fails closed: a list missing, empty or unreadable → a hit whatever the text."""
+    try:
+        entries = privacy_entries()
+        if not entries:
+            return [UNREADABLE_HIT]
+        return [(p.category, p.entry.raw) for p in _scan(texts, entries) if p.category != WEAK]
+    except Exception:
+        logger.exception("privacy word check failed: counts as private")
+        return [UNREADABLE_HIT]
+
+
+def weak_hits(*texts: str) -> list[str]:
+    """The `[weak]` words in these texts (context only: never private on their own)."""
+    entries = privacy_entries()
+    return [p.entry.raw for p in _scan(texts, tuple(p for p in entries if p.category == WEAK))]
+
+
+def category_hits(category: str, *texts: str) -> list[str] | None:
+    """The phrases of one category found in these texts; None when the lists can't be read (the caller
+    fails closed)."""
+    entries = privacy_entries()
+    if not entries:
+        return None
+    return [p.entry.raw for p in _scan(texts, tuple(p for p in entries if p.category == category))]
