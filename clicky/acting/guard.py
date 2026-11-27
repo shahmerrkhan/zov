@@ -319,6 +319,7 @@ class AgentTask:
         self._used_tags: set[str] = set()
         self._batch_tag = ""
         self._batch_left = 0
+        self._windows: dict[int, ExpectedWindow] = {}
 
     # stop -------------------------------------------------------------------------
     def stop(self, reason: str = "stopped") -> None:
@@ -375,16 +376,47 @@ class AgentTask:
             self._batch_tag, self._batch_left = tag, count
             return True
 
+    # the task's windows and the end focus (D14) -------------------------------------
+    def note_window(self, window: object) -> None:
+        """A window this task opened or switched to (called by the hands once it really did)."""
+        with self._lock:
+            ref = ExpectedWindow(window.id, window.pid, window.app_class)
+            self._windows[ref.window_id] = ref
+
+    def end_focus_refusal(self, window_id: object, obs: object, *, away: bool) -> Refusal | None:
+        """Why the task may NOT end with focus on this window (None: it may). Only a window of this
+        task, still the same window and app; never while away, never after Esc, Stop all or a limit."""
+        with self._lock:
+            if self._stop.is_set():
+                return Refusal(hands_api.STOPPED, self.stop_reason or "stopped")
+            if away:
+                return Refusal(hands_api.REFUSED, "focus never moves while you're away")
+            expected = self._windows.get(window_id) if isinstance(window_id, int) else None
+            if expected is None:
+                return Refusal(hands_api.REFUSED, "that window isn't one of this task's")
+            now = obs.window(window_id) if isinstance(obs, hands_api.Observation) else None
+            if now is None:
+                return Refusal(hands_api.WINDOW_CHANGED, "that window is gone")
+            if now.pid != expected.pid or _cls(now) != expected.app_class.lower():
+                return Refusal(hands_api.WINDOW_CHANGED, "that window belongs to another program now")
+            return None
+
     # actions ------------------------------------------------------------------------
-    def authorize(self, action: object, obs: object, *, switch_on: bool, act_mode: bool, request: str = "",
-                  projects_root: str | Path | None = None, at_point: object | None = None) -> Refusal | None:
+    def authorize(self, action: object, obs: object, *, switch_on: bool, act_mode: bool, away: bool = False,
+                  rung: str = "", request: str = "", projects_root: str | Path | None = None,
+                  at_point: object | None = None) -> Refusal | None:
         """Why this action must not run now (None: it may run). Counts its step when allowed.
 
         Called right before the action starts, once per action. `obs`: the last observation;
+        `away`: the user counts as away (60 s idle or the screen locked; an unreadable idle time
+        is passed as False); `rung`: how it will run (only for read_page while away);
         `request`, `projects_root`, `at_point`: as for `action_refusal`, whose rules apply too.
+        A `waiting_for_you` ends the batch: its actions are dropped, never run later (R17).
         """
         with self._lock:
             refusal = self._refusal_locked(action, obs, switch_on, act_mode)
+            if refusal is None:
+                refusal = away_refusal(action.kind, away, rung)
             if refusal is None:
                 why = action_refusal(action, obs, request=request, projects_root=projects_root, at_point=at_point)
                 if why is not None:
@@ -682,3 +714,19 @@ def action_refusal(action: object, obs: object, *, request: str = "", projects_r
     if kind == hands_api.RUN_TEMPLATE:
         return template_refusal(args.get("template"), args.get("path"), args.get("url"), projects_root)
     return None  # observe, list, workspace, move, focus, launch, scroll, read: limits and window checks
+
+
+# --- Act mode: away gate (H3c) -------------------------------------------------------------------
+
+RUNG_A11Y = "accessibility"
+# While the user is away only actions that send no key or mouse input and move no focus run
+# (R15, R16): look, list windows, read through accessibility, move a window.
+AWAY_OK_KINDS = frozenset({hands_api.OBSERVE, hands_api.LIST_WINDOWS, hands_api.MOVE_WINDOW})
+AWAY_A11Y_KINDS = frozenset({hands_api.READ_PAGE})  # only by accessibility (no scrolling)
+
+
+def away_refusal(kind: str, away: bool, rung: str = "") -> Refusal | None:
+    """`waiting_for_you` for an action that must wait until the user is back, else None."""
+    if not away or kind in AWAY_OK_KINDS or (kind in AWAY_A11Y_KINDS and rung == RUNG_A11Y):
+        return None
+    return Refusal(hands_api.WAITING_FOR_YOU, "it waits until you're back")
