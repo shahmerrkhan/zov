@@ -12,8 +12,8 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from enum import Enum, auto
 from pathlib import Path
-from collections.abc import Callable
-from typing import cast
+from collections.abc import Awaitable, Callable
+from typing import TypeVar, cast
 
 from PyQt6.QtCore import QObject, QRect, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor
@@ -60,7 +60,7 @@ from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
 from .llm.search_query import write_search_query
 from .llm import spoken as speech_text
-from .privacy.capture import Screens, check_target, cleared_closeup, cleared_region, cleared_screens
+from .privacy.capture import Screens, Shot, check_target, cleared_closeup, cleared_region, cleared_screens
 from .screen.capture import CapturedScreen, clip_to_desktop
 from .screen.monitors import enumerate_monitors, find_monitor_at_global_point
 from .llm.web_search import (
@@ -152,12 +152,14 @@ from .usage_store import TAVILY_MONTHLY_CREDITS, UsageTracker, next_credits_rese
 
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 VOICE_WORK_DIR = Path.home() / ".cache" / "clicky" / "voice"
 _SAME_ESC_S = 0.5  # the bar's Esc and the keyboard reader's Esc arrive within this of each other
 WARM_AGAIN_S = 30.0  # no second Gemini warm-up within this many seconds
 PLACE_SHOT_LONG_SIDE = 1280  # the where-to-type screenshot's longer side, in pixels (Vision: 1600)
 PLACE_SHOT_QUALITY = 75
+HIDE_FOR_LOOK_S = 0.15  # after hiding Clicky's windows for a look: the compositor drops them in this time
 SENDING_KINDS = (EMAIL, CHAT, CODE)  # apps where typed text still has to be sent by the user
 WRITING_FAST_TRIES = 2  # Write drafts without the strong button: fast, fast, then strong
 # A Write request with one of these runs as a background task (tasks.py): Clicky says it will
@@ -2081,7 +2083,10 @@ class CompanionStateMachine(QObject):
                 # The working window (plan-privacy N4, D2, D5): private → refused; its inside not read and
                 # no clean OCR look → no typing; confirmed through accessibility → the box list only.
                 self._explain("checking the screen…")
-                screen = await check_target(target.window_id, target.pid)
+                # The try's one look (plan-privacy R5), taken with Clicky's own windows hidden: the
+                # window check uses its proof and the try's screenshot is cut from it.
+                screen = await self._without_clicky(check_target(target.window_id, target.pid),
+                                                    self._target_area(target))
                 refusal = refusal_line(screen)
                 if refusal is not None:
                     code = "private" if screen.private else "not_checked"
@@ -2092,10 +2097,12 @@ class CompanionStateMachine(QObject):
                 self._explain("checking where to type…")
             acting = self._acting_context(target) if act is not None and target is not None and not no_screen else None
             asked = act.tag() if act is not None else None
+            look = screen.shot if target is not None else None  # this try's look only, dropped below
             check = asyncio.ensure_future(
                 check_plan(
                     draft, request, target, self._client(), settings.gemini_fast_model, settings.gemini_model,
-                    self._usage, lambda target=target: self._capture_target_window(target), earlier=earlier,
+                    self._usage, lambda target=target, look=look: self._capture_target_window(target, look),
+                    earlier=earlier,
                     max_output_tokens=settings.max_tokens, name_known=name_known,
                     acting=acting, tag=asked, with_buttons=with_buttons, browser_check=self._browser_check,
                     decide_follow_up=decide, no_screen=no_screen,
@@ -2113,6 +2120,7 @@ class CompanionStateMachine(QObject):
                 return await ended("stopped with Esc", "Stopped before typing.", draft, FINAL, "esc", needs_user=False)
             finally:
                 self._check_task = None
+                check = look = screen = None  # the try's look is never kept past the try
             if result.label:  # a few words naming the task: shown in the reminder only, never typed
                 if job is not None:
                     job.label = result.label
@@ -2535,35 +2543,69 @@ class CompanionStateMachine(QObject):
             return f"Couldn't type the draft, so it's {where}."
         return f"Typing stopped partway, so the rest is {where}."
 
-    async def _capture_target_window(self, target: WritingTarget | None) -> list[CapturedScreen]:
-        """The window the draft is for, with Clicky's own windows hidden (the where-to-type check).
+    def _clicky_covers(self, area: tuple[int, int, int, int]) -> bool:
+        """Does one of Clicky's own windows cover part of this desktop area now? Unknown → True."""
+        try:
+            return bool(self._overlay.overlaps(*area))
+        except Exception:  # noqa: BLE001 - can't tell: hide them (a clean screenshot)
+            return True
 
-        Only the part of the window that is on screen; every monitor when none of it is (or no window).
-        """
+    async def _without_clicky(self, work: Awaitable[T], area: tuple[int, int, int, int] | None = None) -> T:
+        """`work` (a look at the screen) with Clicky's input bar and bubble hidden, then both back as
+        they were. With `area` (the part of the screen the look's screenshot is cut from), they are
+        hidden only when one of them covers part of it (the user's call, R5): otherwise the look
+        runs at once, with no wait and no blink. Nothing here takes or moves focus."""
+        if area is not None and not self._clicky_covers(area):
+            return await work
         bar_open = self._overlay.input_visible()
         self._overlay.hide_input()
         self._overlay.hide_bubble()
         try:
-            await asyncio.sleep(0.15)  # let the compositor drop Clicky's windows
-            current = refresh_target(target) if target is not None else None
-            area = None
-            if current is not None:
-                area = clip_to_desktop(current.x, current.y, current.width, current.height, enumerate_monitors())
-            if area is not None:
-                # Smaller than a Vision screenshot: the check reads the layout at medium detail and
-                # gets the boxes' names from accessibility, so the upload can be about 40% lighter.
-                shot = await asyncio.to_thread(
-                    cleared_region, *area, jpeg_quality=PLACE_SHOT_QUALITY, max_long_side=PLACE_SHOT_LONG_SIDE
-                )
-                # Not a user-picked area: labelled as screen 1, points map back through the area itself.
-                return _noted([replace(shot, is_user_region=False)] if shot else [], shot.note)
-            if current is not None:
-                logger.info("where-to-type: the window isn't on screen, so the whole screen is used")
-            return await asyncio.to_thread(cleared_screens, _monitor_index_at_cursor())
+            await asyncio.sleep(HIDE_FOR_LOOK_S)  # let the compositor drop Clicky's windows
+            return await work
         finally:
             if bar_open:
                 self._overlay.restore_input()
             self._overlay.restore_bubble()  # what was showing comes back without rolling
+
+    async def _capture_target_window(self, target: WritingTarget | None, shot: Shot | None = None) -> list[CapturedScreen]:
+        """The window the draft is for (the where-to-type check), without Clicky's own windows.
+
+        Only the part of the window that is on screen; every monitor when none of it is (or no window).
+        `shot`: the try's one look (plan-privacy R5), taken by the target check with Clicky's windows
+        hidden: the screenshot is cut from it. Without one (no target window), one fresh look.
+        """
+        if shot is not None:
+            area = self._target_area(target)
+            if area is not None:
+                cut = shot.cut_region(*area, jpeg_quality=PLACE_SHOT_QUALITY, max_long_side=PLACE_SHOT_LONG_SIDE)
+                return _noted([replace(cut, is_user_region=False)] if cut else [], cut.note)
+            return shot.cut_screens(_monitor_index_at_cursor())
+
+        async def fresh() -> list[CapturedScreen]:
+            area = self._target_area(target)
+            if area is not None:
+                # Smaller than a Vision screenshot: the check reads the layout at medium detail and
+                # gets the boxes' names from accessibility, so the upload can be about 40% lighter.
+                region = await asyncio.to_thread(
+                    cleared_region, *area, jpeg_quality=PLACE_SHOT_QUALITY, max_long_side=PLACE_SHOT_LONG_SIDE
+                )
+                # Not a user-picked area: labelled as screen 1, points map back through the area itself.
+                return _noted([replace(region, is_user_region=False)] if region else [], region.note)
+            return await asyncio.to_thread(cleared_screens, _monitor_index_at_cursor())
+
+        return await self._without_clicky(fresh())
+
+    @staticmethod
+    def _target_area(target: WritingTarget | None) -> tuple[int, int, int, int] | None:
+        """The part of the target window that is on screen now (None: no window, or none of it is)."""
+        current = refresh_target(target) if target is not None else None
+        if current is None:
+            return None
+        area = clip_to_desktop(current.x, current.y, current.width, current.height, enumerate_monitors())
+        if area is None:
+            logger.info("where-to-type: the window isn't on screen, so the whole screen is used")
+        return area
 
     async def _click_wait(self, steps: list[Step], result: CheckResult) -> str | None:
         """Unsure: nothing is typed until the user clicks the box(es) (fill.py `click_wait`)."""

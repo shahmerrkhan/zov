@@ -27,11 +27,12 @@ encoded, stored, logged or sent. Nothing here logs titles or screen text.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 
 from PIL import Image
 
@@ -123,10 +124,29 @@ class Shot:
     seconds: float = 0.0
     ocr_why: str = ""
     retakes: int = 0
+    opaque_proven: bool = False  # the look's own proof: the own-pixels path, or no compositor at all
+    raw_digest: bytes | None = field(default=None, repr=False)  # of the raw pixels masked (SP9 seam)
+    boxes: tuple | None = field(default=None, repr=False)  # the target window's box list (record_boxes)
 
     @property
     def sendable(self) -> bool:
         return self.pixels.sendable
+
+    def record_boxes(self, boxes: Sequence) -> None:
+        """The target window's box list when this look was taken (once; SP9's reuse rule, Q3)."""
+        if self.boxes is None:
+            self.boxes = tuple(boxes)
+
+    def still_valid(self, new_capture: object, boxes: Sequence) -> bool:
+        """SP9 seam (Q3, unused yet): may this look stand for a new one? Only when a new raw capture's
+        pixels and the target window's box list match this look's exactly. A cut-off, late or
+        race-blacked look, or no recorded box list → False."""
+        if self.raw_digest is None or self.boxes is None:
+            return False
+        try:
+            return raw_digest(new_capture) == self.raw_digest and tuple(boxes) == self.boxes
+        except Exception:  # noqa: BLE001 - can't tell: a new look
+            return False
 
     def note(self) -> str:
         """The bubble's one line about this look ("" when nothing to say)."""
@@ -157,6 +177,22 @@ class Shot:
         return CapturedScreen(MonitorInfo(1, int(x), int(y), width, height), data, data.width, data.height,
                               is_primary_focus=True, is_user_region=True)
 
+    def cut_screens(self, primary_index: int | None = None, jpeg_quality: int = 75,
+                    max_long_side: int = 1600) -> Screens:
+        """Every monitor of this look, encoded, with the look's bubble note ([] when not sendable)."""
+        out = Screens(self.screens(primary_index, jpeg_quality, max_long_side))
+        out.note = self.note()
+        return out
+
+    def cut_region(self, x: int, y: int, width: int, height: int, jpeg_quality: int = 80,
+                   max_long_side: int = 1600) -> CapturedScreen | Withheld:
+        """A region of this look, encoded, with the look's note; Withheld when it may not be sent."""
+        region = self.region(x, y, width, height, jpeg_quality, max_long_side)
+        if region is None:
+            return Withheld(self.note())
+        region.note = self.note()
+        return region
+
     def local_image(self) -> Image.Image:
         """The masked full-size image, for local checks only (tests, the by-hand Xephyr check). Never
         sent: a PIL image is not a ClearedImage."""
@@ -184,6 +220,23 @@ def fingerprint(tree: Sequence[win.XWindow] | None) -> tuple | None:
     return tuple((w.frame_id, w.client_id, w.input_only, w.viewable, w.x, w.y, w.width, w.height, w.title,
                   w.workspace, w.override, w.readable, w.depth, w.opacity, tuple(w.types), tuple(w.states),
                   w.extents, w.pid, w.app_class) for w in tree)
+
+
+def raw_digest(capture: object) -> bytes:
+    """A digest of raw pixels (local only, never the pixels): a screen grab (one image), or each
+    window's own pixels (frame id → image), in frame order. SP9's reuse check compares two of them."""
+    h = hashlib.sha256()
+    if isinstance(capture, Image.Image):
+        h.update(b"grab %d %d " % capture.size)
+        h.update(capture.convert("RGB").tobytes())
+    elif isinstance(capture, Mapping):
+        for frame_id in sorted(capture):
+            image = capture[frame_id]
+            h.update(b"window %d %d %d " % (int(frame_id), *image.size))
+            h.update(image.convert("RGB").tobytes())
+    else:
+        raise TypeError("not a raw capture")
+    return h.digest()
 
 
 @dataclass
@@ -214,8 +267,9 @@ def _pid_of(tree: Sequence[win.XWindow] | None, active: int | None) -> int | Non
 
 
 def _paint(src: Sources, disp, before: _Read, helper: object, monitors: list[tuple[int, int, int, int]],
-           origin: tuple[int, int], size: tuple[int, int]) -> tuple[check.Look, Image.Image, str, _Read]:
-    """(the look, the masked image, the path, the read after the pixels)."""
+           origin: tuple[int, int], size: tuple[int, int]) -> tuple[check.Look, Image.Image, str, _Read, bool, bytes]:
+    """(the look, the masked image, the path, the read after the pixels, opaque proven, the raw
+    pixels' digest)."""
     tree = before.tree
     if tree is not None and before.owner_known and before.owner is not None:
         candidate = check.check(tree, monitors, before.active, helper, opaque_proven=True)
@@ -227,13 +281,13 @@ def _paint(src: Sources, disp, before: _Read, helper: object, monitors: list[tup
             if masked is not None:
                 after = _read_x(src, disp)
                 if after.owner_known and after.owner == before.owner:
-                    return candidate, masked, check.OWN_PIXELS, after
+                    return candidate, masked, check.OWN_PIXELS, after, True, raw_digest(images)
         logger.info("privacy: own-pixels path in doubt: this look uses the screen grab")
     grabbed = src.grab(origin[0], origin[1], size[0], size[1])
     after = _read_x(src, disp)
     proven = before.owner_known and after.owner_known and before.owner is None and after.owner is None
     look = check.check(tree, monitors, before.active, helper, opaque_proven=proven)
-    return look, mask.fallback(grabbed, origin, look), check.FALLBACK, after
+    return look, mask.fallback(grabbed, origin, look), check.FALLBACK, after, proven, raw_digest(grabbed)
 
 
 NOTE_TOO_SLOW = "Looking at the screen took too long, so no screenshot was sent."
@@ -331,13 +385,15 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
                 except Exception:  # noqa: BLE001 - not read: the active window stays inside_unread
                     helper = None
             progress.stage = "pixels"
-            the_look, image, path, after = await _off_loop(_paint, src, disp, before, helper, boxes, origin, size)
+            the_look, image, path, after, proven, digest = await _off_loop(
+                _paint, src, disp, before, helper, boxes, origin, size)
             if fingerprint(before.tree) == fingerprint(after.tree) and before.active == after.active:
                 break
             if retakes >= 1:
                 logger.info("privacy: the windows changed twice during the look: all black")
                 the_look = check.Look(all_black=True, notes=("the windows kept changing",))
                 image = Image.new("RGB", size, mask.BLACK)
+                proven, digest = False, None
                 notes.append(NOTE_RACE)
                 break
             retakes += 1
@@ -370,7 +426,7 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     logger.info("privacy: look: %d window(s), path %s, %d retake(s), %s, %.2f s", len(the_look.verdicts), path,
                 retakes, "sendable" if ocr.ok else "not sendable", seconds)
     return Shot(gate.from_mask(image, origin, ocr.ok), list(monitors), the_look, path, tuple(notes), hidden,
-                seconds, ocr.why, retakes)
+                seconds, ocr.why, retakes, proven, digest)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -400,21 +456,13 @@ def _fresh() -> Shot:
 
 def cleared_screens(primary_index: int | None = None, jpeg_quality: int = 75, max_long_side: int = 1600) -> Screens:
     """Every monitor from a fresh masked look, encoded (Vision, voice search, Write's whole-screen shot)."""
-    shot = _fresh()
-    out = Screens(shot.screens(primary_index, jpeg_quality, max_long_side))
-    out.note = shot.note()
-    return out
+    return _fresh().cut_screens(primary_index, jpeg_quality, max_long_side)
 
 
 def cleared_region(x: int, y: int, width: int, height: int, jpeg_quality: int = 80,
                    max_long_side: int = 1600) -> CapturedScreen | Withheld:
     """A region (Vision's area select, Write's window shot) cut from a fresh masked look."""
-    shot = _fresh()
-    region = shot.region(x, y, width, height, jpeg_quality, max_long_side)
-    if region is None:
-        return Withheld(shot.note())
-    region.note = shot.note()
-    return region
+    return _fresh().cut_region(x, y, width, height, jpeg_quality, max_long_side)
 
 
 CLOSEUP_QUALITY = 85
@@ -442,6 +490,8 @@ class TargetCheck:
     verdict: str
     category: str = ""
     sendable: bool = False
+    # The try's one look (R5): Write's screenshot for that try is cut from it, never kept past the try.
+    shot: Shot | None = field(default=None, compare=False, repr=False)
 
     @property
     def private(self) -> bool:
@@ -458,8 +508,10 @@ class TargetCheck:
 
 async def check_target(window_id: int | None, pid: int | None, sources: Sources | None = None) -> TargetCheck:
     """The verdict for Write's target window, read for that window itself (its own accessibility walk,
-    confirmed exactly: step 2.10), and whether a fresh look may be sent. A window that can't be found
-    or read counts as private (U4)."""
+    confirmed exactly: step 2.10), and the try's one fresh look (R5): whether it may be sent, and the
+    Shot itself, which Write's screenshot for this try is cut from. The verdict uses that look's proof:
+    a see-through target counts as opaque only when the look proved it (`Shot.opaque_proven`), else it
+    is unchecked (no typing). A window that can't be found or read counts as private (U4)."""
     import os
 
     src = sources or Sources()
@@ -493,4 +545,12 @@ async def check_target(window_id: int | None, pid: int | None, sources: Sources 
     if verdict.verdict == check.PRIVATE:
         return TargetCheck(check.PRIVATE, verdict.category)
     shot = await look(src)
-    return TargetCheck(verdict.verdict, verdict.category, shot.sendable)
+    if not shot.opaque_proven:
+        try:
+            verdict = check.check_window(window, os.getpid(), window_id, helper, opaque_proven=False)
+        except Exception as exc:  # noqa: BLE001 - the check failed: private (fail closed)
+            logger.warning("privacy: the target window's check failed (%s): counts as private", type(exc).__name__)
+            return TargetCheck(check.PRIVATE, check.UNREADABLE)
+        if verdict.verdict == check.PRIVATE:
+            return TargetCheck(check.PRIVATE, verdict.category)
+    return TargetCheck(verdict.verdict, verdict.category, shot.sendable, shot)

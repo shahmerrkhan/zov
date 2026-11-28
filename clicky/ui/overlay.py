@@ -995,6 +995,14 @@ class Overlay(QObject):
             return True
         return self._pill.isVisible() and self._pill.button_rect().contains(global_x, global_y)
 
+    def overlaps(self, x: int, y: int, width: int, height: int) -> bool:
+        """Does any of Clicky's own windows on the screen now (the input bar, the bubble, the Unhide
+        pill, the listening pill) cover part of this desktop area? Whole windows, shadow included:
+        that is what a look at the screen blacks out. Read only: nothing is shown, hidden or focused."""
+        area = QRect(int(x), int(y), int(width), int(height))
+        widgets = (self._input_card, self._bubble, self._pill, self._listening)
+        return any(w.isVisible() and w.frameGeometry().intersects(area) for w in widgets)
+
     def _show_pill(self) -> None:
         self._pill.show_in_corner(self._bubble.area() or _usable_area_at_cursor())
 
