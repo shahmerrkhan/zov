@@ -7,8 +7,9 @@ made here, from one fresh look taken for that request:
 2. pixels: under a proven compositor each painted window's own pixels (check.read_own_pixels), else
    one full-size screen grab; never shrunk here;
 3. the mask (`mask.py`): private and unchecked windows black;
-4. the race check: the tree is read again after the pixels; any change → one retake; a second change →
-   the whole image black and a note;
+4. the race check: the tree is read again after the pixels; any change (`fingerprint`: place, map
+   state, geometry, title, workspace, depth, opacity, types, states, frame extents, pid, app class) →
+   one retake; a second change → the whole image black and a note;
 5. the OCR check on the full-size masked image (`OCR_CHECK`). Until B6b it is a stub that always
    reports a runtime failure, so no screenshot leaves (N2): the look's pixels are kept local only.
 
@@ -176,11 +177,13 @@ def _desktop_box(monitors: Sequence[MonitorInfo]) -> tuple[int, int, int, int]:
 
 def fingerprint(tree: Sequence[win.XWindow] | None) -> tuple | None:
     """What the race check compares: every window, its stacking place, map state, position, size,
-    title and workspace."""
+    title, workspace, and (B3R R4b) depth, opacity, window types, states, frame extents, pid and app
+    class: anything the window check or the mask reads."""
     if tree is None:
         return None
-    return tuple((w.frame_id, w.client_id, w.viewable, w.x, w.y, w.width, w.height, w.title, w.workspace,
-                  w.override, w.readable) for w in tree)
+    return tuple((w.frame_id, w.client_id, w.input_only, w.viewable, w.x, w.y, w.width, w.height, w.title,
+                  w.workspace, w.override, w.readable, w.depth, w.opacity, tuple(w.types), tuple(w.states),
+                  w.extents, w.pid, w.app_class) for w in tree)
 
 
 @dataclass
@@ -483,8 +486,9 @@ async def check_target(window_id: int | None, pid: int | None, sources: Sources 
             helper = None
     try:
         verdict = check.check_window(window, os.getpid(), window_id, helper, opaque_proven=True)
-    except Exception:  # the check failed: private (fail closed)
-        logger.warning("privacy: the target window's check failed: counts as private", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - the check failed: private (fail closed)
+        # the class name only: a message or traceback could hold the window's title
+        logger.warning("privacy: the target window's check failed (%s): counts as private", type(exc).__name__)
         return TargetCheck(check.PRIVATE, check.UNREADABLE)
     if verdict.verdict == check.PRIVATE:
         return TargetCheck(check.PRIVATE, verdict.category)

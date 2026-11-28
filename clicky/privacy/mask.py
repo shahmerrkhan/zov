@@ -15,7 +15,12 @@ sends anything or logs what a window shows. The output always starts black:
   `unchecked` one, whatever the stacking, copied from one screen grab. A private or unchecked window
   behind the front window therefore blacks that part of the front window (over-blacking, never
   under-blacking).
-- The desktop window paints nothing: it is black only where no painted window covers it (S35).
+- The desktop window (only the bottom-most on-screen window may be it, B3R R4b) paints nothing: it is
+  black only where no painted window covers it (S35). Any other window claiming the desktop type is
+  unchecked, so black.
+- A control whose name matched the lists (check.Verdict.hidden_boxes, Q5) is black in both paths: its
+  box grown by CONTROL_MARGIN_PX, clipped to its window's frame. On the own-pixels path it is blacked
+  right after its window is drawn; on the fallback path it is taken out of the painted area.
 - The X11 tree unreadable (`Look.all_black`) → the whole image black.
 """
 
@@ -28,6 +33,7 @@ from PIL import Image, ImageDraw
 from . import check
 
 MARGIN_PX = 8  # around a private window's frame (S6)
+CONTROL_MARGIN_PX = 2  # around a matching control's box (Q5, F7)
 PAINTED = (check.CLEAR, check.INSIDE_UNREAD)
 BLACK = (0, 0, 0)
 
@@ -67,6 +73,18 @@ def _black_box(v: check.Verdict, size: tuple[int, int], origin: tuple[int, int])
     return _rect(v.box, origin, MARGIN_PX if v.verdict == check.PRIVATE else 0)
 
 
+def _control_rects(v: check.Verdict, origin: tuple[int, int]) -> list[tuple[int, int, int, int]]:
+    """Each matching control's box (+ CONTROL_MARGIN_PX) in image pixels, clipped to its window."""
+    if not v.hidden_boxes or v.box is None:
+        return []
+    wl, wt, wr, wb = _rect(v.box, origin)
+    out = []
+    for box in v.hidden_boxes:
+        left, top, right, bottom = _rect(box, origin, CONTROL_MARGIN_PX)
+        out.append((max(left, wl), max(top, wt), min(right, wr), min(bottom, wb)))
+    return out
+
+
 def fallback(grab: Image.Image, origin: tuple[int, int], look: check.Look) -> Image.Image:
     """The screen grab masked by the subtraction rule (any stacking)."""
     out = Image.new("RGB", grab.size, BLACK)
@@ -79,6 +97,9 @@ def fallback(grab: Image.Image, origin: tuple[int, int], look: check.Look) -> Im
     for v in look.verdicts:
         if blacked(v):
             _fill(draw, _black_box(v, grab.size, origin), 0)
+    for v in painted(look):
+        for rect in _control_rects(v, origin):
+            _fill(draw, rect, 0)
     out.paste(grab.convert("RGB"), (0, 0), mask)
     return out
 
@@ -99,6 +120,8 @@ def own_pixels(size: tuple[int, int], origin: tuple[int, int], look: check.Look,
                 return None
             left, top, _, _ = _rect(v.box, origin)
             out.paste(image.convert("RGB"), (left, top))  # alpha dropped: black (or what's drawn) behind
+            for rect in _control_rects(v, origin):
+                _fill(draw, rect, BLACK)
         elif blacked(v):
             _fill(draw, _black_box(v, size, origin), BLACK)
     return out
@@ -108,4 +131,4 @@ def anything_hidden(look: check.Look) -> bool:
     """Something on screen was blacked out or left out (for the bubble's one-line note)."""
     if look.all_black:
         return True
-    return any(blacked(v) or v.hidden_elements for v in look.verdicts)
+    return any(blacked(v) or v.hidden_elements or v.hidden_boxes for v in look.verdicts)

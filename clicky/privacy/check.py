@@ -54,6 +54,7 @@ class Verdict:
     desktop: bool = False  # the desktop window (black only where nothing painted covers it, S35)
     see_through: bool = False  # 32-bit or reduced opacity
     hidden_elements: tuple[str, ...] = ()  # helper ids of controls whose names matched (S4)
+    hidden_boxes: tuple[tuple[int, int, int, int], ...] = ()  # their boxes on the desktop (Q5): blacked
     app_class: str = ""
     workspace: int | None = None
 
@@ -202,31 +203,50 @@ def confirmed(helper: object, pid: int | None, title: str | None,
     return any(_frame_close(helper.get("frame"), box) for box in boxes)
 
 
-def inside_findings(helper: dict) -> tuple[str, tuple[str, ...]]:
-    """(why the window is private or "", ids of controls to hide) from the helper's elements and
-    address. A password box or a matching box label → private; a matching control name hides only it."""
+def _element_box(item: dict) -> tuple[int, int, int, int] | None:
+    """The element's (x, y, w, h) on the desktop as the helper reported it, or None when unusable."""
+    values = [item.get(k) for k in ("x", "y", "w", "h")]
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+        return None
+    if values[2] <= 0 or values[3] <= 0:
+        return None
+    return (values[0], values[1], values[2], values[3])
+
+
+def inside_findings(helper: dict) -> tuple[str, tuple[str, ...], tuple[tuple[int, int, int, int], ...]]:
+    """(why the window is private or "", ids of controls to hide, their boxes) from the helper's
+    elements and address. A password box or a matching box label → private; a matching control name
+    hides only that control (its box is blacked, Q5). A matching control without a usable box makes
+    the window private (fail closed)."""
     hidden: list[str] = []
+    boxes: list[tuple[int, int, int, int]] = []
     elements = helper.get("elements")
     if not isinstance(elements, list):
-        return UNREADABLE, ()
+        return UNREADABLE, (), ()
     for item in elements:
         if not isinstance(item, dict):
-            return UNREADABLE, ()
+            return UNREADABLE, (), ()
         role, name, kind = item.get("role"), item.get("name", ""), item.get("kind")
         if not isinstance(role, str) or not isinstance(name, str):
-            return UNREADABLE, ()
+            return UNREADABLE, (), ()
         if role == PASSWORD_ROLE:
-            return PASSWORD_BOX, ()
+            return PASSWORD_BOX, (), ()
         if kind == "box" and role in LABEL_ROLES:
             category = text_category(name)
             if category:
-                return category, ()
+                return category, (), ()
         elif kind == "control" and text_category(name):
+            box = _element_box(item)
+            if box is None:  # it can't be blacked: the whole window (fail closed)
+                return UNREADABLE, (), ()
+            boxes.append(box)
             if isinstance(item.get("id"), str):
                 hidden.append(item["id"])
     address = helper.get("address")
     category = address_category(address if isinstance(address, str) else None)
-    return category, (() if category else tuple(hidden))
+    if category:
+        return category, (), ()
+    return "", tuple(hidden), tuple(boxes)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -234,13 +254,15 @@ def inside_findings(helper: dict) -> tuple[str, tuple[str, ...]]:
 
 
 def check_window(w: win.XWindow, own_pid: int, active_id: int | None, helper: object,
-                 opaque_proven: bool) -> Verdict:
-    """The verdict for one on-screen window (not proven invisible)."""
+                 opaque_proven: bool, desktop_ok: bool = False) -> Verdict:
+    """The verdict for one on-screen window (not proven invisible). `desktop_ok`: this is the
+    bottom-most on-screen window, the only one that may count as the desktop (any other window
+    claiming the desktop type is unchecked: black)."""
     base = {"frame_id": w.frame_id, "client_id": w.client_id, "box": _box(w), "app_class": w.app_class,
             "workspace": w.workspace, "see_through": see_through(w)}
     if not w.readable or base["box"] is None or w.viewable is None:
         return Verdict(verdict=PRIVATE, category=UNREADABLE, **base)
-    if DESKTOP_TYPE in w.types and not w.override:
+    if DESKTOP_TYPE in w.types and not w.override and desktop_ok:
         return Verdict(verdict=UNCHECKED, desktop=True, **base)
     if not checked_kind(w, own_pid):
         return Verdict(verdict=UNCHECKED, **base)
@@ -257,10 +279,10 @@ def check_window(w: win.XWindow, own_pid: int, active_id: int | None, helper: ob
             if category:
                 return Verdict(verdict=PRIVATE, category=category, **base)
         return Verdict(verdict=INSIDE_UNREAD, **base)
-    category, hidden = inside_findings(helper)
+    category, hidden, boxes = inside_findings(helper)
     if category:
         return Verdict(verdict=PRIVATE, category=category, **base)
-    return Verdict(verdict=CLEAR, hidden_elements=hidden, **base)
+    return Verdict(verdict=CLEAR, hidden_elements=hidden, hidden_boxes=boxes, **base)
 
 
 def check(tree: Sequence[win.XWindow] | None, monitors: Sequence[tuple[int, int, int, int]],
@@ -273,13 +295,17 @@ def check(tree: Sequence[win.XWindow] | None, monitors: Sequence[tuple[int, int,
         return Look(all_black=True, notes=("the window list can't be read",))
     pid = os.getpid() if own_pid is None else own_pid
     verdicts = []
+    bottom = True  # the bottom-most on-screen window: the only one that may be the desktop
     for w in tree:
         try:
             if proven_invisible(w, monitors):
                 continue
-            verdicts.append(check_window(w, pid, active_id, helper, opaque_proven))
-        except Exception:  # the check itself failed: fail closed
-            logger.warning("privacy: window check failed: counts as private", exc_info=True)
+            desktop_ok, bottom = bottom, False
+            verdicts.append(check_window(w, pid, active_id, helper, opaque_proven, desktop_ok))
+        except Exception as exc:  # noqa: BLE001 - the check itself failed: fail closed
+            bottom = False
+            # the class name only: a message or traceback could hold a window title
+            logger.warning("privacy: window check failed (%s): counts as private", type(exc).__name__)
             verdicts.append(Verdict(w.frame_id, w.client_id, PRIVATE, UNREADABLE, _box(w)))
     return Look(tuple(verdicts))
 
