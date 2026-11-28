@@ -9,16 +9,23 @@ A small crop around the spot (CLOSEUP_W × CLOSEUP_H pixels) with the spot ringe
 fast model, once, with low thinking: "is this spot inside a text box?". Only a clear yes
 counts; anything else (no, unsure, an unreadable reply, an error, or the hard time limit in
 guard.CLOSEUP_LIMIT_S running out — applied by the caller) means no click.
+
+The close-up is two steps (plan-privacy S52): `closeup(point)` takes the fresh masked look and returns
+the question to ask (or None: no image may leave, so no click); `ask_in_time` waits for the look under
+the look's own limit, then gives only Gemini's answer CLOSEUP_LIMIT_S.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
+from collections.abc import Awaitable, Callable
 
 from ..llm.gemini import GeminiRequest, LabeledImage
 from ..privacy import gate
+from ..privacy.capture import LOOK_LIMIT_S
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +50,21 @@ reply with json only, like {"kind": "button", "label": "Compose", "safe": true}.
 """
 
 CLICKABLE_KINDS = ("button", "link", "tab", "menu item", "text box")
+
+Ask = Callable[[], Awaitable[object]]  # the close-up's one Gemini question, ready to send
+TwoStep = Callable[[tuple[int, int]], Awaitable[Ask | None]]  # the look, then the question (or None)
+
+LOOK_WAIT_S = LOOK_LIMIT_S + 1.0  # a backstop only: the look ends itself at its own limit (S45)
+
+
+async def ask_in_time(closeup: TwoStep, point: tuple[int, int], limit_s: float) -> object:
+    """S52: the fresh look first (its own limit, not counted against `limit_s`), then only Gemini's
+    answer under `limit_s`. None when no image may leave; raises TimeoutError when either runs out
+    (the caller then doesn't click)."""
+    ask = await asyncio.wait_for(closeup(point), LOOK_WAIT_S)
+    if ask is None:
+        return None
+    return await asyncio.wait_for(ask(), limit_s)
 
 
 def mark_spot(jpeg: bytes, x: float, y: float) -> bytes:

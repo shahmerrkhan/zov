@@ -20,7 +20,7 @@ from ..writing.typer import _run
 from . import windows
 from .apps import start as start_app
 from .buttons import press_button, what_is_at
-from .closeup import CLICKABLE_KINDS
+from .closeup import CLICKABLE_KINDS, Ask, ask_in_time
 from .guard import (
     CLICK_POINT,
     CLOSEUP_LIMIT_S,
@@ -72,7 +72,7 @@ async def click_once(point: tuple[int, int]) -> bool:
 
 
 # The close-up look before a click: (screen point) -> {"kind", "label", "safe"} or None.
-ButtonLook = Callable[[tuple[int, int]], Awaitable[dict | None]]
+ButtonLook = Callable[[tuple[int, int]], Awaitable[Ask | None]]  # the look, then the question (S52)
 
 
 class Actor:
@@ -244,8 +244,8 @@ class Actor:
         forbidden list, this app's never-press words and its verdict (exactly True); the spot is
         inside the expected window, which is the active one; the spot is looked at again:
         accessibility first (a control it names goes through the same checks under that name),
-        else a close-up read by Gemini a second time (what it is, the words on it, safe or not),
-        under CLOSEUP_LIMIT_S. Then the guard's limits, one click, and the pointer goes back.
+        else a close-up read by Gemini a second time (what it is, the words on it, safe or not):
+        the fresh look first, then CLOSEUP_LIMIT_S for Gemini's answer only (S52). Then the guard's limits, one click, and the pointer goes back.
         """
         self.last_code = "click_refused"
         now = self.window_now()
@@ -286,7 +286,7 @@ class Actor:
             if self._button_look is None:
                 return "Clicky couldn't look at that spot again, so it didn't click"
             try:
-                look = await asyncio.wait_for(self._button_look(point), CLOSEUP_LIMIT_S)
+                look = await ask_in_time(self._button_look, point, CLOSEUP_LIMIT_S)  # 2 s for Gemini only (S52)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a timeout or error: no click

@@ -64,6 +64,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 
+from ..acting.closeup import Ask as CloseupAsk
+from ..acting.closeup import ask_in_time
 from ..acting.guard import CLOSEUP_LIMIT_S
 from ..acting.options import WINDOW, ActingContext, Button, needs_buttons
 from ..acting.services import note_for, service_for
@@ -1433,7 +1435,8 @@ def _is_active(target: WritingTarget) -> bool:
     return active is not None and active.window_id == target.window_id
 
 
-Closeup = Callable[[tuple[int, int]], Awaitable[bool]]  # the close-up look: "is this spot a text box?"
+# the close-up look: a fresh masked look, then the question "is this spot a text box?" (acting/closeup.py)
+Closeup = Callable[[tuple[int, int]], Awaitable[CloseupAsk | None]]
 _closeup: Closeup | None = None  # set by Clicky (set_closeup); None: no close-up look, so no blind click
 
 
@@ -1468,7 +1471,7 @@ async def spot_check(target: WritingTarget, point: tuple[int, int], closeup: Clo
     if closeup is None:
         return "accessibility shows no text box at that spot, so Clicky didn't click"
     try:
-        yes = await asyncio.wait_for(closeup(point), CLOSEUP_LIMIT_S)
+        yes = await ask_in_time(closeup, point, CLOSEUP_LIMIT_S)  # the look first; the 2 s is Gemini's only (S52)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - too slow or failed: no click

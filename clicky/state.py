@@ -1887,30 +1887,33 @@ class CompanionStateMachine(QObject):
         finally:
             self._overlay.restore_bubble()
 
-    async def _closeup_says_text_box(self, point: tuple[int, int]) -> bool:
-        """The backup click's close-up look (only when accessibility shows nothing at the spot):
-        a small crop around it, the spot ringed, one quick fast-model question. The caller holds
-        the hard time limit (guard.CLOSEUP_LIMIT_S)."""
-        x, y = point
-        box = clip_to_desktop(x - CLOSEUP_W // 2, y - CLOSEUP_H // 2, CLOSEUP_W, CLOSEUP_H, enumerate_monitors())
-        if box is None:
-            return False
-        image = await asyncio.to_thread(cleared_closeup, box, point)  # a fresh masked look for this crop
-        if image is None:
-            return False  # no image may leave: no click
-        return await spot_is_text_box(self._client(), settings.gemini_fast_model, image)
-
-    async def _closeup_look_at_button(self, point: tuple[int, int]) -> dict | None:
-        """The second look before a screenshot-guided click (actor.click_point): the same small
-        ringed crop, and the fast model says what is there and whether one click is safe."""
+    async def _closeup_image(self, point: tuple[int, int]):
+        """The small ringed crop around the spot, from a fresh masked look for this crop; None when
+        no image may leave (then no click)."""
         x, y = point
         box = clip_to_desktop(x - CLOSEUP_W // 2, y - CLOSEUP_H // 2, CLOSEUP_W, CLOSEUP_H, enumerate_monitors())
         if box is None:
             return None
-        image = await asyncio.to_thread(cleared_closeup, box, point)  # a fresh masked look for this crop
+        return await asyncio.to_thread(cleared_closeup, box, point)
+
+    async def _closeup_says_text_box(self, point: tuple[int, int]):
+        """The backup click's close-up look (only when accessibility shows nothing at the spot): the
+        fresh look, then one quick fast-model question, handed back unsent. The caller gives only that
+        question the hard time limit (guard.CLOSEUP_LIMIT_S, S52)."""
+        image = await self._closeup_image(point)
         if image is None:
-            return None  # no image may leave: no click
-        return await look_at_button(self._client(), settings.gemini_fast_model, image)
+            return None
+        client, model = self._client(), settings.gemini_fast_model
+        return lambda: spot_is_text_box(client, model, image)
+
+    async def _closeup_look_at_button(self, point: tuple[int, int]):
+        """The second look before a screenshot-guided click (actor.click_point): the same fresh ringed
+        crop; the question (what is there, is one click safe) is handed back for the caller to time."""
+        image = await self._closeup_image(point)
+        if image is None:
+            return None
+        client, model = self._client(), settings.gemini_fast_model
+        return lambda: look_at_button(client, model, image)
 
     async def _type_draft(self, draft: str, target: WritingTarget | None = None) -> TypeResult:
         """Type the draft into the remembered window; explain the outcome in the bubble."""
