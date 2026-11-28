@@ -4,6 +4,10 @@ Vision requests (screenshots + question, plus optional web search results)
 stream back from Gemini. No proxy in between — the API key comes from
 GEMINI_API_KEY in .env. Which model to use, and the fallback between the
 strong and fast model, is decided by `model_router.py`.
+
+This client is a provider behind the shared provider door (`llm/door.py`, plan-privacy S59): it
+takes only a request the door has sealed (every part one of the gate's types, D7-passed), and only
+the door calls it.
 """
 
 from __future__ import annotations
@@ -21,6 +25,14 @@ from google.genai import errors, types
 
 
 logger = logging.getLogger(__name__)
+
+# Until every caller goes through the door (plan B3 sub-steps 3.2–3.7) an unsealed request is still
+# built, with a log line. Removed in 3.8, when an unsealed request is refused.
+_ACCEPT_UNSEALED = True
+
+
+class UnsealedRequest(Exception):
+    """The request didn't come through the shared provider door: nothing was sent."""
 
 # How long an idle connection to Gemini is kept open. httpx's default is 5 s, so the connection
 # warmed when the input bar opens was gone again by the time the question was typed, and every
@@ -137,7 +149,19 @@ def _media_resolution(request: GeminiRequest) -> types.MediaResolution | None:
     return types.MediaResolution(f"MEDIA_RESOLUTION_{request.image_detail.upper()}")
 
 
+def _require_sealed(request: GeminiRequest, system_prompt: object = None) -> None:
+    from ..privacy import gate
+
+    if gate.is_sealed(request, system_prompt):
+        return
+    if not _ACCEPT_UNSEALED:
+        raise UnsealedRequest("gemini: the request wasn't sealed by the provider door")
+    logger.debug("gemini: unsealed request built (allowed until B3.8)")
+
+
 def _build_contents(request: GeminiRequest) -> list[types.Content]:
+    """The sealed request in Gemini's format; an unsealed one is refused."""
+    _require_sealed(request)
     contents: list[types.Content] = []
 
     for turn in request.history:
@@ -199,6 +223,7 @@ class GeminiClient:
         yielded even if Gemini sends back nothing at all. API errors propagate;
         `classify_error` tells the caller what kind they are.
         """
+        _require_sealed(request, system_prompt)
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             max_output_tokens=self._max_tokens,
@@ -251,6 +276,7 @@ class GeminiClient:
 
         Returns "" for an empty or blocked reply. API errors propagate.
         """
+        _require_sealed(request, system_prompt)
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             max_output_tokens=max_output_tokens,

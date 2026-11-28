@@ -50,6 +50,7 @@ from .llm.claude_code import (
     strip_tool_lines,
 )
 from .llm.gemini import GeminiClient, GeminiReply, GeminiRequest, LabeledImage
+from .llm.door import Door
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
 from .llm.point_parser import PointingResult, parse_point_tag
@@ -296,6 +297,8 @@ class CompanionStateMachine(QObject):
         self._gemini: GeminiClient | None = None
         self._router: ModelRouter | None = None
         self._web_search: WebSearch | None = None
+        # The shared provider door (llm/door.py): every model and search request goes out through it.
+        self._door = Door(lambda: self._gemini, lambda: self._web_search, lambda: self._router)
         self._warm_task: asyncio.Future | None = None  # the Gemini warm-up in flight
         self._warmed_at = -WARM_AGAIN_S  # monotonic time of the last warm-up started
         self._usage = UsageTracker()
@@ -2728,7 +2731,7 @@ class CompanionStateMachine(QObject):
             gemini = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.max_tokens)
             self._gemini = gemini
             self._router = ModelRouter(
-                client=gemini,
+                client=self._door,
                 fast=ModelChoice(
                     role="fast",
                     model=settings.gemini_fast_model,
@@ -2763,7 +2766,7 @@ class CompanionStateMachine(QObject):
         reason = self._search_unavailable_reason()
         if reason is None:
             show(f"searching: {query}")
-            outcome = await self._web_search.search(query)
+            outcome = await self._door.search(query)
             reason = self._search_failure_reason(outcome)
         if reason is not None:
             return None, f"{reason} answered without search."

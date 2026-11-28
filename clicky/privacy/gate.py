@@ -78,11 +78,12 @@ class GateText(str):
     """Base of the gate's text types. Constructed only by this module."""
 
     kind = "gate text"
+    hide_on_make = True  # the D7 pass when made (model replies: only at the door, see ModelText)
 
     def __new__(cls, value: str, key: object = None, origin: int = 0) -> Self:
         if key is not _KEY:
             raise TypeError("only the privacy gate makes gate text")
-        obj = super().__new__(cls, strong_hide(str(value)))
+        obj = super().__new__(cls, strong_hide(str(value)) if cls.hide_on_make else str(value))
         obj._origin = origin
         return obj
 
@@ -103,7 +104,11 @@ class FixedText(GateText):
 
 
 class ModelText(GateText):
+    """Gemini's own answer. Shown and typed as written; the D7 pass runs when it goes back out
+    through the door (history, summaries), not when it arrives."""
+
     kind = "model text"
+    hide_on_make = False
 
 
 class SearchText(GateText):
@@ -466,8 +471,8 @@ def _check_text(value: object, allowed: tuple[type, ...], what: str) -> GateText
 
 
 def _again(value: GateText) -> GateText:
-    """The last-line D7 pass at the door (same type)."""
-    return _same(type(value), str(value), value)
+    """The last-line D7 pass at the door (same type; model text included)."""
+    return _same(type(value), strong_hide(str(value)), value)
 
 
 def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
