@@ -60,7 +60,8 @@ from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
 from .llm.search_query import write_search_query
 from .llm import spoken as speech_text
-from .screen.capture import CapturedScreen, capture_all_screens, capture_region, clip_to_desktop
+from .privacy.capture import Screens, cleared_closeup, cleared_region, cleared_screens
+from .screen.capture import CapturedScreen, clip_to_desktop
 from .screen.monitors import enumerate_monitors, find_monitor_at_global_point
 from .llm.web_search import (
     SearchErrorKind,
@@ -80,7 +81,7 @@ from .acting import windows
 from .acting.actor import Actor, blocked_reason
 from .acting.apps import app_options
 from .acting.buttons import list_buttons
-from .acting.closeup import CLOSEUP_H, CLOSEUP_W, look_at_button, mark_spot, spot_is_text_box
+from .acting.closeup import CLOSEUP_H, CLOSEUP_W, look_at_button, spot_is_text_box
 from .acting.guard import ASK_WITH_BUTTONS, TASK_LIMIT_S, ActTask, ExpectedWindow, window_problem
 from .acting.links import LINKS, service_of_title
 from .acting.services import CHAT, CODE, EMAIL, service_for
@@ -840,7 +841,7 @@ class CompanionStateMachine(QObject):
                 try:
                     # The listening pill just closed: let the compositor drop it first.
                     await asyncio.sleep(self._overlay.wait_before_shot_s())
-                    screens = await asyncio.to_thread(capture_all_screens, primary_index)
+                    screens = await asyncio.to_thread(cleared_screens, primary_index)
                 finally:
                     self._overlay.restore_bubble()
             self._set_state(CompanionState.PROCESSING)
@@ -1081,6 +1082,7 @@ class CompanionStateMachine(QObject):
         search: SearchOutcome | None = None
         search_note: str | None = None
         length_note: str | None = None
+        screen_note = ""
         length_check: asyncio.Task | None = None
         speech = self._new_spoken_answer() if voice is not None else None
         speak = voice is None and parsed_prompt.speak
@@ -1118,6 +1120,7 @@ class CompanionStateMachine(QObject):
                     self._overlay.show_bubble()  # typed: the "…" bubble comes after the screenshot
                 logger.info("vision: %d screenshot(s), %d KB, taken in %.2f s", len(screens),
                             sum(len(s.image_data) for s in screens) // 1024, time.monotonic() - shot_started)
+            screen_note = getattr(screens, "note", "")
 
             if parsed_prompt.search:
                 query = question
@@ -1177,7 +1180,7 @@ class CompanionStateMachine(QObject):
             searched_for = search.query if voice is not None and search is not None else None
             self._overlay.update_bubble_footer(
                 self._vision_footer_html(
-                    search, _join_notes(voice, search_note, length_note), answer, searched_for=searched_for
+                    search, _join_notes(voice, search_note, _both(screen_note, length_note)), answer, searched_for=searched_for
                 )
             )
             self._end_speech(speech, parsed.spoken_text if succeeded else None, error=not succeeded)
@@ -1198,7 +1201,7 @@ class CompanionStateMachine(QObject):
             logger.warning("no gemini answer: %s", exc)
             show(str(exc))
             self._overlay.update_bubble_footer(
-                self._vision_footer_html(search, _join_notes(voice, search_note, length_note), None)
+                self._vision_footer_html(search, _join_notes(voice, search_note, _both(screen_note, length_note)), None)
             )
             self._end_speech(speech, None, error=voice is not None)
             if speak:
@@ -1834,13 +1837,14 @@ class CompanionStateMachine(QObject):
         try:
             await asyncio.sleep(0.15)  # let the compositor drop Clicky's windows
             target = refresh_target(target) if target else None
+            label = gate.fixed(SCREENSHOT_LABEL)
             if target is not None and target.width > 0 and target.height > 0:
-                shot = await asyncio.to_thread(capture_region, target.x, target.y, target.width, target.height)
-                return [LabeledImage(data=shot.image_data, label=SCREENSHOT_LABEL)]
+                shot = await asyncio.to_thread(cleared_region, target.x, target.y, target.width, target.height)
+                return _noted([LabeledImage(data=shot.image_data, label=label)] if shot else [], shot.note)
             primary_index = _monitor_index_at_cursor()
-            screens = await asyncio.to_thread(capture_all_screens, primary_index)
-            screens = [s for s in screens if s.monitor.index == primary_index] or screens[:1]
-            return [LabeledImage(data=s.image_data, label=SCREENSHOT_LABEL) for s in screens]
+            screens = await asyncio.to_thread(cleared_screens, primary_index)
+            picked = [s for s in screens if s.monitor.index == primary_index] or screens[:1]
+            return _noted([LabeledImage(data=s.image_data, label=label) for s in picked], getattr(screens, "note", ""))
         finally:
             if bar_open:
                 self._overlay.restore_input()
@@ -1854,10 +1858,10 @@ class CompanionStateMachine(QObject):
         async def shot() -> list[CapturedScreen]:
             if region is not None and not region.isEmpty():
                 screen = await asyncio.to_thread(
-                    capture_region, region.x(), region.y(), region.width(), region.height()
+                    cleared_region, region.x(), region.y(), region.width(), region.height()
                 )
-                return [screen]
-            return await asyncio.to_thread(capture_all_screens, primary_index)
+                return _noted([screen] if screen else [], screen.note)
+            return await asyncio.to_thread(cleared_screens, primary_index)
 
         if not self._overlay.answer_on_screen():
             # The input bar just closed (Enter): let the compositor drop it first.
@@ -1890,12 +1894,10 @@ class CompanionStateMachine(QObject):
         box = clip_to_desktop(x - CLOSEUP_W // 2, y - CLOSEUP_H // 2, CLOSEUP_W, CLOSEUP_H, enumerate_monitors())
         if box is None:
             return False
-        shot = await asyncio.to_thread(capture_region, *box)
-        m = shot.monitor
-        sx = (x - m.x) * shot.width_pixels / max(1, m.width)
-        sy = (y - m.y) * shot.height_pixels / max(1, m.height)
-        image = await asyncio.to_thread(mark_spot, shot.image_data, sx, sy)
-        return await spot_is_text_box(self._gemini, settings.gemini_fast_model, image)
+        image = await asyncio.to_thread(cleared_closeup, box, point)  # a fresh masked look for this crop
+        if image is None:
+            return False  # no image may leave: no click
+        return await spot_is_text_box(self._client(), settings.gemini_fast_model, image)
 
     async def _closeup_look_at_button(self, point: tuple[int, int]) -> dict | None:
         """The second look before a screenshot-guided click (actor.click_point): the same small
@@ -1904,12 +1906,10 @@ class CompanionStateMachine(QObject):
         box = clip_to_desktop(x - CLOSEUP_W // 2, y - CLOSEUP_H // 2, CLOSEUP_W, CLOSEUP_H, enumerate_monitors())
         if box is None:
             return None
-        shot = await asyncio.to_thread(capture_region, *box)
-        m = shot.monitor
-        sx = (x - m.x) * shot.width_pixels / max(1, m.width)
-        sy = (y - m.y) * shot.height_pixels / max(1, m.height)
-        image = await asyncio.to_thread(mark_spot, shot.image_data, sx, sy)
-        return await look_at_button(self._gemini, settings.gemini_fast_model, image)
+        image = await asyncio.to_thread(cleared_closeup, box, point)  # a fresh masked look for this crop
+        if image is None:
+            return None  # no image may leave: no click
+        return await look_at_button(self._client(), settings.gemini_fast_model, image)
 
     async def _type_draft(self, draft: str, target: WritingTarget | None = None) -> TypeResult:
         """Type the draft into the remembered window; explain the outcome in the bubble."""
@@ -2519,13 +2519,13 @@ class CompanionStateMachine(QObject):
                 # Smaller than a Vision screenshot: the check reads the layout at medium detail and
                 # gets the boxes' names from accessibility, so the upload can be about 40% lighter.
                 shot = await asyncio.to_thread(
-                    capture_region, *area, jpeg_quality=PLACE_SHOT_QUALITY, max_long_side=PLACE_SHOT_LONG_SIDE
+                    cleared_region, *area, jpeg_quality=PLACE_SHOT_QUALITY, max_long_side=PLACE_SHOT_LONG_SIDE
                 )
                 # Not a user-picked area: labelled as screen 1, points map back through the area itself.
-                return [replace(shot, is_user_region=False)]
+                return _noted([replace(shot, is_user_region=False)] if shot else [], shot.note)
             if current is not None:
                 logger.info("where-to-type: the window isn't on screen, so the whole screen is used")
-            return await asyncio.to_thread(capture_all_screens, _monitor_index_at_cursor())
+            return await asyncio.to_thread(cleared_screens, _monitor_index_at_cursor())
         finally:
             if bar_open:
                 self._overlay.restore_input()
@@ -3006,6 +3006,17 @@ def _monitor_index_at_cursor() -> int | None:
     cursor_global = QCursor.pos()
     monitor = find_monitor_at_global_point(cursor_global.x(), cursor_global.y())
     return monitor.index if monitor else None
+
+
+def _both(*notes: str | None) -> str | None:
+    return " ".join(n for n in notes if n) or None
+
+
+def _noted(items: list, note: str) -> Screens:
+    """A list of screenshots carrying the look's bubble note."""
+    out = Screens(items)
+    out.note = note or ""
+    return out
 
 
 def _said(text: str) -> gate.GateText:

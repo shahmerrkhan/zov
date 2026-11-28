@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass
 
 import mss
 from PIL import Image
 
-from .monitors import MonitorInfo, enumerate_monitors
+from .monitors import MonitorInfo
 
 
 # Upper bound of the normalized coordinate space the model points in (0..1000).
@@ -21,6 +20,7 @@ class CapturedScreen:
     height_pixels: int
     is_primary_focus: bool
     is_user_region: bool = False  # True when this came from a manual area selection
+    note: str = ""  # the privacy look's bubble note ("Part of the screen was hidden (private).")
 
     def label_for_model(self) -> str:
         """The text label sent alongside the image so the LLM knows what this is.
@@ -61,114 +61,6 @@ def raw_grab(left: int, top: int, width: int, height: int) -> Image.Image:
         grabbed = sct.grab({"left": int(left), "top": int(top), "width": max(1, int(width)),
                             "height": max(1, int(height))})
         return Image.frombytes("RGB", grabbed.size, grabbed.rgb)
-
-
-def capture_all_screens(
-    primary_focus_index: int | None = None,
-    jpeg_quality: int = 75,
-    max_long_side: int = 1600,
-) -> list[CapturedScreen]:
-    """Capture every connected monitor as JPEG.
-
-    `primary_focus_index` is the 1-based screen index where the cursor lives — gets
-    labeled "primary focus" in its caption so the model prioritizes it.
-
-    Each screenshot is downscaled so its long edge fits `max_long_side` pixels.
-    This keeps payload size reasonable; vision quality on large screenshots is
-    barely affected. The model points in a normalized 0-1000 space, so the
-    downscale never leaks into coordinates — `global_point_from_normalized`
-    maps them straight to the monitor's real resolution.
-    """
-    monitors = enumerate_monitors()
-    captures: list[CapturedScreen] = []
-
-    with mss.mss() as sct:
-        for monitor in monitors:
-            grabbed = sct.grab(
-                {
-                    "left": monitor.x,
-                    "top": monitor.y,
-                    "width": monitor.width,
-                    "height": monitor.height,
-                }
-            )
-            # mss returns BGRA; PIL needs RGB
-            image = Image.frombytes("RGB", grabbed.size, grabbed.rgb)
-
-            if max(image.size) > max_long_side:
-                scale = max_long_side / max(image.size)
-                new_size = (int(image.size[0] * scale), int(image.size[1] * scale))
-                image = image.resize(new_size, Image.Resampling.LANCZOS)
-
-            buffer = io.BytesIO()
-            image.save(buffer, format="JPEG", quality=jpeg_quality)
-            captures.append(
-                CapturedScreen(
-                    monitor=monitor,
-                    image_data=buffer.getvalue(),
-                    width_pixels=image.size[0],
-                    height_pixels=image.size[1],
-                    is_primary_focus=(monitor.index == primary_focus_index),
-                )
-            )
-
-    return captures
-
-
-def capture_region(
-    global_x: int,
-    global_y: int,
-    width: int,
-    height: int,
-    jpeg_quality: int = 80,
-    max_long_side: int = 1600,
-) -> CapturedScreen:
-    """Capture a single rectangular region of the virtual desktop.
-
-    ``global_x, global_y, width, height`` are in the same coordinate space as
-    ``MonitorInfo.x/y/width/height`` (i.e. the virtual-desktop coords mss
-    reports). The returned ``CapturedScreen`` carries a synthetic ``MonitorInfo``
-    whose origin and dimensions match the region — so
-    ``global_point_from_normalized`` maps the model's coordinates back to
-    global screen coords without any special-casing.
-    """
-    width = max(1, int(width))
-    height = max(1, int(height))
-
-    with mss.mss() as sct:
-        grabbed = sct.grab(
-            {
-                "left": int(global_x),
-                "top": int(global_y),
-                "width": width,
-                "height": height,
-            }
-        )
-        image = Image.frombytes("RGB", grabbed.size, grabbed.rgb)
-
-    if max(image.size) > max_long_side:
-        scale = max_long_side / max(image.size)
-        new_size = (int(image.size[0] * scale), int(image.size[1] * scale))
-        image = image.resize(new_size, Image.Resampling.LANCZOS)
-
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=jpeg_quality)
-
-    region_monitor = MonitorInfo(
-        index=1,
-        x=int(global_x),
-        y=int(global_y),
-        width=width,
-        height=height,
-    )
-    return CapturedScreen(
-        monitor=region_monitor,
-        image_data=buffer.getvalue(),
-        width_pixels=image.size[0],
-        height_pixels=image.size[1],
-        is_primary_focus=True,
-        is_user_region=True,
-    )
 
 
 def clip_to_desktop(

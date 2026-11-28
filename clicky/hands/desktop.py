@@ -10,15 +10,15 @@ data. When something can't be read the observation says so in `note` and never g
 
 from __future__ import annotations
 
-import io
 import logging
 import time
 from dataclasses import dataclass
 
 from ..acting import windows as win
+from ..privacy import capture as privacy_capture
 from ..privacy import check as privacy_check
+from ..privacy import gate
 from ..writing.typer import atspi
-from . import marks
 from .api import ElementRef, Observation, WindowRef
 
 logger = logging.getLogger(__name__)
@@ -140,28 +140,32 @@ def _monitor_for(point: tuple[int, int] | None):
     return monitors[0]
 
 
-def grab(point: tuple[int, int] | None):
-    """(the screen holding `point` as an RGB image, its top-left on the desktop), or None."""
-    import mss
-    from PIL import Image
+# The masked look (plan-privacy §4 steps 1–4). A module seam that only tests replace: Act never grabs the
+# screen itself; its screenshot is cut from a fresh look taken for this observation.
+look_screen = privacy_capture.look
 
+
+def _reusing(answer: object, pid: int | None) -> privacy_capture.Sources:
+    """The look's sources, reusing the helper answer this observation already has for the active window."""
+
+    async def helper(p: int) -> object:
+        if pid is not None and p == pid and answer is not None:
+            return answer
+        return await atspi("elements", p)
+
+    return privacy_capture.Sources(helper=helper)
+
+
+def marked_screenshot(shot: privacy_capture.Shot, point: tuple[int, int] | None,
+                      marks_to_draw: list[tuple[int, tuple[int, int, int, int]]]) -> bytes | None:
+    """The screen holding `point`, cut from the masked look, with the numbered marks drawn by the gate,
+    encoded; None when this look may not be sent (N2)."""
     monitor = _monitor_for(point)
     if monitor is None:
         return None
-    with mss.mss() as sct:
-        shot = sct.grab({"left": monitor.x, "top": monitor.y, "width": monitor.width, "height": monitor.height})
-    return Image.frombytes("RGB", shot.size, shot.rgb), (monitor.x, monitor.y)
-
-
-def encode(image) -> bytes:
-    from PIL import Image
-
-    if max(image.size) > SCREENSHOT_LONG_SIDE:
-        scale = SCREENSHOT_LONG_SIDE / max(image.size)
-        image = image.resize((int(image.size[0] * scale), int(image.size[1] * scale)), Image.Resampling.LANCZOS)
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=SCREENSHOT_QUALITY)
-    return buffer.getvalue()
+    pixels = shot.crop((monitor.x, monitor.y, monitor.width, monitor.height))
+    marked = gate.mark(pixels, gate.BADGES, marks=marks_to_draw, origin=(monitor.x, monitor.y))
+    return gate.encode(marked, SCREENSHOT_QUALITY, SCREENSHOT_LONG_SIDE)
 
 
 class Desktop:
@@ -190,6 +194,7 @@ class Desktop:
         active_id = win.active_window_id()
         active = next((w for w in listed if w.id == active_id), None)
         refs: tuple[ElementRef, ...] = ()
+        answer: object = None
         self.seen = ()
         if active is None:
             notes.append(NO_ACTIVE)
@@ -215,10 +220,8 @@ class Desktop:
                     info = win.window_info(active.id)
                     if info is not None:
                         centre = (info.x + info.width // 2, info.y + info.height // 2)
-                grabbed = grab(centre)
-                if grabbed is not None:
-                    image, origin = grabbed
-                    shot = encode(marks.draw_marks(image, [(r.number, r.box) for r in refs], origin))
+                look = await look_screen(_reusing(answer, active.pid if active is not None else None))
+                shot = marked_screenshot(look, centre, [(r.number, r.box) for r in refs])
             except Exception:  # no screen: the observation says so
                 logger.warning("hands: observe: no screenshot", exc_info=True)
             if shot is None:

@@ -76,14 +76,17 @@ def _open_display():
 
 @dataclass
 class Sources:
-    monitors: Callable[[], list[MonitorInfo]] = enumerate_monitors
-    open_display: Callable[[], object] = _open_display
-    tree: Callable[[object], Sequence[win.XWindow] | None] = win.x_tree
-    owner: Callable[[object], int | None] = win.compositor_owner
-    active: Callable[[], int | None] = win.active_window_id
-    helper: Callable[[int], Awaitable[object]] = _helper_for
-    grab: Callable[[int, int, int, int], Image.Image] = raw_grab
-    pixels: Callable = win.own_pixels  # (disp, frame_id, w, h, name_only=False) -> RGB image
+    """Late-bound defaults (the module functions are looked up at each call)."""
+
+    monitors: Callable[[], list[MonitorInfo]] = lambda: enumerate_monitors()
+    open_display: Callable[[], object] = lambda: _open_display()
+    tree: Callable[[object], Sequence[win.XWindow] | None] = lambda disp: win.x_tree(disp)
+    owner: Callable[[object], int | None] = lambda disp: win.compositor_owner(disp)
+    active: Callable[[], int | None] = lambda: win.active_window_id()
+    helper: Callable[[int], Awaitable[object]] = lambda pid: _helper_for(pid)
+    grab: Callable[[int, int, int, int], Image.Image] = lambda x, y, w, h: raw_grab(x, y, w, h)
+    # (disp, frame_id, w, h, name_only=False) -> that window's own RGB pixels
+    pixels: Callable = lambda *a, **k: win.own_pixels(*a, **k)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -286,3 +289,59 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float) -> Sh
                 retakes, "sendable" if ocr.ok else "not sendable", seconds)
     return Shot(gate.from_mask(image, origin, ocr.ok), list(monitors), the_look, path, tuple(notes), hidden,
                 seconds, ocr.why, retakes)
+
+
+# ---------------------------------------------------------------------------------------------------
+# What the modes call (from a worker thread: `await asyncio.to_thread(cleared_screens, ...)`). Each call
+# takes its own fresh look; nothing is reused between requests (S50).
+
+
+class Screens(list):
+    """Encoded cleared screens (empty when this look may not be sent), with the look's bubble note."""
+
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class Withheld:
+    """No image may leave for this request (N2, look time limit). Falsy; `note` says why."""
+
+    note: str
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def _fresh() -> Shot:
+    return asyncio.run(look())
+
+
+def cleared_screens(primary_index: int | None = None, jpeg_quality: int = 75, max_long_side: int = 1600) -> Screens:
+    """Every monitor from a fresh masked look, encoded (Vision, voice search, Write's whole-screen shot)."""
+    shot = _fresh()
+    out = Screens(shot.screens(primary_index, jpeg_quality, max_long_side))
+    out.note = shot.note()
+    return out
+
+
+def cleared_region(x: int, y: int, width: int, height: int, jpeg_quality: int = 80,
+                   max_long_side: int = 1600) -> CapturedScreen | Withheld:
+    """A region (Vision's area select, Write's window shot) cut from a fresh masked look."""
+    shot = _fresh()
+    region = shot.region(x, y, width, height, jpeg_quality, max_long_side)
+    if region is None:
+        return Withheld(shot.note())
+    region.note = shot.note()
+    return region
+
+
+CLOSEUP_QUALITY = 85
+
+
+def cleared_closeup(box: tuple[int, int, int, int], spot: tuple[int, int]) -> gate.ClearedImage | None:
+    """The close-up around `spot` (desktop pixels) cut from a fresh masked look, ringed with Clicky's own
+    mark, encoded; None when it may not be sent (the caller then doesn't click)."""
+    shot = _fresh()
+    pixels = shot.crop(box)
+    ringed = gate.mark(pixels, gate.RING, x=spot[0] - box[0], y=spot[1] - box[1])
+    return gate.encode(ringed, CLOSEUP_QUALITY)

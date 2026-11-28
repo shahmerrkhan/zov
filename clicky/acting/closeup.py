@@ -18,6 +18,7 @@ import json
 import logging
 
 from ..llm.gemini import GeminiRequest, LabeledImage
+from ..privacy import gate
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,8 @@ CLICKABLE_KINDS = ("button", "link", "tab", "menu item", "text box")
 
 
 def mark_spot(jpeg: bytes, x: float, y: float) -> bytes:
-    """The image with a red ring around (x, y) (image pixels)."""
+    """The image with a red ring around (x, y) (image pixels). Local drawing only: what may be sent is
+    ringed by the gate (`gate.mark(..., gate.RING)`, from a fresh masked look: privacy/capture.py)."""
     from PIL import Image, ImageDraw
 
     image = Image.open(io.BytesIO(jpeg)).convert("RGB")
@@ -74,12 +76,12 @@ async def spot_is_text_box(client, model: str, image: bytes) -> bool:
     if client is None:
         return False
     request = GeminiRequest(
-        user_prompt="is the spot inside the red ring inside a text box?",
-        images=[LabeledImage(data=image, label="close-up around the spot Clicky would click")],
+        user_prompt=gate.fixed("is the spot inside the red ring inside a text box?"),
+        images=[LabeledImage(data=image, label=gate.fixed("close-up around the spot Clicky would click"))],
         image_detail="high",
     )
     try:
-        reply = await client.generate_text(request, CLOSEUP_PROMPT, model, thinking_level="low", max_output_tokens=256)
+        reply = await client.generate_text(request, gate.plain_system_prompt(CLOSEUP_PROMPT), model, thinking_level="low", max_output_tokens=256)
     except Exception as exc:  # noqa: BLE001 - any failure means no click
         logger.info("close-up look failed: %s", exc.__class__.__name__)
         return False
@@ -112,12 +114,12 @@ async def look_at_button(client, model: str, image: bytes) -> dict | None:
     if client is None:
         return None
     request = GeminiRequest(
-        user_prompt="what is at the spot inside the red ring, and is one click on it safe?",
-        images=[LabeledImage(data=image, label="close-up around the spot Clicky would click")],
+        user_prompt=gate.fixed("what is at the spot inside the red ring, and is one click on it safe?"),
+        images=[LabeledImage(data=image, label=gate.fixed("close-up around the spot Clicky would click"))],
         image_detail="high",
     )
     try:
-        reply = await client.generate_text(request, BUTTON_PROMPT, model, thinking_level="low", max_output_tokens=256)
+        reply = await client.generate_text(request, gate.plain_system_prompt(BUTTON_PROMPT), model, thinking_level="low", max_output_tokens=256)
     except Exception as exc:  # noqa: BLE001 - any failure means no click
         logger.info("close-up look at a button failed: %s", exc.__class__.__name__)
         return None
