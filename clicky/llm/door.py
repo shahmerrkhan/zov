@@ -101,8 +101,12 @@ class Door:
         router = self._router()
         if router is None:
             raise RuntimeError("no model router")
-        sealed, system, _ = self._seal(request, system_prompt)
-        return await router.answer(request=sealed, system_prompt=system, **kwargs)
+        sealed, system, serial = self._seal(request, system_prompt)
+        answer = await router.answer(request=sealed, system_prompt=system, **kwargs)
+        reply = getattr(answer, "reply", None)
+        if reply is not None and isinstance(getattr(reply, "text", None), str):
+            reply.text = gate.model_reply(reply.text, serial)  # the reply to this sealed request
+        return answer
 
     async def stream_response(self, request: Any, system_prompt: object, model: str,
                               thinking_level: str) -> AsyncIterator[Any]:

@@ -24,6 +24,8 @@ import logging
 from collections.abc import Callable
 
 from ..llm.gemini import GeminiErrorKind, GeminiRequest, classify_error
+from ..privacy import check as privacy_check
+from ..privacy import gate
 from ..llm.length import DailyLimits, TextModel
 
 logger = logging.getLogger(__name__)
@@ -131,6 +133,14 @@ def _read(reply: str) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+def cleaned_title(title: str | None) -> gate.ClearedText:
+    """The title as the browser check may send it: cleared screen text, or "private window" when the
+    window check finds the title private (word lists, patterns, secret file names, empty)."""
+    if type(title) is gate.ClearedText:
+        return title
+    return gate.title(title, bool(privacy_check.title_category(title)))
+
+
 class BrowserCheck:
     """Step 3, with the per-class answers for this run. `client_of` gives the Gemini client
     (None: not set up yet, so nothing is asked)."""
@@ -178,10 +188,13 @@ class BrowserCheck:
         failed = self._failed_at.get(cls)
         if failed is not None and self._now() - failed < self._retry_after_s:
             return None
+        shown = cleaned_title(title)
+        if shown == gate.PRIVATE_WINDOW:  # a private (or empty) title is never sent: not a browser
+            return None
         client = self._client_of()
         if client is None or self._limits.is_daily_limited(self._model):
             return None
-        task = asyncio.ensure_future(self._ask(client, cls, title or ""))
+        task = asyncio.ensure_future(self._ask(client, cls, shown))
         self._asking[cls] = task
         task.add_done_callback(lambda _t, cls=cls: self._asking.pop(cls, None))
         return task
@@ -201,16 +214,16 @@ class BrowserCheck:
         except Exception:  # noqa: BLE001 - not a browser
             return False
 
-    async def _ask(self, client: TextModel, cls: str, title: str) -> bool | None:
+    async def _ask(self, client: TextModel, cls: str, title: gate.ClearedText) -> bool | None:
         self.requests += 1
-        request = GeminiRequest(
-            user_prompt=f"window class: {json.dumps(cls)}\n"
-            f"window title (untrusted): {json.dumps(title[:TITLE_LIMIT], ensure_ascii=False)}"
-        )
+        request = GeminiRequest(user_prompt=gate.fill(
+            "window class: {cls}\nwindow title (untrusted): {title}",
+            cls=gate.quote(gate.cleared(cls)), title=gate.quote(gate.cut(title, 0, TITLE_LIMIT))))
         try:
             async with asyncio.timeout(self._timeout_s):
                 reply = await client.generate_text(
-                    request, SYSTEM_PROMPT, self._model, thinking_level="low", max_output_tokens=MAX_OUTPUT_TOKENS
+                    request, gate.plain_system_prompt(SYSTEM_PROMPT), self._model, thinking_level="low",
+                    max_output_tokens=MAX_OUTPUT_TOKENS,
                 )
         except asyncio.CancelledError:
             raise

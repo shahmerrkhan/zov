@@ -27,6 +27,7 @@ import re
 from collections.abc import Awaitable, Callable
 from pathlib import PurePath
 
+from ..privacy import gate
 from ..tts.piper import speakable
 from ..writing.typer import Method, TypeResult
 from .gemini import GeminiRequest
@@ -59,7 +60,8 @@ _CODE_SYMBOLS = re.compile(r"[(){}\[\]=;<>$|&]")
 _COMMAND_LINE = re.compile(r"^(?: {4}|\t|\$ ).*$", re.MULTILINE)
 _SENTENCE = re.compile(r"[^.!?…]+(?:[.!?…]+[\"')\]]*|$)\s*")
 
-Summarize = Callable[[str, str], Awaitable[str]]  # (text, mode) -> summary ("" when it failed)
+Summarize = Callable[[str, str], Awaitable[str]]
+SPOKEN_TYPES = (gate.ModelText, gate.CodeText, gate.RestoredText)  # what the summarizer may send  # (text, mode) -> summary ("" when it failed)
 
 
 def edited_files_line(paths: list[str]) -> str:
@@ -123,7 +125,7 @@ def opening_sentences(text: str, limit: int = CUTOFF_CHARS) -> str:
 
 async def fit_for_speech(body: str, mode: str, summarize: Summarize) -> str:
     """`body` as Piper should say it: in full when short, otherwise a summary (or the opening)."""
-    clean = speakable(body)
+    clean = gate.speakable(body) if isinstance(body, gate.GateText) else speakable(body)
     if len(clean) <= CUTOFF_CHARS:
         return clean
     summary = speakable(await summarize(clean, mode))
@@ -133,14 +135,21 @@ async def fit_for_speech(body: str, mode: str, summarize: Summarize) -> str:
 
 
 def gemini_summarizer(client, model: str, timeout_s: float = SUMMARY_TIMEOUT_S) -> Summarize:
-    """The fast model writes the summary. Never raises for model trouble: "" means "use the opening"."""
+    """The fast model writes the summary. Never raises for model trouble: "" means "use the opening".
+    Only an answer (`ModelText`), Code mode's closing text (`CodeText`) or a restored draft
+    (`RestoredText`) is sent; any other text is refused (not sent) and the opening is used."""
 
     async def summarize(text: str, mode: str) -> str:
-        subject = SUMMARY_SUBJECTS.get(mode, "a text")
-        request = GeminiRequest(user_prompt=f"summarize {subject} for speaking aloud:\n\n{text}")
+        if type(text) not in SPOKEN_TYPES or (type(text) is gate.ModelText and not gate.from_this_session(text)):
+            logger.warning("spoken summary not asked: the text isn't an answer, Code mode's text or a restored draft")
+            return ""
+        request = GeminiRequest(user_prompt=gate.fill(
+            "summarize {subject} for speaking aloud:\n\n{text}",
+            subject=gate.fixed(SUMMARY_SUBJECTS.get(mode, "a text")), text=text))
         try:
             return await asyncio.wait_for(
-                client.generate_text(request, SUMMARY_SYSTEM_PROMPT, model, thinking_level="low"),
+                client.generate_text(request, gate.plain_system_prompt(SUMMARY_SYSTEM_PROMPT), model,
+                                     thinking_level="low"),
                 timeout=timeout_s,
             )
         except asyncio.CancelledError:

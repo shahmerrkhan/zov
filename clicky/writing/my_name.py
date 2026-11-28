@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 
 from ..llm.gemini import ConversationTurn, GeminiErrorKind, GeminiRequest, classify_error
+from ..privacy import gate
 from ..llm.length import DailyLimits, TextModel
 from .fields import NAME_SLOT
 
@@ -109,13 +110,15 @@ async def read_name_reply(
     """What the user's reply to the name question means. UNKNOWN when both models failed."""
     if client is None:
         return NameReply(UNKNOWN)
-    request = GeminiRequest(user_prompt=f"the user's reply: {json.dumps(reply, ensure_ascii=False)}", history=list(history))
+    said = reply if type(reply) is gate.UserWords else gate.user_words(reply)  # the user's own words
+    request = GeminiRequest(user_prompt=gate.prompt(gate.fixed("the user's reply: "), gate.quote(said)),
+                            history=list(history))
     for model, timeout_s in ((fast_model, fast_timeout_s), (strong_model, strong_timeout_s)):
         if limits.is_daily_limited(model):
             continue
         try:
             answer = await asyncio.wait_for(
-                client.generate_text(request, NAME_SYSTEM_PROMPT, model, thinking_level="low"), timeout=timeout_s
+                client.generate_text(request, gate.plain_system_prompt(NAME_SYSTEM_PROMPT), model, thinking_level="low"), timeout=timeout_s
             )
         except asyncio.CancelledError:
             raise

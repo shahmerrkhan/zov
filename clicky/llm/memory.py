@@ -8,14 +8,21 @@ right after the answer, so nobody waits for it. If it fails, the old summary
 stays and the fallen-out exchange is simply dropped.
 
 Memory lives only as long as Clicky runs.
+
+Every turn is kept in the gate's types (plan-privacy §4 step 5): the question as `UserWords` (or
+`RestoredText` for a restarted background task), the answer as `ModelText` (or `RestoredText`), and
+the running summary as the `ModelText` the summary request came back with. The summary request and
+the summary in the system prompt are built only from those, so the door accepts them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 
+from ..privacy import gate
 from .gemini import ConversationTurn, GeminiRequest
 
 logger = logging.getLogger(__name__)
@@ -31,16 +38,19 @@ write an updated summary of at most {SUMMARY_WORDS} words that keeps what matter
 plain prose, no lists, no preamble. reply with the summary only.
 """
 
-SummaryWriter = Callable[[GeminiRequest, str], Awaitable[str]]
+SummaryWriter = Callable[[GeminiRequest, gate.SystemPrompt], Awaitable[str]]
 
 
-def summary_for_system_prompt(summary: str) -> str:
+def summary_for_system_prompt(summary: str) -> gate.GateText:
+    """The summary's part of a system prompt (fixed text around the ModelText summary)."""
     if not summary:
-        return ""
-    return (
+        return gate.fixed("")
+    if not gate.from_this_session(summary):  # only the door's answer may reach the system prompt
+        logger.warning("memory summary left out of the system prompt: it isn't model text")
+        return gate.fixed("")
+    return gate.fill(
         "\n\nsummary of the earlier part of this conversation (older exchanges aren't shown in full):\n"
-        f"{summary}\n"
-    )
+        "{summary}\n", summary=summary)
 
 
 class ChatMemory:
@@ -93,13 +103,15 @@ class ChatMemory:
             batch, self._waiting = self._waiting, []
             if self._write_summary is None:
                 continue
-            exchanges = "\n\n".join(f"user: {t.user_text}\nclicky: {t.assistant_text}" for t in batch)
-            request = GeminiRequest(
-                user_prompt=f"current summary:\n{self.summary or '(none yet)'}\n\nolder exchanges:\n{exchanges}"
-            )
+            try:
+                request = GeminiRequest(user_prompt=self._summary_prompt(batch))
+            except gate.Refused as exc:  # a turn that isn't gate text is never sent
+                logger.warning("memory summary not asked: %s", exc)
+                continue
             try:
                 text = await asyncio.wait_for(
-                    self._write_summary(request, SUMMARY_SYSTEM_PROMPT), timeout=SUMMARY_TIMEOUT_S
+                    self._write_summary(request, gate.plain_system_prompt(SUMMARY_SYSTEM_PROMPT)),
+                    timeout=SUMMARY_TIMEOUT_S,
                 )
             except asyncio.CancelledError:
                 raise
@@ -108,10 +120,34 @@ class ChatMemory:
                 continue
             if started != self._cleared:
                 return  # the memory was cleared while this summary was written: it is not kept
+            if type(text) is not gate.ModelText:  # only the door's answer may become the summary
+                logger.warning("memory summary: the answer isn't model text; keeping the old one")
+                continue
             if text.strip():
-                self.summary = _limit_words(text.strip(), SUMMARY_WORDS * 2)
+                self.summary = _limit_words(gate.trim(text), SUMMARY_WORDS * 2)
+
+    def _summary_prompt(self, batch: list[ConversationTurn]) -> gate.Prompt:
+        parts: list[gate.GateText] = [gate.fixed("current summary:\n")]
+        parts.append(self.summary if self.summary else gate.fixed("(none yet)"))
+        parts.append(gate.fixed("\n\nolder exchanges:\n"))
+        for n, turn in enumerate(batch):
+            for value, allowed in ((turn.user_text, gate.HISTORY_USER_TYPES), (turn.assistant_text, gate.HISTORY_ANSWER_TYPES)):
+                if type(value) not in allowed or (type(value) is gate.ModelText and not gate.from_this_session(value)):
+                    raise gate.Refused("a remembered turn isn't gate text")
+            parts += [gate.fixed("\n\n" if n else ""), gate.fixed("user: "), turn.user_text,
+                      gate.fixed("\nclicky: "), turn.assistant_text]
+        return gate.prompt(*parts)
+
+
+_WORD = re.compile(r"\S+")
 
 
 def _limit_words(text: str, max_words: int) -> str:
-    words = text.split()
-    return text if len(words) <= max_words else " ".join(words[:max_words]) + "…"
+    """At most `max_words` words (cut after the last one kept), keeping the gate type."""
+    found = list(_WORD.finditer(text))
+    if len(found) <= max_words:
+        return text
+    end = found[max_words - 1].end()
+    if isinstance(text, gate.GateText):
+        return gate.cut(text, 0, end)
+    return text[:end] + "…"

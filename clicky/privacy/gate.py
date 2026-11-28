@@ -266,6 +266,20 @@ def clean_draft(text: GateText) -> GateText:
     return _same(type(text), _DRAFT_JUNK.sub("", str(text)).strip(), text)
 
 
+def speakable(text: GateText) -> GateText:
+    """What Piper should read (pointing tag, links, code blocks and markdown removed), same type."""
+    from ..tts.piper import speakable as for_piper
+
+    _need(text)
+    return _same(type(text), for_piper(str(text)), text)
+
+
+def one_line(text: GateText) -> GateText:
+    """Line breaks turned into spaces, same type."""
+    _need(text)
+    return _same(type(text), str(text).replace("\n", " "), text)
+
+
 def reword(original: ModelText, rewording: ModelText) -> ModelText:
     """A spoken-summary rewording of an answer: itself a reply to a gated request (a new ModelText)."""
     if type(original) is not ModelText or type(rewording) is not ModelText:

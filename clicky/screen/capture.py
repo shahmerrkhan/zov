@@ -29,13 +29,15 @@ class CapturedScreen:
         0-1000 space (see the system prompt), and pixel sizes next to the image
         invite it to mix the two up.
         """
+        from ..privacy import gate
+
         if self.is_user_region:
-            return (
+            return gate.fixed(
                 "user-selected region. "
                 "the user explicitly picked this area — focus your answer on what's inside."
             )
-        focus = " — primary focus" if self.is_primary_focus else ""
-        return f"screen{self.monitor.index}{focus}"
+        focus = gate.fixed(" — primary focus" if self.is_primary_focus else "")
+        return gate.fill("screen{n}{focus}", n=self.monitor.index, focus=focus)
 
     def global_point_from_normalized(self, norm_x: int, norm_y: int) -> tuple[int, int]:
         """Map a model coordinate (0-1000 across, 0-1000 down) to global screen pixels.

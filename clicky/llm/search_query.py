@@ -12,8 +12,10 @@ search still happens.
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 
+from ..privacy import gate
 from .gemini import GeminiClient, GeminiRequest, LabeledImage
 
 logger = logging.getLogger(__name__)
@@ -30,14 +32,55 @@ reply with the query only: at most 12 words, no quotes, no explanation, no punct
 """
 
 
+_WORD = re.compile(r"\S+")
+_QUOTES = "\"'`“”"
+
+
 def fallback_query(transcript: str) -> str:
+    """The first words of the transcript. Gate text keeps its type (cut, not rebuilt)."""
+    if isinstance(transcript, gate.GateText):
+        found = list(_WORD.finditer(transcript))[:_FALLBACK_WORDS]
+        if not found:
+            return gate.cut(transcript, 0, 0)
+        start = found[0].start()
+        return gate.trim(gate.cut(transcript, start, min(found[-1].end(), start + MAX_QUERY_CHARS)))
     return " ".join(transcript.split()[:_FALLBACK_WORDS])[:MAX_QUERY_CHARS]
 
 
+def _tidy_span(raw: str) -> tuple[int, int]:
+    """Where the query is in the model's reply: its first non-empty line, without quotes around it
+    or a full stop / question mark at the end, at most MAX_QUERY_CHARS."""
+    at = 0
+    for line in raw.splitlines(keepends=True):
+        if line.strip():
+            break
+        at += len(line)
+    else:
+        return 0, 0
+    line = line.rstrip("\r\n")
+    start, end = at, at + len(line)
+
+    def strip(chars: str | None) -> None:
+        nonlocal start, end
+        while start < end and (raw[start].isspace() if chars is None else raw[start] in chars):
+            start += 1
+        while end > start and (raw[end - 1].isspace() if chars is None else raw[end - 1] in chars):
+            end -= 1
+
+    strip(None)
+    strip(_QUOTES)
+    strip(None)
+    while end > start and raw[end - 1] in ".?!":
+        end -= 1
+    end = min(end, start + MAX_QUERY_CHARS)
+    while end > start and raw[end - 1].isspace():
+        end -= 1
+    return start, end
+
+
 def tidy_query(raw: str) -> str:
-    line = next((ln for ln in raw.splitlines() if ln.strip()), "")
-    line = line.strip().strip("\"'`“”").strip()
-    return line.rstrip(".?!")[:MAX_QUERY_CHARS].strip()
+    start, end = _tidy_span(raw)
+    return gate.cut(raw, start, end) if isinstance(raw, gate.GateText) else raw[start:end]
 
 
 async def write_search_query(
@@ -48,10 +91,13 @@ async def write_search_query(
     timeout_s: float = QUERY_TIMEOUT_S,
 ) -> tuple[str, bool]:
     """Returns (query, written_by_model). Never raises for model trouble."""
-    request = GeminiRequest(user_prompt=f"spoken question:\n{transcript}", images=images)
+    if type(transcript) is not gate.UserWords:
+        transcript = gate.user_words(transcript)  # the spoken question: the user's own words
+    request = GeminiRequest(user_prompt=gate.prompt(gate.fixed("spoken question:\n"), transcript), images=images)
     try:
         raw = await asyncio.wait_for(
-            client.generate_text(request, SEARCH_QUERY_SYSTEM_PROMPT, model, thinking_level="low"),
+            client.generate_text(request, gate.plain_system_prompt(SEARCH_QUERY_SYSTEM_PROMPT), model,
+                                 thinking_level="low"),
             timeout=timeout_s,
         )
     except asyncio.CancelledError:

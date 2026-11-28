@@ -51,6 +51,7 @@ from .llm.claude_code import (
 )
 from .llm.gemini import GeminiClient, GeminiReply, GeminiRequest, LabeledImage
 from .llm.door import Door
+from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
 from .llm.point_parser import PointingResult, parse_point_tag
@@ -303,7 +304,7 @@ class CompanionStateMachine(QObject):
         self._warmed_at = -WARM_AGAIN_S  # monotonic time of the last warm-up started
         self._usage = UsageTracker()
         # Browser or not for a window class missing from the list (asked once per class, browsers.py).
-        self._browser_check = BrowserCheck(lambda: self._gemini, settings.gemini_fast_model, self._usage)
+        self._browser_check = BrowserCheck(lambda: self._client(), settings.gemini_fast_model, self._usage)
         self._claude_code = ClaudeCodeClient(binary_path=settings.claude_code_path)
         self._memory = ChatMemory()
 
@@ -907,9 +908,9 @@ class CompanionStateMachine(QObject):
         client = None
         if _gemini_setup_problem() is None:
             self._ensure_clients()
-            client = self._gemini
+            client = self._client()
         return await answer_length.decide_length(
-            question, mode, client, settings.gemini_fast_model, settings.gemini_model, self._usage
+            _said(question), mode, client, settings.gemini_fast_model, settings.gemini_model, self._usage
         )
 
     def _new_spoken_answer(self, kind: str = "voice") -> SpokenAnswer | None:
@@ -956,7 +957,7 @@ class CompanionStateMachine(QObject):
         if _gemini_setup_problem() is not None:
             return speech_text.no_summary
         self._ensure_clients()
-        return speech_text.gemini_summarizer(self._gemini, settings.gemini_fast_model)
+        return speech_text.gemini_summarizer(self._client(), settings.gemini_fast_model)
 
     def _explain(self, text: str) -> None:
         self._explanation = text
@@ -1102,7 +1103,7 @@ class CompanionStateMachine(QObject):
                 self._finish_question()
                 return
 
-            router = self._ensure_clients()
+            self._ensure_clients()
             if voice is not None and answer_length.find_triggers(question):
                 # Runs alongside the voice search query (both use the fast model).
                 length_check = asyncio.ensure_future(self._voice_length(question, "vision"))
@@ -1123,7 +1124,7 @@ class CompanionStateMachine(QObject):
                 if voice is not None and self._search_unavailable_reason() is None:
                     show("writing a search query…")
                     query, _ = await write_search_query(
-                        self._gemini, settings.gemini_fast_model, question, _labeled_images(screens)
+                        self._client(), settings.gemini_fast_model, _said(question), _labeled_images(screens)
                     )
                 search, search_note = await self._run_search(query, show)
                 show("…")
@@ -1145,11 +1146,13 @@ class CompanionStateMachine(QObject):
                     if speech is not None:
                         speech.feed(visible)
 
-            answer = await router.answer(
+            answer = await self._door.answer(
                 request=request,
-                system_prompt=COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT
-                + summary_for_system_prompt(self._memory.summary)
-                + answer_length.instruction(parsed_prompt.length, "vision"),
+                system_prompt=gate.system_prompt(
+                    gate.fixed(COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT),
+                    summary_for_system_prompt(self._memory.summary),
+                    answer_length.instruction(parsed_prompt.length, "vision"),
+                ),
                 on_text=show_streaming,
                 on_status=show,
                 prefer_strong=parsed_prompt.strong,
@@ -1168,7 +1171,7 @@ class CompanionStateMachine(QObject):
             # teach the model a broken pattern for the rest of the session.
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
-                self._memory.add(question, reply.text)
+                self._memory.add(_said(question), reply.text)
 
             show(_final_bubble_text(answer, parsed))
             searched_for = search.query if voice is not None and search is not None else None
@@ -1184,7 +1187,8 @@ class CompanionStateMachine(QObject):
 
             if speak:
                 if succeeded:
-                    body = await speech_text.fit_for_speech(parsed.spoken_text, "vision", self._summarizer())
+                    body = await speech_text.fit_for_speech(_spoken_source(reply.text, parsed.spoken_text), "vision",
+                                                            self._summarizer())
                     self._say(body)
                 else:
                     self._say(speech_text.FAILED_LINE)
@@ -1260,7 +1264,7 @@ class CompanionStateMachine(QObject):
                 show("type what to write first.")
                 self._finish_question()
                 return
-            router = self._ensure_clients()
+            self._ensure_clients()
             if self._start_background(parsed, target):
                 show(BACKGROUND_STARTED_TEXT)
                 self._bubble_code("background_started")
@@ -1275,7 +1279,7 @@ class CompanionStateMachine(QObject):
                 query = question
                 if voice and self._search_unavailable_reason() is None:
                     show("writing a search query…")
-                    query, _ = await write_search_query(self._gemini, settings.gemini_fast_model, question, [])
+                    query, _ = await write_search_query(self._client(), settings.gemini_fast_model, _said(question), [])
                 search, search_note = await self._run_search(query, show)
                 show("…")
             if length_check is not None:
@@ -1286,7 +1290,7 @@ class CompanionStateMachine(QObject):
                 length_note = decision.note or None
                 show("…")
             request = GeminiRequest(
-                user_prompt=question,
+                user_prompt=_said(question),
                 history=list(self._memory.recent),
                 search_context=format_for_model(search) if search is not None else None,
             )
@@ -1303,14 +1307,16 @@ class CompanionStateMachine(QObject):
                     show(draft)
 
             async def draft_once() -> RoutedAnswer:
-                instructions = WITH_SCREEN_INSTRUCTIONS if request.images else SCREEN_INSTRUCTIONS
-                return await router.answer(
+                instructions = gate.fixed(WITH_SCREEN_INSTRUCTIONS if request.images else SCREEN_INSTRUCTIONS)
+                return await self._door.answer(
                     request=request,
-                    system_prompt=WRITING_SYSTEM_PROMPT
-                    + instructions
-                    + REVISION_INSTRUCTIONS
-                    + summary_for_system_prompt(self._memory.summary)
-                    + answer_length.instruction(parsed.length, "writing"),
+                    system_prompt=gate.system_prompt(
+                        gate.fixed(WRITING_SYSTEM_PROMPT),
+                        instructions,
+                        gate.fixed(REVISION_INSTRUCTIONS),
+                        summary_for_system_prompt(self._memory.summary),
+                        answer_length.instruction(parsed.length, "writing"),
+                    ),
                     on_text=show_streaming,
                     on_status=show,
                     prefer_strong=parsed.strong,
@@ -1340,7 +1346,7 @@ class CompanionStateMachine(QObject):
             answer = await draft_job
             job.progress.finish(stages.DRAFT)
             reply = answer.reply
-            draft = _clean_draft(reply.text)
+            draft = _draft_of(reply.text)
             succeeded = (
                 bool(draft) and not reply.was_blocked and not reply.was_cut_off and answer.interrupted_error is None
             )
@@ -1358,7 +1364,7 @@ class CompanionStateMachine(QObject):
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
                 if plain:
-                    self._memory.add(question, draft)  # otherwise once the final text is known
+                    self._memory.add(_said(question), draft)  # otherwise once the final text is known
 
             show(_final_draft_text(answer, draft))
             notes = " ".join(n for n in (note, search_note, length_note) if n) or None
@@ -1615,13 +1621,18 @@ class CompanionStateMachine(QObject):
                             multi_line=bool(b.get("multi_line")), focused=False, x=int(b.get("x", -1)),
                             y=int(b.get("y", -1)), w=int(b.get("w", -1)), h=int(b.get("h", -1)), readable=False,
                             text=None, length=0)
-            earlier.append(Earlier(e["text"], str(e.get("what", "")), str(e.get("label", "")), box))
+            if box is not None:  # a restored box name is re-checked like a box label; one that fails is dropped
+                box = replace(box, name=_restored_label(box.name))
+            earlier.append(Earlier(gate.restored(e["text"]), str(e.get("what", "")),
+                                   _restored_label(str(e.get("label", ""))), box))
         length = record.get("length") if isinstance(record.get("length"), str) else None
         ready_at = record.get("ready_at")
+        request = gate.restored(record["request"]) if isinstance(record["request"], str) else record["request"]
+        draft = record.get("draft") or ""
         task = BgTask(
-            request=record["request"], target=target,
-            payload=ParsedPrompt(question=record["request"], strong=bool(record.get("strong")), length=length),
-            id=record["id"], draft=record.get("draft") or "",
+            request=request, target=target,
+            payload=ParsedPrompt(question=request, strong=bool(record.get("strong")), length=length),
+            id=record["id"], draft=gate.restored(draft) if isinstance(draft, str) and draft else "",
             follow_up=bool(record.get("follow_up")) and bool(earlier), earlier=earlier,
             tries=int(record.get("tries") or 0), attempts=int(record.get("attempts") or 0),
             typing_started=bool(record.get("typing_started")),
@@ -1702,14 +1713,16 @@ class CompanionStateMachine(QObject):
             # Handed over while Gemini was still writing: that same request, not a new one.
             answer = await adopted
         else:
-            router = self._ensure_clients()
-            request = GeminiRequest(user_prompt=task.request, history=list(self._memory.recent))
+            self._ensure_clients()
+            request = GeminiRequest(user_prompt=_said(task.request), history=list(self._memory.recent))
             length = parsed.length or ("long" if BACKGROUND_CUES.search(task.request) else None)
-            answer = await router.answer(
+            answer = await self._door.answer(
                 request=request,
-                system_prompt=WRITING_SYSTEM_PROMPT
-                + summary_for_system_prompt(self._memory.summary)
-                + answer_length.instruction(length, "writing"),
+                system_prompt=gate.system_prompt(
+                    gate.fixed(WRITING_SYSTEM_PROMPT),
+                    summary_for_system_prompt(self._memory.summary),
+                    answer_length.instruction(length, "writing"),
+                ),
                 on_text=lambda _text: None,
                 on_status=lambda _status: None,
                 prefer_strong=parsed.strong,
@@ -1717,7 +1730,7 @@ class CompanionStateMachine(QObject):
                 fast_tries=None if parsed.strong else WRITING_FAST_TRIES,
             )
         reply = answer.reply
-        draft = _clean_draft(reply.text)
+        draft = _draft_of(reply.text)
         if not draft or reply.was_blocked or reply.was_cut_off or answer.interrupted_error is not None:
             raise RuntimeError("Gemini didn't finish the draft")
         self._usage.record_question(used_search=False)
@@ -1750,7 +1763,7 @@ class CompanionStateMachine(QObject):
             self._overlay.bring_back()
             self._bubble_code("background_no_draft")
             return
-        self._memory.add(task.request, task.draft)
+        self._memory.add(_said(task.request), task.draft)
         if task.end_code == RESTARTED_TYPING:
             await self._nothing_typed(task.draft, f"Not typed again: {why}.", task.draft, code="background_restarted_mid_typing")
             return
@@ -2633,7 +2646,7 @@ class CompanionStateMachine(QObject):
             return on_screen, ""
         self._explain("reading your reply…")
         reply = await my_name.read_name_reply(
-            text, list(self._memory.recent), self._gemini, settings.gemini_fast_model, settings.gemini_model,
+            _said(text), list(self._memory.recent), self._client(), settings.gemini_fast_model, settings.gemini_model,
             self._usage,
         )
         if reply.kind == my_name.NAME:
@@ -2726,6 +2739,10 @@ class CompanionStateMachine(QObject):
         self._voice_busy = False
         self._set_state(CompanionState.IDLE)
 
+    def _client(self) -> Door | None:
+        """The door, for callers that ask the fast model (None while Gemini isn't set up)."""
+        return self._door if self._gemini is not None else None
+
     def _ensure_clients(self) -> ModelRouter:
         if self._router is None:
             gemini = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.max_tokens)
@@ -2751,7 +2768,7 @@ class CompanionStateMachine(QObject):
                 retry_wait_s=settings.retry_wait_s,
             )
             self._memory.set_summary_writer(
-                lambda request, system_prompt: gemini.generate_text(
+                lambda request, system_prompt: self._door.generate_text(
                     request, system_prompt, settings.gemini_fast_model, thinking_level="low"
                 )
             )
@@ -2800,7 +2817,7 @@ class CompanionStateMachine(QObject):
         search: SearchOutcome | None = None,
     ) -> GeminiRequest:
         return GeminiRequest(
-            user_prompt=prompt,
+            user_prompt=_said(prompt),
             images=_labeled_images(screens),
             history=list(self._memory.recent),
             search_context=format_for_model(search) if search is not None else None,
@@ -2905,7 +2922,7 @@ class CompanionStateMachine(QObject):
         body = ""
         if accumulated.strip():
             closing = speech_text.without_code(outcome.closing_text or strip_tool_lines(accumulated))
-            body = await speech_text.fit_for_speech(closing, "code", self._summarizer())
+            body = await speech_text.fit_for_speech(gate.code_text(closing), "code", self._summarizer())
         self._say(speech_text.join_spoken(files, body))
 
     def _parse_workspace_prefix(self, prompt: str) -> tuple[str | None, str]:
@@ -2989,6 +3006,32 @@ def _monitor_index_at_cursor() -> int | None:
     cursor_global = QCursor.pos()
     monitor = find_monitor_at_global_point(cursor_global.x(), cursor_global.y())
     return monitor.index if monitor else None
+
+
+def _said(text: str) -> gate.GateText:
+    """The user's own words (a restored request stays restored text)."""
+    if type(text) in (gate.UserWords, gate.RestoredText):
+        return text
+    return gate.user_words(text)
+
+
+def _draft_of(text: str) -> str:
+    """The draft from the model's reply: tags removed, the gate type kept."""
+    return gate.clean_draft(text) if isinstance(text, gate.GateText) else _clean_draft(text)
+
+
+def _spoken_source(reply_text: str, spoken_text: str) -> str:
+    """What the spoken summary may send: the answer itself (model text; its pointing tag is removed
+    on the way like the rest of what Piper can't say), else the parsed text (never sent)."""
+    return reply_text if type(reply_text) is gate.ModelText else spoken_text
+
+
+def _restored_label(label: str) -> str:
+    """A box label reloaded from disk, re-checked (D8): one that fails the check is dropped."""
+    if not label:
+        return ""
+    checked = gate.label(gate.restored(label))
+    return checked if checked is not None else ""
 
 
 def _labeled_images(screens: list[CapturedScreen]) -> list[LabeledImage]:

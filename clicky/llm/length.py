@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from ..privacy import gate
 from .gemini import GeminiErrorKind, GeminiRequest, classify_error
 
 logger = logging.getLogger(__name__)
@@ -63,24 +64,23 @@ _SIZES: dict[str, dict[str, str]] = {
 def instruction(length: str | None, mode: str) -> str:
     """The length line for this question ("" when no length was picked)."""
     if length is None:
-        return ""
-    size = _SIZES[mode][length]
-    label = LABELS[length]
+        return gate.fixed("")
+    size = gate.fixed(_SIZES[mode][length])
+    label = gate.fixed(LABELS[length])
     if mode == "code":
-        return (
-            f"When you have finished, write your final report (your message after the last tool call) "
-            f"at this length: {label}, {size}. This applies only to that final report. Never let it limit "
-            "the work itself: your edits, tool use and number of turns stay exactly as the task needs."
-        )
+        return gate.fill(
+            "When you have finished, write your final report (your message after the last tool call) "
+            "at this length: {label}, {size}. This applies only to that final report. Never let it limit "
+            "the work itself: your edits, tool use and number of turns stay exactly as the task needs.",
+            label=label, size=size)
     if mode == "writing":
-        return (
-            f"\n\nlength for this draft: {label}, {size}. this overrides the default length rule above "
-            "and any length words in the user's request.\n"
-        )
-    return (
-        f"\n\nlength for this answer: {label}, {size}. this overrides the default length rule above "
-        "and any length words in the user's message. the [POINT] tag at the end doesn't count.\n"
-    )
+        return gate.fill(
+            "\n\nlength for this draft: {label}, {size}. this overrides the default length rule above "
+            "and any length words in the user's request.\n", label=label, size=size)
+    return gate.fill(
+        "\n\nlength for this answer: {label}, {size}. this overrides the default length rule above "
+        "and any length words in the user's message. the [POINT] tag at the end doesn't count.\n",
+        label=label, size=size)
 
 
 # --- trigger phrases ----------------------------------------------------------------
@@ -260,12 +260,15 @@ class DailyLimits(Protocol):
     def mark_daily_limited(self, model: str) -> None: ...
 
 
-def _judge_prompt(transcript: str, triggers: list[Trigger]) -> str:
-    lines = [f"transcript:\n{transcript}\n", "phrases:"]
+def _judge_prompt(transcript: str, triggers: list[Trigger]) -> gate.Prompt:
+    """The judge's prompt; the transcript (and every piece of it) goes as the user's own words."""
+    said = transcript if type(transcript) is gate.UserWords else gate.user_words(transcript)
+    parts: list[gate.GateText] = [gate.fixed("transcript:\n"), said, gate.fixed("\n\nphrases:")]
     for number, trigger in enumerate(triggers, start=1):
-        context = transcript[max(0, trigger.start - 40) : trigger.end + 40].replace("\n", " ")
-        lines.append(f'{number}. "{trigger.text}" in: …{context}…')
-    return "\n".join(lines)
+        context = gate.one_line(gate.cut(said, max(0, trigger.start - 40), trigger.end + 40))
+        parts.append(gate.fill('\n{n}. "{text}" in: …{context}…', n=number,
+                               text=gate.cut(said, trigger.start, trigger.end), context=context))
+    return gate.prompt(*parts)
 
 
 def parse_verdicts(reply: str, count: int) -> list[bool] | None:
@@ -289,7 +292,7 @@ async def _ask_model(
 ) -> list[bool] | None:
     """One model's verdicts, or None when it failed. Never raises for model trouble."""
     request = GeminiRequest(user_prompt=_judge_prompt(transcript, triggers))
-    system_prompt = JUDGE_SYSTEM_PROMPT.format(target=_TARGETS[mode])
+    system_prompt = gate.system_prompt(gate.fill(JUDGE_SYSTEM_PROMPT, target=gate.fixed(_TARGETS[mode])))
     try:
         reply = await asyncio.wait_for(
             client.generate_text(request, system_prompt, model, thinking_level="low"), timeout=timeout_s
@@ -340,7 +343,10 @@ async def decide_length(
     fast_timeout_s: float = FAST_TIMEOUT_S,
     strong_timeout_s: float = STRONG_TIMEOUT_S,
 ) -> LengthDecision:
-    """The length a voice question asks for (mode: "vision", "writing" or "code")."""
+    """The length a voice question asks for (mode: "vision", "writing" or "code"). The transcript is
+    the user's own words (the D7 pass runs first, so phrase positions match what is sent)."""
+    if type(transcript) is not gate.UserWords:
+        transcript = gate.user_words(transcript)
     triggers = find_triggers(transcript)
     if not triggers:
         return LengthDecision()
