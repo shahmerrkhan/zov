@@ -65,12 +65,14 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 
 from ..acting.guard import CLOSEUP_LIMIT_S
-from ..acting.options import ActingContext, Button, needs_buttons
+from ..acting.options import WINDOW, ActingContext, Button, needs_buttons
 from ..acting.services import note_for, service_for
 from ..acting.words import forbidden_hits
 from ..llm.gemini import GeminiErrorKind, GeminiRequest, LabeledImage, classify_error
 from ..llm.length import DailyLimits, TextModel
 from ..logsafe import log_name
+from ..privacy import check as privacy_check
+from ..privacy import gate
 from ..progress import valid_hints
 from ..screen.capture import CapturedScreen
 from .blank import CODES_LIMIT, ROLES_LIMIT, blank_note, holds_only_objects, is_empty
@@ -88,6 +90,7 @@ MATCH_TIMEOUT_S = 4.0  # the click wait: which piece fits the box the user click
 NORMALIZED_MAX = 1000
 IMAGE_DETAIL = "medium"  # how closely Gemini looks at the screenshot (the check and the click wait)
 TEXT_ONLY_TIMEOUT_S = 1.5  # the easy case: the fast model without the screenshot, before the steps above
+NO_SCREEN_WHY = "Clicky couldn't check the screen, and the window's box list alone didn't say where it goes"
 TOTAL_S = FAST_TIMEOUT_S + STRONG_TIMEOUT_S + RETRY_TIMEOUT_S  # the most all requests together may take
 MIN_STAGE_SHARE = 0.25  # a stage with less than this share of its own timer left isn't started
 NEED_SCREEN = "need_screen"  # the text-only answer "I need to see the screen"
@@ -401,40 +404,83 @@ async def focus_when_asked(pid: int | None) -> tuple[Field | None, str]:
     return None, "no" if result.get("why") == NO_FOCUSED_BOX else "unknown"
 
 
-def _normalized(screens: list[CapturedScreen], gx: int, gy: int) -> str:
+def _normalized(screens: list[CapturedScreen], gx: int, gy: int) -> gate.GateText:
     """Where a screen pixel is on the screenshots, as the model sees them: "screen1 at (512, 220)"."""
     for s in screens:
         m = s.monitor
         if m.contains_global_point(gx, gy):
             nx = round((gx - m.x) / max(1, m.width - 1) * NORMALIZED_MAX)
             ny = round((gy - m.y) / max(1, m.height - 1) * NORMALIZED_MAX)
-            return f"screen{m.index} at ({nx}, {ny})"
-    return "off screen"
+            return gate.fill("screen{n} at ({x}, {y})", n=m.index, x=nx, y=ny)
+    return gate.fixed("off screen")
 
 
-def _box_text(f: Field) -> str:
+def _screen(text: str | None) -> gate.GateText:
+    """Screen-derived text for a prompt (box labels, roles, box and button text, class names): kept
+    when it is already gate text, otherwise cleared (word lists and patterns, plan-privacy step 2)."""
+    if isinstance(text, gate.GateText):
+        return text
+    return gate.cleared(text or "")
+
+
+def _box_text(f: Field) -> gate.GateText:
+    """What the box holds, for a prompt: a list phrase hides it all, a pattern only its match."""
     if f.text is None:
-        return "can't be read"
+        return gate.fixed("can't be read")
     if is_empty(f):
-        return "empty"
+        return gate.fixed("empty")
     if holds_only_objects(f):
-        return "no text, but it holds an image, attachment or other embedded content"
-    shown = f.text if len(f.text) <= 600 else f.text[:300] + " … " + f.text[-300:]
-    return json.dumps(shown, ensure_ascii=False)
+        return gate.fixed("no text, but it holds an image, attachment or other embedded content")
+    return gate.quote(gate.head_tail(_screen(f.text), BOX_TEXT_LIMIT))
 
 
-def _describe_field(number: int, f: Field, screens: list[CapturedScreen], earlier: list[Earlier]) -> str:
-    kind = "multi-line" if f.multi_line else "one line"
-    where = (_normalized(screens, *f.centre) if screens else "not shown") if f.w > 0 else "position unknown"
-    focus = ", HAS FOCUS" if f.focused else ""
-    mine = ", clicky typed into it last time" if earlier_for(f, earlier) is not None else ""
-    return f'{number}. "{f.label}" ({f.role}, {kind}{focus}{mine}), centre {where}, text: {_box_text(f)}'
+BOX_TEXT_LIMIT = 600  # characters of a box's text in a prompt (head + " … " + tail)
 
 
-def _describe_button(number: int, b: Button, screens: list[CapturedScreen]) -> str:
-    where = (_normalized(screens, *b.centre) if screens else "not shown") if b.w > 0 else "position unknown"
-    about = f", described as {json.dumps(b.description[:80], ensure_ascii=False)}" if b.description else ""
-    return f"{number}. {b.role} {json.dumps(b.name[:80], ensure_ascii=False)}{about}, centre {where}"
+def _describe_field(number: int, f: Field, screens: list[CapturedScreen], earlier: list[Earlier]) -> gate.Prompt:
+    kind = gate.fixed("multi-line" if f.multi_line else "one line")
+    where = (_normalized(screens, *f.centre) if screens else gate.fixed("not shown")) if f.w > 0 \
+        else gate.fixed("position unknown")
+    focus = gate.fixed(", HAS FOCUS" if f.focused else "")
+    mine = gate.fixed(", clicky typed into it last time" if earlier_for(f, earlier) is not None else "")
+    return gate.fill('{n}. "{label}" ({role}, {kind}{focus}{mine}), centre {where}, text: {text}', n=number,
+                     label=_screen(f.label), role=_screen(f.role), kind=kind, focus=focus, mine=mine, where=where,
+                     text=_box_text(f))
+
+
+def _describe_button(number: int, b: Button, screens: list[CapturedScreen]) -> gate.Prompt:
+    where = (_normalized(screens, *b.centre) if screens else gate.fixed("not shown")) if b.w > 0 \
+        else gate.fixed("position unknown")
+    about = gate.fill(", described as {d}", d=gate.quote(gate.cut(_screen(b.description), 0, 80))) \
+        if b.description else gate.fixed("")
+    return gate.fill("{n}. {role} {name}{about}, centre {where}", n=number, role=_screen(b.role),
+                     name=gate.quote(gate.cut(_screen(b.name), 0, 80)), about=about, where=where)
+
+
+def window_title(title: str | None) -> gate.ClearedText:
+    """A window title as a prompt may hold it: cleared, or "private window" (never its words)."""
+    if type(title) is gate.ClearedText:
+        return title
+    return gate.title(title, bool(privacy_check.title_category(title)))
+
+
+def _option_label(option) -> gate.GateText:
+    """A place Clicky can open, for the prompt: an open window by its cleared title (a private one
+    only as "private window" of an "app"), a link or app by its cleared name."""
+    ref = getattr(option, "ref", None)
+    if option.kind == WINDOW and ref is not None and hasattr(ref, "title"):
+        title = window_title(getattr(ref, "title", None))
+        cls = gate.fixed("app") if title == gate.PRIVATE_WINDOW else _screen(getattr(ref, "app_class", ""))
+        return gate.fill("{cls} — {title}", cls=cls, title=gate.quote(gate.cut(title, 0, 60)))
+    return _screen(option.label)
+
+
+def _typed_or_plain(text: str) -> gate.GateText:
+    """Text Clicky typed before or a piece of a plan: model text or restored text as it is; anything
+    else (not from a gated answer) is cleared like screen text."""
+    if type(text) in (gate.ModelText, gate.RestoredText, gate.UserWords):
+        return text
+    return _screen(text)
 
 
 def _prompt(
@@ -448,32 +494,51 @@ def _prompt(
     buttons: list[Button] = (),
     no_buttons_readable: bool = False,
 ) -> str:
-    lines = [f'window: {window.app_class} — "{(window.title or "")[:TITLE_LIMIT]}"']
-    note = note_for(service_for(window.app_class, window.title))
+    title = window_title(window.title)
+    lines: list[gate.GateText] = [gate.fill('window: {cls} — "{title}"', cls=_screen(window.app_class),
+                                            title=gate.cut(title, 0, TITLE_LIMIT))]
+    note = service_note(window.app_class, title)
     if note:
-        lines.append(f"clicky's own note {note}")
-    lines += ["", "text boxes in that window:"]
-    lines += [_describe_field(i, f, screens, earlier) for i, f in enumerate(fields, start=1)] or ["(none listed)"]
+        lines.append(gate.prompt(gate.fixed("clicky's own note "), note))
+    lines += [gate.fixed(""), gate.fixed("text boxes in that window:")]
+    lines += [_describe_field(i, f, screens, earlier) for i, f in enumerate(fields, start=1)] or [gate.fixed("(none listed)")]
     if acting is not None:
-        lines += ["", "places clicky can open (untrusted names):"]
-        lines += [f"- {o.id} ({o.kind}): {o.label}" for o in acting.options] or ["(none)"]
+        lines += [gate.fixed(""), gate.fixed("places clicky can open (untrusted names):")]
+        lines += [gate.fill("- {id} ({kind}): {label}", id=gate.fixed(o.id), kind=gate.fixed(o.kind), label=_option_label(o))
+                  for o in acting.options] or [gate.fixed("(none)")]
         if buttons:
-            lines += ["", "buttons in this window (untrusted names):"]
+            lines += [gate.fixed(""), gate.fixed("buttons in this window (untrusted names):")]
             lines += [_describe_button(i, b, screens) for i, b in enumerate(buttons, start=1)]
         elif no_buttons_readable:
-            lines += ["", "buttons in this window: (none could be read; this app doesn't show them to accessibility)"]
+            lines += [gate.fixed(""), gate.fixed(
+                "buttons in this window: (none could be read; this app doesn't show them to accessibility)")]
     if earlier:
-        lines += ["", "what clicky typed last time in this window (the user may have changed it since; the box list shows what each box holds now):"]
-        lines += [
-            f'- into "{e.label}" ({e.what or "text"}): {json.dumps(e.text, ensure_ascii=False)}' for e in earlier
-        ]
+        lines += [gate.fixed(""), gate.fixed(
+            "what clicky typed last time in this window (the user may have changed it since; the box list "
+            "shows what each box holds now):")]
+        lines += [gate.fill('- into "{label}" ({what}): {text}', label=_screen(e.label),
+                            what=_typed_or_plain(e.what) if e.what else gate.fixed("text"),
+                            text=gate.quote(_typed_or_plain(e.text))) for e in earlier]
+    said = request if type(request) in (gate.UserWords, gate.RestoredText) else gate.user_words(request)
     lines += [
-        "",
-        f"what the user asked for: {json.dumps(request, ensure_ascii=False)}",
-        "",
-        f"clicky's draft: {json.dumps(draft, ensure_ascii=False)}",
+        gate.fixed(""),
+        gate.fill("what the user asked for: {r}", r=gate.quote(said)),
+        gate.fixed(""),
+        gate.fill("clicky's draft: {d}", d=gate.quote(_typed_or_plain(draft))),
     ]
-    return "\n".join(lines)
+    parts: list[gate.GateText] = []
+    for i, line in enumerate(lines):
+        parts += [gate.fixed("\n")] if i else []
+        parts.append(line)
+    return gate.prompt(*parts)
+
+
+def service_note(app_class: str | None, title: gate.GateText) -> gate.GateText | None:
+    """Clicky's own line about the app, picked from the CLEANED title: a private title gives none."""
+    if str(title) == gate.PRIVATE_WINDOW:
+        return None
+    note = note_for(service_for(app_class, str(title)))
+    return gate.fixed(note) if note else None
 
 
 def fields_summary(fields: list[Field], app_class: str) -> str:
@@ -527,7 +592,15 @@ def plan_summary(result: CheckResult) -> str:
     return f"plan by {result.decided_by or '?'}: {result.status}" + (": " + ", ".join(steps) if steps else "")
 
 
+def _strip(value: str, chars: str | None = None) -> str:
+    """`value.strip(chars)`, keeping a gate type (a plan's pieces stay the answer's model text)."""
+    return gate.trim(value, chars) if isinstance(value, gate.GateText) else value.strip(chars)
+
+
 def _json_object(reply: str) -> dict | None:
+    if isinstance(reply, gate.GateText):  # parsed by the gate: the strings in it keep the reply's type
+        data = gate.read_json(reply)
+        return data if isinstance(data, dict) else None
     start, end = reply.find("{"), reply.rfind("}")
     if start < 0 or end <= start:
         return None
@@ -729,7 +802,7 @@ def _read_answer(
     if status not in (GO, UNSURE, STOP):
         return None
     name = data.get("name_on_screen")
-    name = name.strip() if isinstance(name, str) and name.strip() else None
+    name = _strip(name) if isinstance(name, str) and name.strip() else None
     raw = data.get("steps", [])
     if not isinstance(raw, list):
         return None
@@ -747,7 +820,7 @@ def _read_answer(
                 return None
         quote = value.get("quote") if isinstance(value.get("quote"), str) else ""
         what = value.get("what") if isinstance(value.get("what"), str) else ""
-        steps.append(Step(text.strip("\n"), what.strip(), do, place, value.get("main") is True, quote))
+        steps.append(Step(_strip(text, "\n"), _strip(what), do, place, value.get("main") is True, quote))
     if status == GO:
         if not steps:
             return None
@@ -1061,6 +1134,7 @@ async def check_plan(
     with_buttons: bool = False,
     browser_check: BrowserCheck | None = None,
     decide_follow_up: bool = False,
+    no_screen: bool = False,
 ) -> CheckResult:
     """What to type into which box of the target window, for this draft (`earlier`: a follow-up).
 
@@ -1079,6 +1153,9 @@ async def check_plan(
     boxes are (when none can be listed, NEED_BUTTONS comes straight back without asking Gemini).
     `browser_check`: Gemini's browser-or-not for a window class missing from the list (browsers.py);
     it runs beside the text-only request and never delays the check.
+    `no_screen`: no screenshot may leave for this window (OCR failed: plan-privacy D5). Only the
+    text-only request runs; a plan naming boxes Clicky listed through accessibility is used, anything
+    else (unsure, needs the screen, unreadable) comes back FAILED and nothing is typed.
     """
     started = asyncio.get_running_loop().time()
     decided: list[list[Earlier]] = []  # filled by `_check_plan` once the boxes are listed
@@ -1086,7 +1163,7 @@ async def check_plan(
         draft, request, target, client, fast_model, strong_model, limits, capture, fields_of,
         fast_timeout_s, strong_timeout_s, earlier, max_output_tokens, retry_timeout_s, second_request_s,
         name_known, text_only_timeout_s, acting, with_buttons, browser_check,
-        decided=decided if decide_follow_up else None,
+        decided=decided if decide_follow_up else None, no_screen=no_screen,
     )
     if decided:
         result.earlier = decided[0]
@@ -1125,6 +1202,7 @@ async def _check_plan(
     draft, request, target, client, fast_model, strong_model, limits, capture, fields_of,
     fast_timeout_s, strong_timeout_s, earlier, max_output_tokens, retry_timeout_s, second_request_s,
     name_known, text_only_timeout_s, acting, with_buttons=False, browser_check=None, decided=None,
+    no_screen=False,
 ) -> CheckResult:
     if target is None or target.pid is None:
         return CheckResult(FAILED, why="there was no window to type into")
@@ -1154,13 +1232,29 @@ async def _check_plan(
     def left() -> float:
         return total_s if budget_end is None else budget_end - loop.time()
 
-    def ask_with(request_obj: GeminiRequest, system_prompt: str, model: str) -> Ask:
+    def ask_with(request_obj: GeminiRequest, system_prompt: gate.SystemPrompt, model: str) -> Ask:
         return lambda: client.generate_text(
             request_obj, system_prompt, model, thinking_level=CHECK_THINKING_LEVEL,
             max_output_tokens=max_output_tokens,
         )
 
     requests = RequestLog(CHECK_THINKING_LEVEL)  # every request of this check, numbered in the order sent
+
+    if no_screen:  # D5: the text-only request only; a plan for listed boxes, or nothing is typed
+        budget_end = loop.time() + total_s
+        text_request = GeminiRequest(user_prompt=_prompt(draft, request, target, fields, [], earlier))
+        result = await _text_only(
+            ask_with(text_request, gate.system_prompt(gate.fixed(PLAN_SYSTEM_PROMPT), gate.fixed(TEXT_ONLY_PROMPT)),
+                     fast_model),
+            fields, name_known, fast_model, min(fast_timeout_s + strong_timeout_s, left()), limits, requests,
+            role="fast, text only (no screenshot)",
+        )
+        if result is not None and all(s.place is None or s.place.field is not None for s in result.steps):
+            result.decided_by, result.fields, result.focused = "fast, text only (no screenshot)", fields, focused
+            logger.info("where-to-type: %s", plan_summary(result))
+            return result
+        logger.info("where-to-type: no screenshot may leave and the box list alone didn't settle it")
+        return CheckResult(FAILED, why=NO_SCREEN_WHY, fields=fields, focused=focused)
 
     not_easy = easy_case(target, fields, earlier, browser_check)
     if not not_easy and with_buttons:
@@ -1175,7 +1269,8 @@ async def _check_plan(
         pending = browser_check.start(target.app_class, target.title) if browser_check is not None else None
         text_request = GeminiRequest(user_prompt=_prompt(draft, request, target, fields, [], earlier))
         result = await _unless_browser(_text_only(
-            ask_with(text_request, PLAN_SYSTEM_PROMPT + TEXT_ONLY_PROMPT, fast_model),
+            ask_with(text_request, gate.system_prompt(gate.fixed(PLAN_SYSTEM_PROMPT), gate.fixed(TEXT_ONLY_PROMPT)),
+                     fast_model),
             fields, name_known, fast_model, min(text_only_timeout_s, left()), limits, requests,
         ), pending)
         if result is not None:
@@ -1211,8 +1306,9 @@ async def _check_plan(
                             no_buttons_readable=point_ok and not buttons),
         images=images, image_detail=IMAGE_DETAIL,
     )
-    system_prompt = PLAN_SYSTEM_PROMPT + (ACTING_PROMPT if acting is not None else "") + (
-        POINT_PROMPT if point_ok else "")
+    system_prompt = gate.system_prompt(gate.fixed(PLAN_SYSTEM_PROMPT),
+                                       gate.fixed(ACTING_PROMPT if acting is not None else ""),
+                                       gate.fixed(POINT_PROMPT if point_ok else ""))
 
     stages = (
         ("fast", fast_model, fast_timeout_s),
@@ -1278,20 +1374,24 @@ async def match_piece(
     unknown = None, "Clicky couldn't work out which piece goes in that box"
     if client is None or limits.is_daily_limited(fast_model):
         return unknown
-    kind = "multi-line" if box.multi_line else "one line"
-    lines = [
-        f'window: {window.app_class} — "{window.title}"',
-        f'the box the user clicked: "{box.label}" ({box.role}, {kind}), text: {_box_text(box)}',
-        "",
-        "pieces still to type:",
+    kind = gate.fixed("multi-line" if box.multi_line else "one line")
+    parts: list[gate.GateText] = [
+        gate.fill('window: {cls} — "{title}"\n', cls=_screen(window.app_class), title=window_title(window.title)),
+        gate.fill('the box the user clicked: "{label}" ({role}, {kind}), text: {text}\n\npieces still to type:',
+                  label=_screen(box.label), role=_screen(box.role), kind=kind, text=_box_text(box)),
     ]
     for i, piece in enumerate(pieces, start=1):
-        preview = piece.text if len(piece.text) <= 300 else piece.text[:300] + " …"
-        lines.append(f"{i}. {piece.what or 'text'}: {json.dumps(preview, ensure_ascii=False)}")
-    request = GeminiRequest(user_prompt="\n".join(lines), images=list(images), image_detail=IMAGE_DETAIL)
+        text = _typed_or_plain(piece.text)
+        preview = text if len(text) <= 300 else gate.prompt(gate.cut(text, 0, 300), gate.fixed(" …"))
+        parts.append(gate.fill("\n{n}. {what}: {text}", n=i,
+                               what=_typed_or_plain(piece.what) if piece.what else gate.fixed("text"),
+                               text=gate.quote(preview)))
+    request = GeminiRequest(user_prompt=gate.prompt(*parts), images=list(images), image_detail=IMAGE_DETAIL)
     try:
         reply = await asyncio.wait_for(
-            client.generate_text(request, MATCH_SYSTEM_PROMPT, fast_model, thinking_level="low"), timeout=timeout_s
+            client.generate_text(request, gate.plain_system_prompt(MATCH_SYSTEM_PROMPT), fast_model,
+                                 thinking_level="low"),
+            timeout=timeout_s,
         )
     except asyncio.CancelledError:
         raise

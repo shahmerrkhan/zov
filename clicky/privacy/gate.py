@@ -134,7 +134,9 @@ class SystemPrompt(GateText):
 
 TEXT_TYPES = (UserWords, ClearedText, FixedText, ModelText, SearchText, CodeText, RestoredText, Prompt)
 HISTORY_USER_TYPES = (UserWords, RestoredText)
-HISTORY_ANSWER_TYPES = (ModelText, RestoredText)
+# A history answer: Gemini's answer, a restored draft, or what Clicky showed for a typed plan (a Prompt put
+# together by the gate from the plan's model-text pieces and their cleared box labels).
+HISTORY_ANSWER_TYPES = (ModelText, RestoredText, Prompt)
 SEARCH_CONTEXT_TYPES = (SearchText, Prompt)
 SYSTEM_PARTS = (FixedText, ModelText, Prompt)
 QUERY_TYPES = (UserWords, ModelText, Prompt)
@@ -217,9 +219,63 @@ def _need(value: object, what: str = "text") -> GateText:
     return value  # type: ignore[return-value]
 
 
-def trim(text: GateText) -> GateText:
+def trim(text: GateText, chars: str | None = None) -> GateText:
     _need(text)
-    return _same(type(text), str(text).strip(), text)
+    return _same(type(text), str(text).strip(chars), text)
+
+
+def upper_first(text: GateText) -> GateText:
+    """The first character upper-cased (a piece's label in the bubble), same type."""
+    _need(text)
+    plain = str(text)
+    return _same(type(text), plain[:1].upper() + plain[1:], text)
+
+
+def fill_slot(text: GateText, slot: str, value: GateText | None) -> GateText:
+    """`slot` (a literal placeholder such as {MY_NAME}) replaced by `value` (gate text), keeping the
+    text's type. With no value the slot is left out, and so is its line if nothing else is on it."""
+    _need(text)
+    plain = str(text)
+    if slot not in plain:
+        return text
+    if value is not None and str(value):
+        _need(value, "the slot's value")
+        return _same(type(text), plain.replace(slot, str(value)), text)
+    lines = []
+    for line in plain.split("\n"):
+        if slot in line:
+            line = re.sub(r"[ \t]+", " ", line.replace(slot, "")).strip()
+            if not line:
+                continue
+        lines.append(line)
+    return _same(type(text), "\n".join(lines).rstrip(), text)
+
+
+def read_json(text: GateText) -> object:
+    """The JSON object inside a reply (from its first "{" to its last "}"), with every string in it
+    keeping the reply's type (a plan's pieces stay model text); None when there is none. Parsing is
+    the gate's, so text taken out of an answer is still that answer's."""
+    _need(text)
+    plain = str(text)
+    start, end = plain.find("{"), plain.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(plain[start:end + 1])
+    except ValueError:
+        return None
+    kind = type(text)
+
+    def keep(value: object) -> object:
+        if isinstance(value, str):
+            return _same(kind, value, text)
+        if isinstance(value, list):
+            return [keep(v) for v in value]
+        if isinstance(value, dict):
+            return {k: keep(v) for k, v in value.items()}
+        return value
+
+    return keep(data)
 
 
 def cut(text: GateText, start: int | None = None, end: int | None = None) -> GateText:

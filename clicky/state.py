@@ -60,7 +60,7 @@ from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
 from .llm.search_query import write_search_query
 from .llm import spoken as speech_text
-from .privacy.capture import Screens, cleared_closeup, cleared_region, cleared_screens
+from .privacy.capture import Screens, check_target, cleared_closeup, cleared_region, cleared_screens
 from .screen.capture import CapturedScreen, clip_to_desktop
 from .screen.monitors import enumerate_monitors, find_monitor_at_global_point
 from .llm.web_search import (
@@ -122,6 +122,7 @@ from .writing.fields import (
     move_to,
 )
 from .writing.fill import (
+    refusal_line,
     WAIT_S,
     FOREGROUND,
     FillOutcome,
@@ -562,7 +563,7 @@ class CompanionStateMachine(QObject):
         if self._gemini is None:
             return
         self._warmed_at = now
-        self._warm_task = asyncio.ensure_future(self._gemini.warm_up(settings.gemini_fast_model))
+        self._warm_task = asyncio.ensure_future(self._door.warm_up(settings.gemini_fast_model))
 
     def clear_memory(self) -> None:
         """The "clear memory" button (input bar and tray): one press, no confirm step.
@@ -612,7 +613,7 @@ class CompanionStateMachine(QObject):
         await self._memory.aclose()
         await self._typer.aclose()
         if self._gemini is not None:
-            await self._gemini.aclose()
+            await self._door.aclose()
         if self._web_search is not None:
             await self._web_search.aclose()
 
@@ -2028,7 +2029,7 @@ class CompanionStateMachine(QObject):
             """Nothing was typed. Foreground: the bubble says why. Background: how the try ended."""
             if bg is not None and outcome != FINAL:
                 return Delivery(outcome, why, code)
-            self._memory.add(request, draft)
+            self._memory.add(_said(request), draft)
             status = await self._nothing_typed(draft, line, bubble, needs_user=needs_user)
             return Delivery(FINAL, why, code) if bg is not None else status
 
@@ -2056,15 +2057,29 @@ class CompanionStateMachine(QObject):
             else:  # what the task noted when the user asked, and only in the window it was asked from
                 earlier = bg.earlier if target is not None and target.window_id == bg.target.window_id else []
             name_known = my_name.pick_name(settings.my_name, None, self._persisted.my_name)[0] is not None
-            acting = self._acting_context(target) if act is not None and target is not None else None
+            no_screen = False
+            if target is not None:
+                # The working window (plan-privacy N4, D2, D5): private → refused; its inside not read and
+                # no clean OCR look → no typing; confirmed through accessibility → the box list only.
+                self._explain("checking the screen…")
+                screen = await check_target(target.window_id, target.pid)
+                refusal = refusal_line(screen)
+                if refusal is not None:
+                    code = "private" if screen.private else "not_checked"
+                    logger.info("fill: nothing typed: the target window is %s", "private" if screen.private
+                                else "one Clicky couldn't check")
+                    return await ended(refusal, refusal, draft, FINAL, code)
+                no_screen = not screen.sendable
+                self._explain("checking where to type…")
+            acting = self._acting_context(target) if act is not None and target is not None and not no_screen else None
             asked = act.tag() if act is not None else None
             check = asyncio.ensure_future(
                 check_plan(
-                    draft, request, target, self._gemini, settings.gemini_fast_model, settings.gemini_model,
+                    draft, request, target, self._client(), settings.gemini_fast_model, settings.gemini_model,
                     self._usage, lambda target=target: self._capture_target_window(target), earlier=earlier,
                     max_output_tokens=settings.max_tokens, name_known=name_known,
                     acting=acting, tag=asked, with_buttons=with_buttons, browser_check=self._browser_check,
-                    decide_follow_up=decide,
+                    decide_follow_up=decide, no_screen=no_screen,
                 )
             )
             self._check_task = check
@@ -2283,7 +2298,7 @@ class CompanionStateMachine(QObject):
             act.resume()
         if reply is None or act.stopped or not is_done(str(reply)):
             act.stop(act.stop_reason or "the page needed you")
-            self._memory.add(request, draft)
+            self._memory.add(_said(request), draft)
             line = "Stopped." if act.stop_reason == "Esc" else "Not typed: the page needed you, so Clicky stopped."
             return await self._nothing_typed(draft, line, draft, needs_user=act.stop_reason != "Esc")
         self._explain("checking where to type…")
@@ -2366,7 +2381,7 @@ class CompanionStateMachine(QObject):
         if result.status == FAILED:
             logger.info("where-to-type check failed: %s", result.why)
             logger.info("fill: nothing typed: check_failed")
-            self._memory.add(request, draft)
+            self._memory.add(_said(request), draft)
             return await self._nothing_typed(draft, f"Not typed: {result.why}.", f"{FAILED_TEXT}\n\n{draft}")
         steps, rule, why = self._vetted(result, request, draft, earlier)
         if why is not None:
@@ -2374,7 +2389,7 @@ class CompanionStateMachine(QObject):
                         f" (the model's reason: {len(result.why)} characters)" if rule == "model_said_stop" else "")
             known, _ = my_name.pick_name(settings.my_name, result.name_on_screen, self._persisted.my_name)
             shown = shown_text([replace(s, text=my_name.fill_name(s.text, known)) for s in steps]) if steps else draft
-            self._memory.add(request, draft)
+            self._memory.add(_said(request), draft)
             return await self._nothing_typed(
                 shown, f"Not typed: {why}.", f"Didn't type anything: {why}.\n\n{shown}", code=f"not_typed_{rule}"
             )
@@ -2395,7 +2410,7 @@ class CompanionStateMachine(QObject):
             steps = [replace(s, text=my_name.fill_name(s.text, name)) for s in steps]
         shown = shown_text(steps)
         self._overlay.update_bubble_text(shown)
-        self._memory.add(request, shown)  # every piece and what it is: a follow-up builds on this
+        self._memory.add(_said(request), shown)  # every piece and what it is: a follow-up builds on this
 
         if result.status == UNSURE:
             status = await self._click_wait(steps, result)
@@ -2550,7 +2565,7 @@ class CompanionStateMachine(QObject):
 
         async def match(pieces: list[Step], box, window: WritingTarget):
             return await match_piece(
-                pieces, box, window, self._gemini, settings.gemini_fast_model, self._usage, result.images
+                pieces, box, window, self._client(), settings.gemini_fast_model, self._usage, result.images
             )
 
         async def type_into(window: WritingTarget, box, text: str) -> TypeResult:

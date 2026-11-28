@@ -19,8 +19,8 @@ import re
 from dataclasses import dataclass
 
 from ..llm.gemini import ConversationTurn, GeminiErrorKind, GeminiRequest, classify_error
-from ..privacy import gate
 from ..llm.length import DailyLimits, TextModel
+from ..privacy import gate
 from .fields import NAME_SLOT
 
 logger = logging.getLogger(__name__)
@@ -61,9 +61,12 @@ def needs_name(texts: list[str]) -> bool:
 
 
 def fill_name(text: str, name: str | None) -> str:
-    """{MY_NAME} → the name; with no name it's left out, and so is its line if nothing else is on it."""
+    """{MY_NAME} → the name; with no name it's left out, and so is its line if nothing else is on it.
+    A gate-typed piece keeps its type (the name goes in as the user's own words)."""
     if NAME_SLOT not in text:
         return text
+    if isinstance(text, gate.GateText):
+        return gate.fill_slot(text, NAME_SLOT, gate.user_words(name) if name else None)
     if name:
         return text.replace(NAME_SLOT, name)
     lines = []

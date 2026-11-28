@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 
 from ..logsafe import log_name
+from ..privacy import gate
 from .blank import holds_only_objects, is_empty
 from .fields import (
     ADD_END,
@@ -198,9 +199,13 @@ def with_gap(step: Step, box: Field | None) -> str:
 
 
 def shown_text(steps: list[Step]) -> str:
-    """For the bubble and the clipboard: one piece as it is; several as "Subject: …" lines, then the main text."""
+    """For the bubble and the clipboard: one piece as it is; several as "Subject: …" lines, then the main text.
+    When every piece is gate text (a plan from a gated answer) the result is a gate Prompt put together
+    from them, so it can go back to Gemini as a history answer (plan-privacy §4 step 5)."""
     if len(steps) == 1:
         return steps[0].text
+    if all(isinstance(s.text, gate.GateText) for s in steps):
+        return _shown_gated(steps)
     lines, main = [], []
     for step in steps:
         if step.main:
@@ -209,6 +214,37 @@ def shown_text(steps: list[Step]) -> str:
         label = step.what or place_label(step.place)
         lines.append(f"{label[:1].upper()}{label[1:]}: {step.text}")
     return "\n".join(lines) + ("\n\n" + "\n\n".join(main) if main else "")
+
+
+def _shown_gated(steps: list[Step]) -> gate.Prompt:
+    parts: list[gate.GateText] = []
+    main = [s for s in steps if s.main]
+    for step in steps:
+        if step.main:
+            continue
+        label = step.what if isinstance(step.what, gate.GateText) and step.what else gate.cleared(
+            step.what or place_label(step.place))
+        parts += [gate.fixed("\n")] if parts else []
+        parts += [gate.upper_first(label), gate.fixed(": "), step.text]
+    for i, step in enumerate(main):
+        parts += [gate.fixed("\n\n")] if parts or i else []
+        parts.append(step.text)
+    return gate.prompt(*parts)
+
+
+# --- the target window is private or can't be checked (plan-privacy N4, D2) ------------------
+
+PRIVATE_LINE = "Clicky didn't type here: this window looks private ({category})."
+NOT_CHECKED_LINE = "Clicky couldn't check this window, so it didn't type."
+
+
+def refusal_line(target_check) -> str | None:
+    """The fixed words for a target Write mustn't type into (category only, never the title), or None."""
+    if target_check.private:
+        return PRIVATE_LINE.format(category=target_check.category or "private")
+    if not target_check.may_type:
+        return NOT_CHECKED_LINE
+    return None
 
 
 # --- typing the plan ---------------------------------------------------------------

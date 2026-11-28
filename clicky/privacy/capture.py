@@ -345,3 +345,69 @@ def cleared_closeup(box: tuple[int, int, int, int], spot: tuple[int, int]) -> ga
     pixels = shot.crop(box)
     ringed = gate.mark(pixels, gate.RING, x=spot[0] - box[0], y=spot[1] - box[1])
     return gate.encode(ringed, CLOSEUP_QUALITY)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Write's working window (plan-privacy §4 "What each mode does": N4, D2, D5)
+
+
+@dataclass(frozen=True)
+class TargetCheck:
+    """What Write may do in its target window. `verdict`: the window check's (private, inside_unread,
+    clear or unchecked); `category` (local messages only); `sendable`: a fresh look's OCR check passed,
+    so a screenshot may leave."""
+
+    verdict: str
+    category: str = ""
+    sendable: bool = False
+
+    @property
+    def private(self) -> bool:
+        return self.verdict == check.PRIVATE
+
+    @property
+    def may_type(self) -> bool:
+        """D2: a window whose inside couldn't be read (or checked) gets typing only after a clean OCR
+        look; D5: a window confirmed through accessibility may get typing without one."""
+        if self.verdict == check.CLEAR:
+            return True
+        return self.verdict == check.INSIDE_UNREAD and self.sendable
+
+
+async def check_target(window_id: int | None, pid: int | None, sources: Sources | None = None) -> TargetCheck:
+    """The verdict for Write's target window, read for that window itself (its own accessibility walk,
+    confirmed exactly: step 2.10), and whether a fresh look may be sent. A window that can't be found
+    or read counts as private (U4)."""
+    import os
+
+    src = sources or Sources()
+    if window_id is None:
+        return TargetCheck(check.PRIVATE, check.UNREADABLE)
+    disp = await asyncio.to_thread(src.open_display)
+    try:
+        tree = await asyncio.to_thread(src.tree, disp)
+    finally:
+        closer = getattr(disp, "close", None)
+        if closer is not None:
+            try:
+                await asyncio.to_thread(closer)
+            except Exception:  # noqa: BLE001 - closing is best effort
+                logger.debug("privacy: the X display didn't close cleanly")
+    window = next((w for w in tree or () if w.client_id == window_id), None)
+    if window is None:
+        return TargetCheck(check.PRIVATE, check.UNREADABLE)
+    helper: object = None
+    if pid is not None:
+        try:
+            helper = await asyncio.wait_for(src.helper(pid), HELPER_LIMIT_S)
+        except Exception:  # noqa: BLE001 - not read: the inside stays unread
+            helper = None
+    try:
+        verdict = check.check_window(window, os.getpid(), window_id, helper, opaque_proven=True)
+    except Exception:  # the check failed: private (fail closed)
+        logger.warning("privacy: the target window's check failed: counts as private", exc_info=True)
+        return TargetCheck(check.PRIVATE, check.UNREADABLE)
+    if verdict.verdict == check.PRIVATE:
+        return TargetCheck(check.PRIVATE, verdict.category)
+    shot = await look(src)
+    return TargetCheck(verdict.verdict, verdict.category, shot.sendable)

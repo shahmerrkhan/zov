@@ -333,14 +333,59 @@ def _privacy_match(p: PrivacyEntry, text: str, words: list[str], joined: str, ac
     return forms.phrase_in(e.words, e.lang, p.inflect, words)
 
 
+def _key(word: str) -> str:
+    """The start a text word must share with a phrase's first word for the phrase to match there: the
+    text word is that word as written or with an ending, after at most one dropped final letter, so
+    its first two letters are the same (its first one for a two-letter word)."""
+    return word[:2] if len(word) >= 3 else word[:1]
+
+
+@dataclass(frozen=True)
+class _Index:
+    entries: tuple[PrivacyEntry, ...]
+    always: tuple[int, ...]  # symbols, scripts without spaces, one-letter words: tried on every text
+    by_key: dict[str, tuple[int, ...]]  # "w:" + key (normalised words) or "a:" + key (accents kept)
+
+
+_indexes: dict[int, _Index] = {}
+
+
+def _index(entries: tuple[PrivacyEntry, ...]) -> _Index:
+    """Each entry filed under its first word's start; built once per list (a quick skip with the same
+    results as trying every entry)."""
+    found = _indexes.get(id(entries))
+    if found is not None and found.entries is entries:
+        return found
+    always: list[int] = []
+    by_key: dict[str, list[int]] = {}
+    for i, p in enumerate(entries):
+        e = p.entry
+        ws = p.accent_words or e.words
+        if e.symbol or e.joined or not ws or len(ws[0]) < 2:
+            always.append(i)
+        else:
+            by_key.setdefault(("a:" if p.accent_words else "w:") + _key(ws[0]), []).append(i)
+    index = _Index(entries, tuple(always), {k: tuple(v) for k, v in by_key.items()})
+    if len(_indexes) >= 8:
+        _indexes.clear()
+    _indexes[id(entries)] = index
+    return index
+
+
 def _scan(texts: tuple[str, ...], entries: tuple[PrivacyEntry, ...]) -> list[PrivacyEntry]:
     found: list[PrivacyEntry] = []
+    index = _index(entries)
     for text in texts:
         if not text:
             continue
         norm = normalize(text)
         words, joined, accent_words = norm.split(), norm.replace(" ", ""), with_accents(text).split()
-        for p in entries:
+        keys = {"w:" + w[:n] for w in words for n in (1, 2)} | {"a:" + w[:n] for w in accent_words for n in (1, 2)}
+        tried = set(index.always)
+        for k in keys:
+            tried.update(index.by_key.get(k, ()))
+        for i in sorted(tried):  # in list order, as before
+            p = entries[i]
             if p not in found and _privacy_match(p, text, words, joined, accent_words):
                 found.append(p)
     return found
