@@ -1,9 +1,12 @@
 """Patterns that mark text as sensitive whatever the word lists say (plan-privacy §4 steps 2.8, 2.9).
 
-- card numbers: 13–19 digits (single spaces or dashes allowed between them) passing the Luhn check;
-- IBANs passing the mod-97 check;
+- card numbers: 13–19 digits passing the Luhn check; the digits may be split by one or two separator
+  characters (spaces of any kind incl. no-break and thin spaces, `-`, `.`, `/`) or one line break, as
+  web pages and OCR write them;
+- IBANs passing the mod-97 check, split the same way;
 - API-key shapes: Google `AIza…`, OpenAI / Anthropic `sk-…` (incl. `sk-ant-`, `sk-proj-`), GitHub
-  `gh?_…` and `github_pat_…`, Tavily `tvly-…`, AWS `AKIA…`, Slack `xox?-…`;
+  `gh?_…` and `github_pat_…`, Tavily `tvly-…`, AWS `AKIA…`, Slack `xox?-…`; also right after `_` or
+  any other non-letter (`x_AIza…`, `key=sk-…`);
 - ID-shaped numbers (6–20 characters, mostly digits) ONLY on a line with an ID label from the
   identity category of the word list, or on the line below one; a lone number is left alone;
 - secret file names (`.env`, `id_rsa`, `.kdbx`, `credentials.json`, …).
@@ -29,8 +32,21 @@ class Found:
     end: int
 
 
+# ---------- what may split a card number or an IBAN (plan-privacy §15 R1, F1)
+SEPARATORS = " \u00a0\u202f\u2007\u2009\u2008\u200a\u2002\u2003\t-./"
+_SEP = "[" + re.escape(SEPARATORS) + "]"
+_SPLIT = r"(?:" + _SEP + r"{1,2}|\r?\n|\r)"  # one or two separator characters, or one line break
+_SPLIT_RE = re.compile(_SPLIT)
+
+
+def _split_at(text: str, i: int) -> int:
+    """Where the next group starts when a split begins at `i` (i itself when there is none)."""
+    m = _SPLIT_RE.match(text, i)
+    return m.end() if m else i
+
+
 # ---------- card numbers
-_CARD = re.compile(r"(?<![0-9A-Za-z])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z])")
+_CARD = re.compile(r"(?<![0-9A-Za-z])\d(?:" + _SPLIT + r"?\d){12,18}(?![0-9A-Za-z])")
 
 
 def luhn(digits: str) -> bool:
@@ -67,15 +83,18 @@ def mod97(iban: str) -> bool:
 
 
 def ibans(text: str) -> list[Found]:
-    """The longest run after a country code and check digits (single spaces allowed) that passes
+    """The longest run after a country code and check digits (split like a card number) that passes
     mod-97: a valid IBAN followed by more words is still found."""
     found = []
     for m in _IBAN_START.finditer(text):
         compact, i, best = m.group().upper(), m.end(), None
         while i < len(text) and len(compact) < IBAN_MAX:
-            if text[i] == " " and i + 1 < len(text) and text[i + 1].isalnum():
-                i += 1
-                continue
+            nxt = _split_at(text, i)
+            if nxt > i:
+                if nxt < len(text) and text[nxt].isascii() and text[nxt].isalnum():
+                    i = nxt
+                    continue
+                break
             if not (text[i].isascii() and text[i].isalnum()):
                 break
             compact += text[i].upper()
@@ -89,7 +108,7 @@ def ibans(text: str) -> list[Found]:
 
 
 # ---------- API keys
-_B = r"(?<![0-9A-Za-z_])"  # nothing key-like right before
+_B = r"(?<![0-9A-Za-z])"  # no letter or digit right before (an underscore may be: `x_AIza…`)
 _E = r"(?![0-9A-Za-z_-])"  # nothing key-like right after (fixed-length shapes)
 _KEYS = re.compile("|".join([
     _B + r"AIza[0-9A-Za-z_-]{35}" + _E,
