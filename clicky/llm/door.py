@@ -54,11 +54,20 @@ class Door:
         serial = gate.seal(checked, system_checked)
         return checked, system_checked, serial
 
+    def _declared(self, provider: Any, what: str) -> Any:
+        """The provider, if its class declares that it checks the door's seal (plan §15 R2, F6): any
+        other is refused before it is called (fail closed). Groq / OpenRouter clients must declare it."""
+        if getattr(type(provider), "CHECKS_SEAL", False) is not True:
+            self.refused += 1
+            logger.warning("door: %s refused: its class doesn't declare CHECKS_SEAL", what)
+            raise gate.Refused(f"the {what} doesn't declare that it checks the door's seal")
+        return provider
+
     def _need_provider(self) -> Any:
         provider = self._provider()
         if provider is None:
             raise RuntimeError("no model provider")
-        return provider
+        return self._declared(provider, "model provider")
 
     # ---------- the model router (Vision, Write answers)
 
@@ -106,6 +115,7 @@ class Door:
         provider = self._search_provider()
         if provider is None:
             raise RuntimeError("no search provider")
+        self._declared(provider, "search provider")
         try:
             checked = gate.check_query(query)
         except gate.Refused as exc:
@@ -123,7 +133,7 @@ class Door:
     async def warm_up(self, model: str) -> bool:
         """Opens the connection (a model-description call: no prompt, no image, no text)."""
         provider = self._provider()
-        return bool(provider is not None and await provider.warm_up(model))
+        return bool(provider is not None and await self._declared(provider, "model provider").warm_up(model))
 
     async def aclose(self) -> None:
         provider = self._provider()

@@ -28,6 +28,7 @@ clients only. Nothing here is sent anywhere, logged with its text, or stored on 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import itertools
 import json
 import re
@@ -125,25 +126,64 @@ class RestoredText(GateText):
 
 
 class Prompt(GateText):
+    """Put together by the gate from gate-typed parts; it records the kinds of part it holds (`_kinds`),
+    so the door can tell a history answer or a system prompt made only of allowed parts (plan §15 R2)."""
+
     kind = "prompt"
+    _kinds: frozenset[str] | None = None  # None: unknown parts (refused wherever kinds are checked)
 
 
 class SystemPrompt(GateText):
     kind = "system prompt"
+    _kinds: frozenset[str] | None = None
 
 
 TEXT_TYPES = (UserWords, ClearedText, FixedText, ModelText, SearchText, CodeText, RestoredText, Prompt)
 HISTORY_USER_TYPES = (UserWords, RestoredText)
 # A history answer: Gemini's answer, a restored draft, or what Clicky showed for a typed plan (a Prompt put
-# together by the gate from the plan's model-text pieces and their cleared box labels).
+# together by the gate from the plan's model-text pieces, their short box labels and the user's name).
 HISTORY_ANSWER_TYPES = (ModelText, RestoredText, Prompt)
 SEARCH_CONTEXT_TYPES = (SearchText, Prompt)
 SYSTEM_PARTS = (FixedText, ModelText, Prompt)
 QUERY_TYPES = (UserWords, ModelText, Prompt)
 
+# Part kinds (plan §15 R2, F4, F5). Cleared text counts as a label only when it is short and one line.
+LABEL_KIND, SCREEN_KIND = "cleared label", "cleared text"
+LABEL_MAX = 80
+HISTORY_ANSWER_KINDS = frozenset({ModelText.kind, FixedText.kind, LABEL_KIND, UserWords.kind, RestoredText.kind})
+SYSTEM_KINDS = frozenset({FixedText.kind, ModelText.kind})
+
+
+def _kinds_of(value: GateText) -> frozenset[str] | None:
+    """The part kinds a gate text stands for: a prompt's recorded ones, else its own type's."""
+    if type(value) in (Prompt, SystemPrompt):
+        return value._kinds
+    if type(value) is ClearedText:
+        return frozenset({LABEL_KIND if len(value) <= LABEL_MAX and "\n" not in value else SCREEN_KIND})
+    return frozenset({value.kind})
+
+
+def _with_kinds(obj: GateText, kinds: frozenset[str] | None) -> GateText:
+    if type(obj) in (Prompt, SystemPrompt):
+        obj._kinds = kinds
+    return obj
+
+
+def _union(parts) -> frozenset[str] | None:
+    out: set[str] = set()
+    for part in parts:
+        kinds = _kinds_of(part)
+        if kinds is None:
+            return None
+        out |= kinds
+    return frozenset(out)
+
 
 def _same(kind: type, value: str, like: GateText | None = None) -> GateText:
-    return kind(value, _KEY, like._origin if like is not None else 0)
+    obj = kind(value, _KEY, like._origin if like is not None else 0)
+    if kind in (Prompt, SystemPrompt):  # a changed prompt holds the same kinds of part
+        _with_kinds(obj, _kinds_of(like) if like is not None and type(like) is kind else None)
+    return obj
 
 
 def _gate_text(value: object) -> bool:
@@ -240,6 +280,9 @@ def fill_slot(text: GateText, slot: str, value: GateText | None) -> GateText:
         return text
     if value is not None and str(value):
         _need(value, "the slot's value")
+        if type(value) is not type(text):  # another type inside: a prompt holding both kinds (R2)
+            kinds = _union((text, value))
+            return _with_kinds(Prompt(plain.replace(slot, str(value)), _KEY), kinds)
         return _same(type(text), plain.replace(slot, str(value)), text)
     lines = []
     for line in plain.split("\n"):
@@ -310,7 +353,8 @@ def join(sep: str, parts: list[GateText] | tuple[GateText, ...]) -> GateText:
             raise Refused("join takes parts of one type")
     if not isinstance(sep, str) or len(sep) > 8 or any(ch.isalnum() for ch in sep):
         raise Refused("join's separator must be a short literal without letters or digits")
-    return _same(kind, sep.join(str(p) for p in parts), parts[0])
+    joined = _same(kind, sep.join(str(p) for p in parts), parts[0])
+    return _with_kinds(joined, _union(parts)) if kind is Prompt else joined
 
 
 _DRAFT_JUNK = re.compile(r"\[POINT[^\]]*\]?|\[NEED_SCREEN\]|\[REVISION\]", re.IGNORECASE)
@@ -347,7 +391,7 @@ def prompt(*parts: GateText) -> Prompt:
     """A prompt put together from gate-typed parts, in order."""
     for part in parts:
         _need(part, "a prompt part")
-    return Prompt("".join(str(p) for p in parts), _KEY)
+    return _with_kinds(Prompt("".join(str(p) for p in parts), _KEY), _union(parts))
 
 
 _FORMATTER = string.Formatter()
@@ -365,7 +409,10 @@ def fill(template: str, **values: Any) -> Prompt:
         if isinstance(value, bool) or not isinstance(value, (int, float)) and not _gate_text(value):
             raise Refused(f"fill value {name!r} is not gate text or a number")
         out[name] = str(value)
-    return Prompt(template.format(**out), _KEY)
+    texts = [v for v in values.values() if _gate_text(v)]
+    kinds = _union(texts)
+    return _with_kinds(Prompt(template.format(**out), _KEY),
+                       None if kinds is None else kinds | {FixedText.kind})  # the template is Clicky's own
 
 
 def system_prompt(*parts: GateText) -> SystemPrompt:
@@ -373,12 +420,15 @@ def system_prompt(*parts: GateText) -> SystemPrompt:
     for part in parts:
         if type(part) not in SYSTEM_PARTS:
             raise Refused("a system prompt part must be fixed text, model text or a prompt")
-    return SystemPrompt("".join(str(p) for p in parts), _KEY)
+        kinds = _kinds_of(part)
+        if kinds is None or not kinds <= SYSTEM_KINDS:
+            raise Refused("a system prompt may hold only Clicky's own text and Gemini's own answers")
+    return _with_kinds(SystemPrompt("".join(str(p) for p in parts), _KEY), _union(parts))
 
 
 def plain_system_prompt(text: str) -> SystemPrompt:
     """A system prompt that is one of Clicky's own constants (scanned like `fixed`)."""
-    return SystemPrompt(text or "", _KEY)
+    return _with_kinds(SystemPrompt(text or "", _KEY), frozenset({FixedText.kind}))
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -414,27 +464,56 @@ def forget_session() -> None:
 # Images
 
 
+# What the gate knows about each ClearedPixels it made: (the exact pixel bytes it was made with, sendable).
+# Held here, not on the object, so no attribute anyone can set decides whether a look may leave, and a
+# swapped pixel buffer no longer matches (plan §15 R2, F2). The pixels are immutable bytes, so they can't
+# be edited in place: every use gets its own image copy.
+_pixel_facts: weakref.WeakKeyDictionary[Any, tuple[bytes, bool]] = weakref.WeakKeyDictionary()
+
+
 class ClearedPixels:
     """Masked full-size pixels (local only; never sent as they are). `sendable` is True only when the
-    look's OCR check passed (N2); `origin` is the image's top-left on the desktop."""
+    look's OCR check passed (N2); `origin` is the image's top-left on the desktop. Frozen: nothing can
+    be set on it; its pixels are immutable bytes the gate checks before every use."""
 
-    __slots__ = ("__weakref__", "_image", "origin", "sendable")
+    __slots__ = ("__weakref__", "_data", "_size", "origin")
 
     def __init__(self, image, origin: tuple[int, int], sendable: bool, key: object = None) -> None:
         if key is not _KEY:
             raise TypeError("only the privacy gate makes cleared pixels")
-        self._image = image
-        self.origin = origin
-        self.sendable = sendable
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        data = rgb.tobytes()
+        object.__setattr__(self, "_data", data)
+        object.__setattr__(self, "_size", (int(rgb.size[0]), int(rgb.size[1])))
+        object.__setattr__(self, "origin", (int(origin[0]), int(origin[1])))
+        _pixel_facts[self] = (data, bool(sendable))
+
+    @property
+    def _image(self):
+        """A fresh RGB image of the pixels (a copy: editing it changes nothing here)."""
+        from PIL import Image
+
+        return Image.frombytes("RGB", self._size, self._data)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("cleared pixels can't be changed")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("cleared pixels can't be changed")
+
+    @property
+    def sendable(self) -> bool:
+        facts = _pixel_facts.get(self)
+        return bool(facts is not None and facts[1])
 
     @property
     def size(self) -> tuple[int, int]:
-        return self._image.size
+        return self._size
 
     def local_copy(self):
         """A copy of the masked pixels for local use only (tests, the by-hand check). Never sent:
         a PIL image or bytes made from it is not a ClearedImage."""
-        return self._image.copy()
+        return self._image
 
 
 class ClearedImage(bytes):
@@ -453,12 +532,16 @@ class ClearedImage(bytes):
 
 def from_mask(image, origin: tuple[int, int], sendable: bool) -> ClearedPixels:
     """For `privacy/` only (scanned): the mask's output."""
-    return ClearedPixels(image.convert("RGB"), origin, sendable, _KEY)
+    return ClearedPixels(image, origin, sendable, _KEY)
 
 
 def _pixels(value: object) -> ClearedPixels:
+    """The cleared pixels, checked: made by the gate and unchanged since (fingerprint)."""
     if type(value) is not ClearedPixels:
         raise Refused("not cleared pixels")
+    facts = _pixel_facts.get(value)
+    if facts is None or value._data is not facts[0] or len(value._data) != value._size[0] * value._size[1] * 3:
+        raise Refused("the cleared pixels were changed after the mask made them")
     return value  # type: ignore[return-value]
 
 
@@ -499,7 +582,7 @@ def mark(pixels: ClearedPixels, kind: str, **how: Any) -> ClearedPixels:
     from PIL import ImageDraw
 
     px = _pixels(pixels)
-    image = px._image.copy()
+    image = px._image
     if kind == RING:
         x, y, r = float(how["x"]), float(how["y"]), RING_RADIUS
         ImageDraw.Draw(image).ellipse((x - r, y - r, x + r, y + r), outline=(255, 0, 0), width=3)
@@ -522,9 +605,10 @@ def encode(pixels: ClearedPixels, quality: int = 75, long_side: int | None = Non
         return None
     if long_side is not None:
         px = resize(px, long_side)
+    image = px._image
     buffer = io.BytesIO()
-    px._image.save(buffer, format="JPEG", quality=int(quality))
-    return ClearedImage(buffer.getvalue(), px._image.size[0], px._image.size[1], _KEY)
+    image.save(buffer, format="JPEG", quality=int(quality))
+    return ClearedImage(buffer.getvalue(), image.size[0], image.size[1], _KEY)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -554,6 +638,8 @@ def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
         raise Refused("not a model request")
     if type(system) is not SystemPrompt:
         raise Refused("the system prompt is plain text, not one of the gate's types")
+    if not (_kinds_of(system) is not None and _kinds_of(system) <= SYSTEM_KINDS):
+        raise Refused("the system prompt holds parts other than Clicky's own text and Gemini's answers")
     user_prompt = _again(_check_text(request.user_prompt, TEXT_TYPES, "the prompt"))
     images = []
     for image in request.images:
@@ -566,9 +652,11 @@ def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
     for turn in request.history:
         if type(turn) is not ConversationTurn:
             raise Refused("a history turn isn't a conversation turn")
+        answer = _check_text(turn.assistant_text, HISTORY_ANSWER_TYPES, "a history answer")
+        if type(answer) is Prompt and not (_kinds_of(answer) is not None and _kinds_of(answer) <= HISTORY_ANSWER_KINDS):
+            raise Refused("a history answer holds parts that aren't Gemini's answers, labels or the user's words")
         history.append(ConversationTurn(
-            _again(_check_text(turn.user_text, HISTORY_USER_TYPES, "a history question")),
-            _again(_check_text(turn.assistant_text, HISTORY_ANSWER_TYPES, "a history answer"))))
+            _again(_check_text(turn.user_text, HISTORY_USER_TYPES, "a history question")), _again(answer)))
     search_context = request.search_context
     if search_context is not None:
         search_context = _again(_check_text(search_context, SEARCH_CONTEXT_TYPES, "the search context"))
@@ -591,23 +679,62 @@ _sealed: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 class Seal:
     serial: int
     system: SystemPrompt | None
+    digest: bytes = b""
+
+
+def _digest(request: Any, system: object) -> bytes:
+    """A hash of every part as it is now: text and type of the prompt, labels, history, search context,
+    image detail and system prompt, and every image's bytes (plan §15 R2, F3)."""
+    h = hashlib.blake2b(digest_size=20)
+
+    def add(value: object) -> None:
+        if value is None:
+            h.update(b"N;")
+            return
+        data = bytes(value) if isinstance(value, (bytes, bytearray)) else str(value).encode("utf-8", "surrogatepass")
+        h.update(f"{type(value).__name__}:{len(data)}:".encode())
+        h.update(data)
+
+    from ..llm.gemini import GeminiRequest
+
+    if type(request) is GeminiRequest:
+        add(request.user_prompt)
+        h.update(f"images:{len(request.images)};".encode())
+        for image in request.images:
+            add(type(image).__name__)
+            add(image.data)
+            add(image.label)
+        h.update(f"history:{len(request.history)};".encode())
+        for turn in request.history:
+            add(type(turn).__name__)
+            add(turn.user_text)
+            add(turn.assistant_text)
+        add(request.search_context)
+        add(request.image_detail)
+    else:  # a search query
+        add(request)
+    add(system)
+    return h.digest()
 
 
 def seal(request: Any, system: SystemPrompt | None = None) -> int:
-    """For the door only (scanned): mark this exact checked request (and its system prompt) sealed.
-    Returns the serial its reply's ModelText will carry."""
+    """For the door only (scanned): mark this exact checked request (and its system prompt) sealed, with
+    a digest of every part. Returns the serial its reply's ModelText will carry."""
     serial = _new_serial()
-    request._gate_seal = Seal(serial, system)
+    object.__setattr__(request, "_gate_seal", Seal(serial, system, _digest(request, system)))
     _sealed[id(request)] = request
     return serial
 
 
 def is_sealed(request: object, system: object = None) -> bool:
-    """For provider clients: this exact object was sealed by the door (with this system prompt)."""
+    """For provider clients: this exact object was sealed by the door (with this system prompt) and no
+    part of it has changed since (the digest is recomputed)."""
     if _sealed.get(id(request)) is not request:
         return False
     stamp = getattr(request, "_gate_seal", None)
-    return isinstance(stamp, Seal) and (system is None or stamp.system is system)
+    if not isinstance(stamp, Seal) or (system is not None and stamp.system is not system):
+        return False
+    return _digest(request, stamp.system) == stamp.digest
 
 
 def serial_of(request: object) -> int | None:

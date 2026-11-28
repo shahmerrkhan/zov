@@ -112,6 +112,8 @@ def format_for_model(outcome: SearchOutcome) -> str:
 
 
 class WebSearch:
+    CHECKS_SEAL = True  # it refuses any query the door didn't seal; the door checks this
+
     def __init__(self, api_key: str) -> None:
         self._client = AsyncTavilyClient(api_key=api_key)
 
