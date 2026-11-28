@@ -12,6 +12,12 @@ made here, from one fresh look taken for that request:
 5. the OCR check on the full-size masked image (`OCR_CHECK`). Until B6b it is a stub that always
    reports a runtime failure, so no screenshot leaves (N2): the look's pixels are kept local only.
 
+The whole look, OCR included, holds `LOOK_LIMIT_S` (S45, B3R R4): every blocking step runs on its own
+daemon thread, so the limit fires while any step runs, and a step it cuts off is left behind (it never
+holds up the look's end, nor `asyncio.run`'s exit). A look past its limit, cut off or finishing late,
+sends nothing: the result is black, not sendable, with the too-slow note. When the limit cuts the OCR
+check off, `OCR_STOP` is called (B6b's runner kills its tesseract there, S29).
+
 The result (`Shot`) hands out only gate types: `ClearedPixels` and, when the OCR check passed,
 encoded `ClearedImage`s cut from that same look (`screens`, `region`, `crop`). The raw grab is never
 encoded, stored, logged or sent. Nothing here logs titles or screen text.
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -56,6 +63,15 @@ def ocr_stub(image: Image.Image, look: check.Look) -> OcrResult:
 
 # The OCR step. A module constant that only tests replace (like S56): production always uses this.
 OCR_CHECK: Callable[[Image.Image, check.Look], OcrResult] = ocr_stub
+
+
+def ocr_stop_stub() -> None:
+    """Until OCR is built (B6b) there is no OCR process to stop."""
+
+
+# Called (once, from the look's loop) when the look time limit cuts a running OCR check off. B6b's runner
+# replaces it with its own stop: kill its tesseract (S29). It must return at once and never raise.
+OCR_STOP: Callable[[], None] = ocr_stop_stub
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -220,42 +236,99 @@ def _paint(src: Sources, disp, before: _Read, helper: object, monitors: list[tup
 NOTE_TOO_SLOW = "Looking at the screen took too long, so no screenshot was sent."
 
 
-async def look(sources: Sources | None = None, limit_s: float = LOOK_LIMIT_S) -> Shot:
-    """A fresh masked look at the whole desktop, taken for one request. A look that runs past the
-    look time limit sends nothing: the result is black and not sendable."""
-    src = sources or Sources()
-    started = time.monotonic()
-    monitors = await asyncio.to_thread(src.monitors)
-    if not monitors:
-        raise RuntimeError("no monitors")
+def _off_loop(fn: Callable, *args) -> asyncio.Future:
+    """`fn(*args)` on its own daemon thread, awaited from the look's loop. Unlike `asyncio.to_thread`, a
+    step the look time limit cuts off is simply left behind: it never holds up the look's end, nor
+    `asyncio.run`'s exit (which waits for every thread of the default executor)."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(result: object, error: BaseException | None) -> None:
+        if future.done():  # cut off by the limit: the late result is dropped
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def run() -> None:
+        try:
+            result, error = fn(*args), None
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting look
+            result, error = None, exc
+        try:
+            loop.call_soon_threadsafe(settle, result, error)
+        except RuntimeError:  # the loop is gone: the look already ended without this step
+            pass
+
+    threading.Thread(target=run, name="clicky-look", daemon=True).start()
+    return future
+
+
+def _close_quietly(closer: Callable[[], object]) -> None:
     try:
-        return await asyncio.wait_for(_look(src, monitors, started), limit_s)
+        closer()
+    except Exception:  # noqa: BLE001 - closing is best effort
+        logger.debug("privacy: the X display didn't close cleanly")
+
+
+@dataclass
+class _Progress:
+    stage: str = "start"  # local log only: the step a cut-off look was in
+
+
+async def look(sources: Sources | None = None, limit_s: float | None = None) -> Shot:
+    """A fresh masked look at the whole desktop, taken for one request, ending by its time limit
+    (`LOOK_LIMIT_S` unless given). A look past the limit, cut off or finishing late, sends nothing: the
+    result is black and not sendable, with the too-slow note."""
+    src = sources or Sources()
+    limit = LOOK_LIMIT_S if limit_s is None else limit_s
+    started = time.monotonic()
+    monitors: list[MonitorInfo] = []
+    progress = _Progress()
+    try:
+        async with asyncio.timeout(limit):
+            progress.stage = "monitors"
+            monitors = list(await _off_loop(src.monitors) or ())
+            if not monitors:
+                raise RuntimeError("no monitors")
+            return await _look(src, monitors, started, limit, progress)
     except TimeoutError:
-        logger.warning("privacy: the look ran past %.1f s: nothing is sent", limit_s)
-        box = _desktop_box(monitors)
+        if progress.stage == "ocr":
+            try:
+                OCR_STOP()
+            except Exception:  # noqa: BLE001 - the look still ends, sending nothing
+                logger.warning("privacy: stopping the OCR check failed")
+        logger.warning("privacy: the look ran past %.1f s (%s): nothing is sent", limit, progress.stage)
+        box = _desktop_box(monitors) if monitors else (0, 0, 1, 1)
         black = Image.new("RGB", (box[2], box[3]), mask.BLACK)
-        return Shot(gate.from_mask(black, (box[0], box[1]), False), list(monitors), check.Look(all_black=True),
+        return Shot(gate.from_mask(black, (box[0], box[1]), False), monitors, check.Look(all_black=True),
                     check.FALLBACK, (NOTE_TOO_SLOW,), True, time.monotonic() - started, "look time limit")
 
 
-async def _look(src: Sources, monitors: list[MonitorInfo], started: float) -> Shot:
+async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit: float,
+                progress: _Progress) -> Shot:
     box = _desktop_box(monitors)
     origin, size = (box[0], box[1]), (box[2], box[3])
     boxes = [(m.x, m.y, m.width, m.height) for m in monitors]
-    disp = await asyncio.to_thread(src.open_display)
+    progress.stage = "display"
+    disp = await _off_loop(src.open_display)
     retakes, notes = 0, []
+    cut_off = False
     try:
         while True:
-            before = await asyncio.to_thread(_read_x, src, disp)
+            progress.stage = "windows"
+            before = await _off_loop(_read_x, src, disp)
             helper: object = None
             pid = _pid_of(before.tree, before.active)
             if pid is not None:
+                progress.stage = "accessibility"
                 try:
                     helper = await asyncio.wait_for(src.helper(pid), HELPER_LIMIT_S)
                 except Exception:  # noqa: BLE001 - not read: the active window stays inside_unread
                     helper = None
-            the_look, image, path, after = await asyncio.to_thread(_paint, src, disp, before, helper, boxes,
-                                                                   origin, size)
+            progress.stage = "pixels"
+            the_look, image, path, after = await _off_loop(_paint, src, disp, before, helper, boxes, origin, size)
             if fingerprint(before.tree) == fingerprint(after.tree) and before.active == after.active:
                 break
             if retakes >= 1:
@@ -266,25 +339,31 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float) -> Sh
                 break
             retakes += 1
             logger.info("privacy: the windows changed during the look: one retake")
+    except asyncio.CancelledError:
+        cut_off = True
+        raise
     finally:
         closer = getattr(disp, "close", None)
         if closer is not None:
-            try:
-                await asyncio.to_thread(closer)
-            except Exception:  # noqa: BLE001 - closing is best effort
-                logger.debug("privacy: the X display didn't close cleanly")
+            closing = _off_loop(_close_quietly, closer)
+            if not cut_off:  # a cut-off look doesn't wait for the display (a stuck step may hold it)
+                await closing
     if the_look.all_black and before.tree is None:
         notes.append(NOTE_NO_TREE)
     hidden = mask.anything_hidden(the_look)
     if hidden and NOTE_RACE not in notes and NOTE_NO_TREE not in notes:
         notes.append(NOTE_HIDDEN)
+    progress.stage = "ocr"
     try:
-        ocr = OCR_CHECK(image, the_look)
+        ocr = await _off_loop(OCR_CHECK, image, the_look)
     except Exception:  # noqa: BLE001 - an OCR failure: no screenshot leaves (N2)
         ocr = OcrResult(False, "the OCR check raised")
+    progress.stage = "after ocr"
+    seconds = time.monotonic() - started
+    if seconds > limit:  # finished, but late: the same as cut off (whatever OCR said)
+        raise TimeoutError
     if not ocr.ok:
         notes.append(NOTE_NOT_CHECKED)
-    seconds = time.monotonic() - started
     logger.info("privacy: look: %d window(s), path %s, %d retake(s), %s, %.2f s", len(the_look.verdicts), path,
                 retakes, "sendable" if ocr.ok else "not sendable", seconds)
     return Shot(gate.from_mask(image, origin, ocr.ok), list(monitors), the_look, path, tuple(notes), hidden,
