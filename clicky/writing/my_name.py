@@ -113,7 +113,9 @@ async def read_name_reply(
     """What the user's reply to the name question means. UNKNOWN when both models failed."""
     if client is None:
         return NameReply(UNKNOWN)
-    said = reply if type(reply) is gate.UserWords else gate.user_words(reply)  # the user's own words
+    if type(reply) is not gate.UserWords:  # plan §15 R3: refused, never turned into the user's words
+        raise gate.Refused("the name reply is plain text, not the user's own words")
+    said = reply
     request = GeminiRequest(user_prompt=gate.prompt(gate.fixed("the user's reply: "), gate.quote(said)),
                             history=list(history))
     for model, timeout_s in ((fast_model, fast_timeout_s), (strong_model, strong_timeout_s)):

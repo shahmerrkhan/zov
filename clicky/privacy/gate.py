@@ -227,6 +227,18 @@ def search_text(text: str | None) -> SearchText:
     return SearchText(text or "", _KEY)
 
 
+def site_of(url: GateText) -> SearchText:
+    """A search result's site name (its address's host, without "www."), keeping the result's type: the
+    door stays the only place search text is made (plan §15 R3). Plain text is refused."""
+    if type(url) is not SearchText:
+        raise Refused("a site name comes only from a search result's address")
+    plain = str(url).strip()
+    rest = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", plain)
+    host = re.split(r"[/?#]", rest, maxsplit=1)[0].rsplit("@", 1)[-1]
+    host = host.split("]")[0].lstrip("[") if host.startswith("[") else host.split(":")[0]
+    return _same(SearchText, (host.lower() or plain).removeprefix("www."), url)
+
+
 def code_text(text: str | None) -> CodeText:
     """Code mode's closing text, for the spoken summary only (D8)."""
     return CodeText(text or "", _KEY)

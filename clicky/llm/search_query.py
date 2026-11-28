@@ -91,8 +91,8 @@ async def write_search_query(
     timeout_s: float = QUERY_TIMEOUT_S,
 ) -> tuple[str, bool]:
     """Returns (query, written_by_model). Never raises for model trouble."""
-    if type(transcript) is not gate.UserWords:
-        transcript = gate.user_words(transcript)  # the spoken question: the user's own words
+    if type(transcript) is not gate.UserWords:  # plan §15 R3: refused, never turned into the user's words
+        raise gate.Refused("the spoken question is plain text, not the user's own words")
     request = GeminiRequest(user_prompt=gate.prompt(gate.fixed("spoken question:\n"), transcript), images=images)
     try:
         raw = await asyncio.wait_for(

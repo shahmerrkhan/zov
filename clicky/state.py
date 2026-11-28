@@ -667,7 +667,7 @@ class CompanionStateMachine(QObject):
 
         self._asked = stages.PausableClock()  # the 30 s and 90 s marks count from here
         parsed = ParsedPrompt(
-            question=prompt.strip(),
+            question=gate.user_words(prompt.strip()),  # the user's own words: marked once, here (R3)
             strong=options.strong,
             search=options.search,
             write=options.write,
@@ -858,6 +858,7 @@ class CompanionStateMachine(QObject):
                 self._overlay.update_bubble_footer(html.escape(note))
 
             parsed = parse_spoken_prefixes(transcript)
+            parsed = replace(parsed, question=gate.user_words(parsed.question))  # the user's own words (R3)
             if not transcript.replace(PART_MISSING, "").strip():
                 self._finish_without_question("didn't catch that.")
                 return
@@ -902,6 +903,16 @@ class CompanionStateMachine(QObject):
         self._voice_busy = False
         self._set_state(CompanionState.IDLE)
 
+    def _remember(self, request: str, answer: str) -> None:
+        """Chat memory gets this exchange only when the request is the user's own words as they came in
+        (or restored): plain text is left out with one log line, never sent later (plan §15 R3)."""
+        try:
+            said = _said(request)
+        except gate.Refused:
+            logger.warning("memory: an exchange was left out: its request lost the user's-words mark")
+            return
+        self._memory.add(said, answer)
+
     async def _voice_length(self, question: str, mode: str) -> answer_length.LengthDecision:
         """Length words in a voice question, checked as in llm/length.py (no trigger: no wait)."""
         if not answer_length.find_triggers(question):
@@ -911,8 +922,13 @@ class CompanionStateMachine(QObject):
         if _gemini_setup_problem() is None:
             self._ensure_clients()
             client = self._client()
+        try:
+            said = _said(question)
+        except gate.Refused as exc:  # fail closed: no request, today's length
+            logger.warning("length: nothing sent: %s", exc)
+            return answer_length.LengthDecision()
         return await answer_length.decide_length(
-            _said(question), mode, client, settings.gemini_fast_model, settings.gemini_model, self._usage
+            said, mode, client, settings.gemini_fast_model, settings.gemini_model, self._usage
         )
 
     def _new_spoken_answer(self, kind: str = "voice") -> SpokenAnswer | None:
@@ -1175,7 +1191,7 @@ class CompanionStateMachine(QObject):
             # teach the model a broken pattern for the rest of the session.
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
-                self._memory.add(_said(question), reply.text)
+                self._remember(question, reply.text)
 
             show(_final_bubble_text(answer, parsed))
             searched_for = search.query if voice is not None and search is not None else None
@@ -1368,7 +1384,7 @@ class CompanionStateMachine(QObject):
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
                 if plain:
-                    self._memory.add(_said(question), draft)  # otherwise once the final text is known
+                    self._remember(question, draft)  # otherwise once the final text is known
 
             show(_final_draft_text(answer, draft))
             notes = " ".join(n for n in (note, search_note, length_note) if n) or None
@@ -1767,7 +1783,7 @@ class CompanionStateMachine(QObject):
             self._overlay.bring_back()
             self._bubble_code("background_no_draft")
             return
-        self._memory.add(_said(task.request), task.draft)
+        self._remember(task.request, task.draft)
         if task.end_code == RESTARTED_TYPING:
             await self._nothing_typed(task.draft, f"Not typed again: {why}.", task.draft, code="background_restarted_mid_typing")
             return
@@ -2032,7 +2048,7 @@ class CompanionStateMachine(QObject):
             """Nothing was typed. Foreground: the bubble says why. Background: how the try ended."""
             if bg is not None and outcome != FINAL:
                 return Delivery(outcome, why, code)
-            self._memory.add(_said(request), draft)
+            self._remember(request, draft)
             status = await self._nothing_typed(draft, line, bubble, needs_user=needs_user)
             return Delivery(FINAL, why, code) if bg is not None else status
 
@@ -2301,7 +2317,7 @@ class CompanionStateMachine(QObject):
             act.resume()
         if reply is None or act.stopped or not is_done(str(reply)):
             act.stop(act.stop_reason or "the page needed you")
-            self._memory.add(_said(request), draft)
+            self._remember(request, draft)
             line = "Stopped." if act.stop_reason == "Esc" else "Not typed: the page needed you, so Clicky stopped."
             return await self._nothing_typed(draft, line, draft, needs_user=act.stop_reason != "Esc")
         self._explain("checking where to type…")
@@ -2384,7 +2400,7 @@ class CompanionStateMachine(QObject):
         if result.status == FAILED:
             logger.info("where-to-type check failed: %s", result.why)
             logger.info("fill: nothing typed: check_failed")
-            self._memory.add(_said(request), draft)
+            self._remember(request, draft)
             return await self._nothing_typed(draft, f"Not typed: {result.why}.", f"{FAILED_TEXT}\n\n{draft}")
         steps, rule, why = self._vetted(result, request, draft, earlier)
         if why is not None:
@@ -2392,7 +2408,7 @@ class CompanionStateMachine(QObject):
                         f" (the model's reason: {len(result.why)} characters)" if rule == "model_said_stop" else "")
             known, _ = my_name.pick_name(settings.my_name, result.name_on_screen, self._persisted.my_name)
             shown = shown_text([replace(s, text=my_name.fill_name(s.text, known)) for s in steps]) if steps else draft
-            self._memory.add(_said(request), draft)
+            self._remember(request, draft)
             return await self._nothing_typed(
                 shown, f"Not typed: {why}.", f"Didn't type anything: {why}.\n\n{shown}", code=f"not_typed_{rule}"
             )
@@ -2413,7 +2429,7 @@ class CompanionStateMachine(QObject):
             steps = [replace(s, text=my_name.fill_name(s.text, name)) for s in steps]
         shown = shown_text(steps)
         self._overlay.update_bubble_text(shown)
-        self._memory.add(_said(request), shown)  # every piece and what it is: a follow-up builds on this
+        self._remember(request, shown)  # every piece and what it is: a follow-up builds on this
 
         if result.status == UNSURE:
             status = await self._click_wait(steps, result)
@@ -2664,7 +2680,8 @@ class CompanionStateMachine(QObject):
             return on_screen, ""
         self._explain("reading your reply…")
         reply = await my_name.read_name_reply(
-            _said(text), list(self._memory.recent), self._client(), settings.gemini_fast_model, settings.gemini_model,
+            # the user's own reply: marked as their words here, where it comes in (R3)
+            gate.user_words(text), list(self._memory.recent), self._client(), settings.gemini_fast_model, settings.gemini_model,
             self._usage,
         )
         if reply.kind == my_name.NAME:
@@ -3038,10 +3055,12 @@ def _noted(items: list, note: str) -> Screens:
 
 
 def _said(text: str) -> gate.GateText:
-    """The user's own words (a restored request stays restored text)."""
+    """The user's own words as they came in (marked once where they enter: the typed prompt, the voice
+    transcript, the name reply), or a restored request. Plain text is refused (plan §15 R3): it lost its
+    type on the way, and is never turned into the user's words here."""
     if type(text) in (gate.UserWords, gate.RestoredText):
         return text
-    return gate.user_words(text)
+    raise gate.Refused("the request is plain text, not the user's own words as they came in")
 
 
 def _draft_of(text: str) -> str:

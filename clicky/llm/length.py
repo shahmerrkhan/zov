@@ -261,8 +261,11 @@ class DailyLimits(Protocol):
 
 
 def _judge_prompt(transcript: str, triggers: list[Trigger]) -> gate.Prompt:
-    """The judge's prompt; the transcript (and every piece of it) goes as the user's own words."""
-    said = transcript if type(transcript) is gate.UserWords else gate.user_words(transcript)
+    """The judge's prompt; the transcript (and every piece of it) goes as the user's own words. Plain
+    text is refused (plan §15 R3): it is never turned into the user's words here."""
+    if type(transcript) is not gate.UserWords:
+        raise gate.Refused("the transcript is plain text, not the user's own words")
+    said = transcript
     parts: list[gate.GateText] = [gate.fixed("transcript:\n"), said, gate.fixed("\n\nphrases:")]
     for number, trigger in enumerate(triggers, start=1):
         context = gate.one_line(gate.cut(said, max(0, trigger.start - 40), trigger.end + 40))
@@ -345,8 +348,8 @@ async def decide_length(
 ) -> LengthDecision:
     """The length a voice question asks for (mode: "vision", "writing" or "code"). The transcript is
     the user's own words (the D7 pass runs first, so phrase positions match what is sent)."""
-    if type(transcript) is not gate.UserWords:
-        transcript = gate.user_words(transcript)
+    if type(transcript) is not gate.UserWords:  # plan §15 R3: refused, never turned into the user's words
+        raise gate.Refused("the transcript is plain text, not the user's own words")
     triggers = find_triggers(transcript)
     if not triggers:
         return LengthDecision()

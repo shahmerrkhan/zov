@@ -437,6 +437,7 @@ def _box_text(f: Field) -> gate.GateText:
     return gate.quote(gate.head_tail(_screen(f.text), BOX_TEXT_LIMIT))
 
 
+REFUSED_WHY = "the request lost its \"your words\" mark on the way, so Clicky didn't send it"
 BOX_TEXT_LIMIT = 600  # characters of a box's text in a prompt (head + " … " + tail)
 
 
@@ -531,7 +532,9 @@ def _prompt(
         lines += [gate.fill('- into "{label}" ({what}): {text}', label=_screen(e.label),
                             what=_typed_or_plain(e.what) if e.what else gate.fixed("text"),
                             text=gate.quote(_typed_or_plain(e.text))) for e in earlier]
-    said = request if type(request) in (gate.UserWords, gate.RestoredText) else gate.user_words(request)
+    if type(request) not in (gate.UserWords, gate.RestoredText):  # plan §15 R3: refused, never converted
+        raise gate.Refused("the request is plain text, not the user's own words")
+    said = request
     lines += [
         gate.fixed(""),
         gate.fill("what the user asked for: {r}", r=gate.quote(said)),
@@ -1171,12 +1174,16 @@ async def check_plan(
     """
     started = asyncio.get_running_loop().time()
     decided: list[list[Earlier]] = []  # filled by `_check_plan` once the boxes are listed
-    result = await _check_plan(
-        draft, request, target, client, fast_model, strong_model, limits, capture, fields_of,
-        fast_timeout_s, strong_timeout_s, earlier, max_output_tokens, retry_timeout_s, second_request_s,
-        name_known, text_only_timeout_s, acting, with_buttons, browser_check,
-        decided=decided if decide_follow_up else None, no_screen=no_screen,
-    )
+    try:
+        result = await _check_plan(
+            draft, request, target, client, fast_model, strong_model, limits, capture, fields_of,
+            fast_timeout_s, strong_timeout_s, earlier, max_output_tokens, retry_timeout_s, second_request_s,
+            name_known, text_only_timeout_s, acting, with_buttons, browser_check,
+            decided=decided if decide_follow_up else None, no_screen=no_screen,
+        )
+    except gate.Refused as exc:  # fail closed: nothing sent, nothing typed; the draft goes to the bubble
+        logger.warning("where-to-type: nothing sent: %s", exc)
+        result = CheckResult(FAILED, why=REFUSED_WHY)
     if decided:
         result.earlier = decided[0]
     logger.info("where-to-type: the check took %.1f s in all (%s)", asyncio.get_running_loop().time() - started,

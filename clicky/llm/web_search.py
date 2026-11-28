@@ -89,13 +89,18 @@ def one_link_per_site(results: list[SearchResult]) -> list[SearchResult]:
 def format_for_model(outcome: SearchOutcome) -> str:
     """The search results framed as untrusted reference material: a gate `Prompt` of Clicky's own
     framing, the query (the user's words or the model-written query) and the results as SearchText
-    (D8). Results that aren't SearchText (not from the door) are made SearchText here."""
+    (D8). A result or query that isn't gate text (it didn't come back through the door) is refused
+    (gate.Refused): nothing is turned into search text here (plan §15 R3)."""
     from ..privacy import gate
 
     def found(text: str) -> gate.GateText:
-        return text if type(text) is gate.SearchText else gate.search_text(text)
+        if type(text) is not gate.SearchText:
+            raise gate.Refused("a search result is plain text, not one the door made")
+        return text
 
-    query = outcome.query if type(outcome.query) in gate.QUERY_TYPES else gate.search_text(outcome.query)
+    if type(outcome.query) not in gate.QUERY_TYPES:
+        raise gate.Refused("the search query is plain text, not the user's words or a model-written query")
+    query = outcome.query
     parts: list[gate.GateText] = [
         gate.fill('web search results for "{query}".\n', query=query),
         gate.fixed(
@@ -106,7 +111,7 @@ def format_for_model(outcome: SearchOutcome) -> str:
     ]
     for number, result in enumerate(outcome.results, start=1):
         parts.append(gate.fill("[{n}] {title} ({site})\n{content}\n\n", n=number, title=found(result.title),
-                               site=gate.search_text(site_name(result.url)), content=gate.trim(found(result.content))))
+                               site=gate.site_of(found(result.url)), content=gate.trim(found(result.content))))
     parts.append(gate.fixed("</search_results>"))
     return gate.prompt(*parts)
 
