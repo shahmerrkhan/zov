@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 
 from ..acting import windows as win
+from ..privacy import check as privacy_check
 from ..writing.typer import atspi
 from . import marks
 from .api import ElementRef, Observation, WindowRef
@@ -47,6 +48,7 @@ NO_ACTIVE = "no app window is active"
 NO_PID = "the active window has no process id, so its elements can't be read"
 NO_ELEMENTS = "the active window's elements can't be read"
 OTHER_WINDOW = "accessibility shows another window of that app, so no elements are numbered"
+NOT_FULLY_READ = "the active window couldn't be fully read, so no elements are numbered"
 NO_SCREENSHOT = "no screenshot"
 
 
@@ -105,12 +107,14 @@ def clean_elements(raw: object) -> list[dict]:
     return kept
 
 
-def same_window(helper_title: object, x_title: str) -> bool:
-    """The helper read the window X11 calls active (titles agree, or one can't be read)."""
-    if not isinstance(helper_title, str) or not helper_title.strip() or not x_title.strip():
-        return True
-    a, b = helper_title.strip(), x_title.strip()
-    return a in b or b in a
+def same_window(helper: object, info: win.WindowInfo | None,
+                frame: tuple[int, int, int, int] | None = None) -> bool:
+    """The helper read exactly the window X11 calls active (plan-privacy §4 step 2.10, S33): its walk
+    finished, same pid, the same trimmed title (both non-empty), frame within 4 px of the app area or
+    of the whole frame (`frame`, title bar included). Anything less: no."""
+    if info is None:
+        return False
+    return privacy_check.confirmed(helper, info.pid, info.title, ((info.x, info.y, info.width, info.height), frame))
 
 
 def number(items: list[dict], window_id: int, pid: int) -> tuple[tuple[ElementRef, ...], tuple[Seen, ...]]:
@@ -167,12 +171,12 @@ class Desktop:
     def __init__(self) -> None:
         self.seen: tuple[Seen, ...] = ()
 
-    async def elements(self, pid: int) -> tuple[list[dict] | None, str]:
-        """(the cleaned element list and the helper's window title) or (None, why)."""
+    async def elements(self, pid: int) -> tuple[list[dict] | None, dict]:
+        """(the cleaned element list and the helper's whole answer) or (None, the answer)."""
         result = await atspi("elements", pid)
         if not result.get("ok"):
-            return None, str(result.get("why", ""))
-        return clean_elements(result.get("elements")), str(result.get("window", ""))
+            return None, result
+        return clean_elements(result.get("elements")), result
 
     async def observe(self, screenshot: bool = True) -> Observation:
         started = time.monotonic()
@@ -192,10 +196,12 @@ class Desktop:
         elif active.pid is None:
             notes.append(NO_PID)
         else:
-            items, title = await self.elements(active.pid)
+            items, answer = await self.elements(active.pid)
             if items is None:
                 notes.append(NO_ELEMENTS)
-            elif not same_window(title, active.title):
+            elif answer.get("complete") is not True:
+                notes.append(NOT_FULLY_READ)
+            elif not same_window(answer, win.window_info(active.id), win.frame_box(active.id)):
                 notes.append(OTHER_WINDOW)
             else:
                 refs, self.seen = number(items, active.id, active.pid)

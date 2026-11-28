@@ -45,8 +45,12 @@ Commands (each prints one JSON line):
                  in the app's active window, at most ELEMENT_LIMIT, in reading order
                  → {"ok": true, "window": "<title>", "frame": [x, y, w, h] or null,
                  "elements": [{"id", "role", "name", "kind": "control" | "box", "focused",
-                 "x", "y", "w", "h"}, ...]}; a box inside another box (the paragraphs of a
-                 rich-text box) is left out. Names are screen text.
+                 "x", "y", "w", "h"}, ...], "complete": true | false, "pid": <pid>,
+                 "address": "<text>"}; a box inside another box (the paragraphs of a
+                 rich-text box) is left out. Names are screen text. "complete" is false when the
+                 walk was cut off (ELEMENT_SCAN_LIMIT objects, ELEMENT_WALK_LIMIT_S, depth or child
+                 caps, an object that couldn't be read). "address" is the text of the first text
+                 entry in the window's top ADDRESS_STRIP_PX that looks like a web address, else "".
   at <pid> <x> <y>
                  what is at that screen point in the app: {"ok": true, "found": false} or
                  {"ok": true, "found": true, "kind": "text" | "control" | "other", "role",
@@ -81,6 +85,8 @@ ELEMENT_LIMIT = 80  # numbered elements per observation (S10)
 ELEMENT_SCAN_LIMIT = 800  # objects looked at for them
 ELEMENT_WALK_LIMIT_S = 2.5
 ELEMENT_NAME_LIMIT = 200  # characters of a name
+ADDRESS_STRIP_PX = 160  # the address bar sits in this strip at the top of a browser window
+ADDRESS_LIMIT = 2000  # characters of an address
 CONTROL_ROLES = frozenset({
     "push button", "toggle button", "split button", "button",  # buttons
     "link",  # links
@@ -505,11 +511,14 @@ def collect_elements(window, window_index, Atspi, clock=time.monotonic):
     except Exception:  # noqa: BLE001 - no frame: positions aren't filtered
         frame, bounds = None, None
     found, seen, started = [], [0], clock()
+    cut = [False]  # the walk didn't read everything: "complete" is false
+    address = [""]
 
     def walk(node, depth, path):
-        if node is None or depth > 40 or seen[0] >= ELEMENT_SCAN_LIMIT:
+        if node is None:
             return
-        if clock() - started > ELEMENT_WALK_LIMIT_S:
+        if depth > 40 or seen[0] >= ELEMENT_SCAN_LIMIT or clock() - started > ELEMENT_WALK_LIMIT_S:
+            cut[0] = True
             return
         seen[0] += 1
         try:
@@ -517,29 +526,60 @@ def collect_elements(window, window_index, Atspi, clock=time.monotonic):
             if depth > 0 and not states.contains(Atspi.StateType.SHOWING):
                 return
             kind = element_kind(node, Atspi) if depth > 0 else None
-        except Exception:  # noqa: BLE001 - an object that just went away
+        except Exception:  # noqa: BLE001 - an object that just went away: not read
+            cut[0] = True
             return
         if kind is not None:
             item = _element_item(node, Atspi, kind, f"{window_index}:" + ".".join(str(i) for i in path), states)
             if item is not None and _inside(item, bounds):
                 found.append(item)
+                if kind == "box" and not address[0] and _in_address_strip(item, frame):
+                    address[0] = _address_text(node, Atspi)
             if kind == "box":
                 return  # the paragraphs of a rich-text box: the outer box is the element
         try:
-            count = min(node.get_child_count(), 200)
+            total = node.get_child_count()
         except Exception:  # noqa: BLE001
+            cut[0] = True
             return
-        for i in range(count):
+        if total > 200:
+            cut[0] = True
+        for i in range(min(total, 200)):
             try:
                 child = node.get_child_at_index(i)
-            except Exception:  # noqa: BLE001 - gone: walk() skips None
+            except Exception:  # noqa: BLE001 - gone: not read
+                cut[0] = True
                 child = None
             walk(child, depth + 1, path + [i])
 
     walk(window, 0, [])
     found.sort(key=lambda e: (e["y"], e["x"]))  # reading order: top to bottom, then left to right
     framed = [frame.x, frame.y, frame.width, frame.height] if frame is not None else None
-    return {"ok": True, "window": window.get_name() or "", "frame": framed, "elements": found[:ELEMENT_LIMIT]}
+    return {"ok": True, "window": window.get_name() or "", "frame": framed, "elements": found[:ELEMENT_LIMIT],
+            "complete": not cut[0], "address": address[0]}
+
+
+def _in_address_strip(item, frame):
+    """A text entry near the top of the window (where a browser's address bar is)."""
+    return item["role"] == "entry" and frame is not None and item["y"] - frame.y < ADDRESS_STRIP_PX
+
+
+def _looks_like_address(text):
+    text = text.strip()
+    if not text or any(ch.isspace() for ch in text):
+        return False
+    return "://" in text or "." in text or text.lower().startswith("localhost")
+
+
+def _address_text(node, Atspi):
+    """The entry's text when it looks like a web address, else ""."""
+    try:
+        if node.get_text_iface() is None:
+            return ""
+        text = Atspi.Text.get_text(node, 0, min(Atspi.Text.get_character_count(node), ADDRESS_LIMIT))
+    except Exception:  # noqa: BLE001 - unreadable: no address (alone it doesn't flag)
+        return ""
+    return text.strip() if isinstance(text, str) and _looks_like_address(text) else ""
 
 
 def _element_item(node, Atspi, kind, element_id, states):
@@ -572,7 +612,7 @@ def list_elements(pid):
     if found is None:
         return {"ok": False, "why": why}
     window_index, window = found
-    return collect_elements(window, window_index, Atspi)
+    return dict(collect_elements(window, window_index, Atspi), pid=pid)
 
 
 def _node_at_path(pid, node_id):
