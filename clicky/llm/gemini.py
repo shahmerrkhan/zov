@@ -26,9 +26,6 @@ from google.genai import errors, types
 
 logger = logging.getLogger(__name__)
 
-# Until every caller goes through the door (plan B3 sub-steps 3.2–3.7) an unsealed request is still
-# built, with a log line. Removed in 3.8, when an unsealed request is refused.
-_ACCEPT_UNSEALED = True
 
 
 class UnsealedRequest(Exception):
@@ -152,11 +149,8 @@ def _media_resolution(request: GeminiRequest) -> types.MediaResolution | None:
 def _require_sealed(request: GeminiRequest, system_prompt: object = None) -> None:
     from ..privacy import gate
 
-    if gate.is_sealed(request, system_prompt):
-        return
-    if not _ACCEPT_UNSEALED:
+    if not gate.is_sealed(request, system_prompt):
         raise UnsealedRequest("gemini: the request wasn't sealed by the provider door")
-    logger.debug("gemini: unsealed request built (allowed until B3.8)")
 
 
 def _build_contents(request: GeminiRequest) -> list[types.Content]:

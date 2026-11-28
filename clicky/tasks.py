@@ -45,7 +45,15 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from .privacy import gate
+
 logger = logging.getLogger(__name__)
+
+
+def _stripped(draft: str) -> str:
+    """The draft without surrounding blanks, keeping its gate type (plan-privacy §4 step 5): a draft
+    from a gated answer must stay model text to go back to Gemini in history."""
+    return gate.trim(draft) if isinstance(draft, gate.GateText) else draft.strip()
 
 IDLE_BEFORE_FOCUS_S = 3.0  # the user must have left keyboard and mouse alone this long
 MAX_TRIES = 10  # failed tries before the draft goes to the bubble and the clipboard
@@ -189,7 +197,7 @@ class BackgroundTasks:
         """
         if not self.has_room():
             return None
-        task = BgTask(request=request, target=target, box=box, payload=payload, draft=draft.strip(),
+        task = BgTask(request=request, target=target, box=box, payload=payload, draft=_stripped(draft),
                       adopted=adopted, announced=announced)
         self._tasks.append(task)
         task.job = asyncio.ensure_future(self._run(task))
@@ -284,7 +292,7 @@ class BackgroundTasks:
             why = "the draft came back empty"
             for retry in range(len(self._draft_gaps_s) + 1 if not task.draft else 0):
                 try:
-                    task.draft = (await self._write(task) or "").strip()
+                    task.draft = _stripped(await self._write(task) or "")
                     why = "the draft came back empty"
                 except asyncio.CancelledError:
                     raise

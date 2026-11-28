@@ -19,7 +19,6 @@ without anything getting around it. Nothing here logs prompt, screen or answer t
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -28,35 +27,6 @@ from ..privacy import gate
 from .web_search import SearchOutcome, SearchResult
 
 logger = logging.getLogger(__name__)
-
-# Until every caller is on the gate types (plan B3 sub-steps 3.2–3.7) a request holding plain text is
-# still let through after the D7 pass, with a log line. Removed in 3.8, when the door refuses them.
-_LENIENT = True
-
-
-def _lenient_text(value: object) -> object:
-    if isinstance(value, str) and not isinstance(value, gate.GateText):
-        return gate.strong_hide(value)
-    return value
-
-
-def _lenient_copy(request: Any) -> Any:
-    from .gemini import ConversationTurn, LabeledImage
-
-    return dataclasses.replace(
-        request,
-        user_prompt=_lenient_text(request.user_prompt),
-        images=[LabeledImage(i.data, _lenient_text(i.label)) for i in request.images],
-        history=[ConversationTurn(_lenient_text(t.user_text), _lenient_text(t.assistant_text)) for t in request.history],
-        search_context=_lenient_text(request.search_context),
-    )
-
-
-def _wrap_system(system: object) -> object:
-    if _LENIENT and isinstance(system, str) and not isinstance(system, gate.GateText):
-        return gate.strong_hide(system)
-    return system
-
 
 class Door:
     """`provider()` gives the Gemini client (or None), `search_provider()` the Tavily client (or
@@ -78,12 +48,9 @@ class Door:
         try:
             checked, system_checked = gate.check_request(request, system)
         except gate.Refused as exc:
-            if not _LENIENT:
-                self.refused += 1
-                logger.warning("door: request refused: %s", exc)
-                raise
-            logger.debug("door: plain part let through until 3.8: %s", exc)
-            checked, system_checked = _lenient_copy(request), _wrap_system(system)
+            self.refused += 1
+            logger.warning("door: request refused: %s", exc)
+            raise
         serial = gate.seal(checked, system_checked)
         return checked, system_checked, serial
 
@@ -142,11 +109,9 @@ class Door:
         try:
             checked = gate.check_query(query)
         except gate.Refused as exc:
-            if not _LENIENT or not isinstance(query, str):
-                self.refused += 1
-                logger.warning("door: search refused: %s", exc)
-                raise
-            checked = gate.user_words(query)
+            self.refused += 1
+            logger.warning("door: search refused: %s", exc)
+            raise
         gate.seal(checked)
         outcome = await provider.search(checked)
         outcome.results = [SearchResult(gate.search_text(r.title), gate.search_text(r.url),

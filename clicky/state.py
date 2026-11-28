@@ -1124,7 +1124,7 @@ class CompanionStateMachine(QObject):
             screen_note = getattr(screens, "note", "")
 
             if parsed_prompt.search:
-                query = question
+                query = _said(question)  # the user's own words as the query (D7 at the door)
                 if voice is not None and self._search_unavailable_reason() is None:
                     show("writing a search query…")
                     query, _ = await write_search_query(
@@ -1280,7 +1280,7 @@ class CompanionStateMachine(QObject):
                 length_check = asyncio.ensure_future(self._voice_length(question, "writing"))
 
             if parsed.search:
-                query = question
+                query = _said(question)  # the user's own words as the query (D7 at the door)
                 if voice and self._search_unavailable_reason() is None:
                     show("writing a search query…")
                     query, _ = await write_search_query(self._client(), settings.gemini_fast_model, _said(question), [])

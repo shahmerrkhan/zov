@@ -26,9 +26,7 @@ from tavily.errors import TimeoutError as TavilyTimeoutError
 logger = logging.getLogger(__name__)
 
 # The search client is a provider behind the shared provider door (llm/door.py): it takes only a
-# query the door sealed. Until every caller goes through the door (plan B3 3.2–3.7) an unsealed one
-# is still sent, with a log line; removed in 3.8.
-_ACCEPT_UNSEALED = True
+# query the door sealed.
 
 
 class UnsealedQuery(Exception):
@@ -124,9 +122,7 @@ class WebSearch:
         from ..privacy import gate
 
         if not gate.is_sealed(query):
-            if not _ACCEPT_UNSEALED:
-                raise UnsealedQuery("tavily: the query wasn't sealed by the provider door")
-            logger.debug("tavily: unsealed query sent (allowed until B3.8)")
+            raise UnsealedQuery("tavily: the query wasn't sealed by the provider door")
         outcome = SearchOutcome(query=query)
         try:
             response = await self._client.search(

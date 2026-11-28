@@ -63,6 +63,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
+from functools import lru_cache
 
 from ..acting.closeup import Ask as CloseupAsk
 from ..acting.closeup import ask_in_time
@@ -474,7 +475,16 @@ def _option_label(option) -> gate.GateText:
         title = window_title(getattr(ref, "title", None))
         cls = gate.fixed("app") if title == gate.PRIVATE_WINDOW else _screen(getattr(ref, "app_class", ""))
         return gate.fill("{cls} — {title}", cls=cls, title=gate.quote(gate.cut(title, 0, 60)))
+    if type(option.label) is str:  # a link from Clicky's table or an installed app's name: never screen text
+        return _place_name(option.label)
     return _screen(option.label)
+
+
+@lru_cache(maxsize=256)
+def _place_name(name: str) -> gate.ClearedText:
+    """A link's or app's name cleared like screen text, once: the same few dozen names are in every
+    where-to-type prompt (memory only; window titles and box text are never kept)."""
+    return gate.cleared(name)
 
 
 def _typed_or_plain(text: str) -> gate.GateText:

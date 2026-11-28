@@ -320,9 +320,21 @@ def _privacy_entries(sensitive: Path, write_list: Path) -> tuple[PrivacyEntry, .
     return pinned + new
 
 
-def _privacy_match(p: PrivacyEntry, text: str, words: list[str], joined: str, accent_words: list[str]) -> bool:
-    from ..privacy import forms
+def _forms():
+    """privacy/forms.py, imported on first use (it imports this module)."""
+    global _FORMS
+    if _FORMS is None:
+        from ..privacy import forms
 
+        _FORMS = forms
+    return _FORMS
+
+
+_FORMS = None
+
+
+def _privacy_match(p: PrivacyEntry, text: str, words: list[str], joined: str, accent_words: list[str]) -> bool:
+    forms = _forms()
     e = p.entry
     if e.symbol:
         return e.symbol in text
@@ -343,8 +355,9 @@ def _key(word: str) -> str:
 @dataclass(frozen=True)
 class _Index:
     entries: tuple[PrivacyEntry, ...]
-    always: tuple[int, ...]  # symbols, scripts without spaces, one-letter words: tried on every text
-    by_key: dict[str, tuple[int, ...]]  # "w:" + key (normalised words) or "a:" + key (accents kept)
+    always: tuple[int, ...]  # entries whose first word has one letter: tried on every text
+    by_key: dict[str, tuple[int, ...]]  # "w:"/"a:" + a word start (normalised / accents kept), "s:" + a
+    # symbol's first character, "j:" + the first character of a phrase in a script without spaces
 
 
 _indexes: dict[int, _Index] = {}
@@ -361,7 +374,11 @@ def _index(entries: tuple[PrivacyEntry, ...]) -> _Index:
     for i, p in enumerate(entries):
         e = p.entry
         ws = p.accent_words or e.words
-        if e.symbol or e.joined or not ws or len(ws[0]) < 2:
+        if e.symbol:  # found in the raw text, so its first character is there
+            by_key.setdefault("s:" + e.symbol[0], []).append(i)
+        elif e.joined:  # found in the text with spaces removed
+            by_key.setdefault("j:" + e.joined[0], []).append(i)
+        elif not ws or len(ws[0]) < 2:
             always.append(i)
         else:
             by_key.setdefault(("a:" if p.accent_words else "w:") + _key(ws[0]), []).append(i)
@@ -380,7 +397,8 @@ def _scan(texts: tuple[str, ...], entries: tuple[PrivacyEntry, ...]) -> list[Pri
             continue
         norm = normalize(text)
         words, joined, accent_words = norm.split(), norm.replace(" ", ""), with_accents(text).split()
-        keys = {"w:" + w[:n] for w in words for n in (1, 2)} | {"a:" + w[:n] for w in accent_words for n in (1, 2)}
+        keys = {"w:" + w[:n] for w in words for n in (1, 2)} | {"a:" + w[:n] for w in accent_words for n in (1, 2)} \
+            | {"s:" + c for c in set(text)} | {"j:" + c for c in set(joined)}
         tried = set(index.always)
         for k in keys:
             tried.update(index.by_key.get(k, ()))
@@ -408,10 +426,25 @@ def privacy_hits(*texts: str) -> list[tuple[str, str]]:
         return [UNREADABLE_HIT]
 
 
+_by_category: dict[tuple[int, str], tuple[tuple[PrivacyEntry, ...], tuple[PrivacyEntry, ...]]] = {}
+
+
+def _of_category(entries: tuple[PrivacyEntry, ...], category: str) -> tuple[PrivacyEntry, ...]:
+    """The entries of one category, the same tuple each time (so its scan index is built once)."""
+    kept = _by_category.get((id(entries), category))
+    if kept is not None and kept[0] is entries:
+        return kept[1]
+    if len(_by_category) >= 32:
+        _by_category.clear()
+    picked = tuple(p for p in entries if p.category == category)
+    _by_category[(id(entries), category)] = (entries, picked)
+    return picked
+
+
 def weak_hits(*texts: str) -> list[str]:
     """The `[weak]` words in these texts (context only: never private on their own)."""
     entries = privacy_entries()
-    return [p.entry.raw for p in _scan(texts, tuple(p for p in entries if p.category == WEAK))]
+    return [p.entry.raw for p in _scan(texts, _of_category(entries, WEAK))]
 
 
 def category_hits(category: str, *texts: str) -> list[str] | None:
@@ -420,4 +453,4 @@ def category_hits(category: str, *texts: str) -> list[str] | None:
     entries = privacy_entries()
     if not entries:
         return None
-    return [p.entry.raw for p in _scan(texts, tuple(p for p in entries if p.category == category))]
+    return [p.entry.raw for p in _scan(texts, _of_category(entries, category))]
