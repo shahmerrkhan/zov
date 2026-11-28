@@ -1,0 +1,540 @@
+"""The gate (plan-privacy §4 step 5): the only kinds of text and image that may leave the machine.
+
+Every part of an outgoing model or search request is one of the gate's own types, made only here:
+- `UserWords`: the user's own typed or spoken words (transcripts, the name reply);
+- `ClearedText`: screen-derived text after the window check's word lists and patterns;
+- `FixedText`: Clicky's own prompt templates (string literals and ALL_CAPS constants only; the
+  no-bypass scan checks every call);
+- `ModelText`: Gemini's own earlier answers, made only from the reply to a request that passed the
+  gate this session;
+- `SearchText`: web search results; `CodeText`: Code mode's closing text; `RestoredText`: drafts and
+  requests reloaded from disk after a restart (marked restored);
+- `Prompt`: a prompt put together from gate-typed parts (`prompt`, `fill`);
+- `SystemPrompt`: the system prompt, from `FixedText`, `ModelText` and `Prompt` parts;
+- `ClearedPixels` (masked full-size pixels, local only) and `ClearedImage` (the encoded image that
+  may be sent, only when the look's OCR check passed: N2).
+
+Every text type is a `str` subclass that only this module can construct, so any change made outside
+the gate's helpers (`+`, `.strip()`, an f-string, slicing) gives a plain `str`, which the door
+refuses. The same holds for `ClearedImage` (a `bytes` subclass) and `ClearedPixels`.
+
+Every text gets the D7 pass when it is made and again at the door: card numbers (Luhn), IBANs
+(mod 97) and API-key shapes become "[hidden]". The word lists are never applied to `UserWords`.
+
+`check_request` / `seal` / `is_sealed` are for the provider door (`llm/door.py`) and the provider
+clients only. Nothing here is sent anywhere, logged with its text, or stored on disk.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import json
+import re
+import string
+import weakref
+from typing import Any, Self
+
+from ..acting import words
+from . import patterns
+
+HIDDEN = patterns.HIDDEN
+PRIVATE_WINDOW = "private window"
+
+_KEY = object()  # only this module holds it: the gate types can't be made anywhere else
+
+
+class Refused(Exception):
+    """The door won't send this request. `str(exc)` names the part (never its text)."""
+
+
+# ---------------------------------------------------------------------------------------------------
+# D7: the strong-pattern pass
+
+
+def strong_hide(text: str) -> str:
+    """Card numbers, IBANs and API-key shapes replaced by "[hidden]" (D7). No word list, no ID rule:
+    this runs on the user's own words too, where "password" must stay."""
+    if not text:
+        return text
+    spans = sorted((f.start, f.end) for f in patterns.cards(text) + patterns.ibans(text) + patterns.keys(text))
+    out, at = [], 0
+    for start, end in spans:
+        if end <= at:
+            continue
+        out.append(text[at:max(start, at)])
+        if start >= at:
+            out.append(HIDDEN)
+        at = end
+    out.append(text[at:])
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------------------------------
+# The text types
+
+
+class GateText(str):
+    """Base of the gate's text types. Constructed only by this module."""
+
+    kind = "gate text"
+
+    def __new__(cls, value: str, key: object = None, origin: int = 0) -> Self:
+        if key is not _KEY:
+            raise TypeError("only the privacy gate makes gate text")
+        obj = super().__new__(cls, strong_hide(str(value)))
+        obj._origin = origin
+        return obj
+
+    def __reduce__(self):  # a pickled or copied gate text comes back as plain text
+        return (str, (str(self),))
+
+
+class UserWords(GateText):
+    kind = "user words"
+
+
+class ClearedText(GateText):
+    kind = "cleared text"
+
+
+class FixedText(GateText):
+    kind = "fixed text"
+
+
+class ModelText(GateText):
+    kind = "model text"
+
+
+class SearchText(GateText):
+    kind = "search text"
+
+
+class CodeText(GateText):
+    kind = "code text"
+
+
+class RestoredText(GateText):
+    kind = "restored text"
+    restored = True
+
+
+class Prompt(GateText):
+    kind = "prompt"
+
+
+class SystemPrompt(GateText):
+    kind = "system prompt"
+
+
+TEXT_TYPES = (UserWords, ClearedText, FixedText, ModelText, SearchText, CodeText, RestoredText, Prompt)
+HISTORY_USER_TYPES = (UserWords, RestoredText)
+HISTORY_ANSWER_TYPES = (ModelText, RestoredText)
+SEARCH_CONTEXT_TYPES = (SearchText, Prompt)
+SYSTEM_PARTS = (FixedText, ModelText, Prompt)
+QUERY_TYPES = (UserWords, ModelText, Prompt)
+
+
+def _same(kind: type, value: str, like: GateText | None = None) -> GateText:
+    return kind(value, _KEY, like._origin if like is not None else 0)
+
+
+def _gate_text(value: object) -> bool:
+    return type(value) in TEXT_TYPES
+
+
+# ---------- makers
+
+
+def user_words(text: str) -> UserWords:
+    """The user's own typed or spoken words. The word lists don't apply (D7)."""
+    return UserWords(text or "", _KEY)
+
+
+def fixed(text: str) -> FixedText:
+    """One of Clicky's own prompt templates (a string literal or an ALL_CAPS constant: scanned)."""
+    return FixedText(text or "", _KEY)
+
+
+def cleared(text: str | None) -> ClearedText:
+    """Screen-derived text (element names, box text, button text, page text) after step 2's checks:
+    a word-list hit hides the whole text, a pattern hit only the match. An unreadable word list hides
+    everything (fail closed)."""
+    if not text:
+        return ClearedText("", _KEY)
+    if words.privacy_hits(text):
+        return ClearedText(HIDDEN, _KEY)
+    return ClearedText(patterns.hide(text), _KEY)
+
+
+def title(text: str | None, private: bool) -> ClearedText:
+    """A window title for a prompt: "private window" for a private one (never its words), else the
+    title cleaned like any screen text. An empty or unreadable title counts as private (U4)."""
+    if private or not text or not text.strip():
+        return ClearedText(PRIVATE_WINDOW, _KEY)
+    return cleared(text)
+
+
+def search_text(text: str | None) -> SearchText:
+    """Web search results (titles, snippets, site names): D7 pass only (D8)."""
+    return SearchText(text or "", _KEY)
+
+
+def code_text(text: str | None) -> CodeText:
+    """Code mode's closing text, for the spoken summary only (D8)."""
+    return CodeText(text or "", _KEY)
+
+
+def restored(text: str | None) -> RestoredText:
+    """A draft, request or earlier piece reloaded from disk after a restart (D8)."""
+    return RestoredText(text or "", _KEY)
+
+
+def label(text: GateText | None) -> ClearedText | None:
+    """A box label for a prompt, from screen text or a restored label, re-checked against the word
+    lists and patterns. A label that fails the check is dropped (None)."""
+    if text is None:
+        return None
+    if type(text) not in (ClearedText, RestoredText):
+        raise Refused("a box label must be cleared or restored text")
+    plain = str(text)
+    if plain == HIDDEN or words.privacy_hits(plain) or patterns.find(plain):
+        return None
+    return ClearedText(plain, _KEY)
+
+
+# ---------- helpers that keep the type
+
+
+def _need(value: object, what: str = "text") -> GateText:
+    if not _gate_text(value) and type(value) is not SystemPrompt:
+        raise Refused(f"{what} is not gate text")
+    return value  # type: ignore[return-value]
+
+
+def trim(text: GateText) -> GateText:
+    _need(text)
+    return _same(type(text), str(text).strip(), text)
+
+
+def cut(text: GateText, start: int | None = None, end: int | None = None) -> GateText:
+    _need(text)
+    return _same(type(text), str(text)[start:end], text)
+
+
+def head_tail(text: GateText, limit: int, gap: str = " … ") -> GateText:
+    """The text, or its first and last `limit // 2` characters with " … " between (box text)."""
+    _need(text)
+    plain = str(text)
+    if len(plain) <= limit:
+        return text
+    half = limit // 2
+    return _same(type(text), plain[:half] + gap + plain[-half:], text)
+
+
+def quote(text: GateText) -> GateText:
+    """JSON quoting for prompts (`json.dumps(..., ensure_ascii=False)`), same type."""
+    _need(text)
+    return _same(type(text), json.dumps(str(text), ensure_ascii=False), text)
+
+
+def join(sep: str, parts: list[GateText] | tuple[GateText, ...]) -> GateText:
+    """Parts of one type joined by `sep` (a short literal separator)."""
+    parts = list(parts)
+    if not parts:
+        return FixedText("", _KEY)
+    kind = type(_need(parts[0]))
+    for part in parts:
+        if type(_need(part)) is not kind:
+            raise Refused("join takes parts of one type")
+    if not isinstance(sep, str) or len(sep) > 8 or any(ch.isalnum() for ch in sep):
+        raise Refused("join's separator must be a short literal without letters or digits")
+    return _same(kind, sep.join(str(p) for p in parts), parts[0])
+
+
+_DRAFT_JUNK = re.compile(r"\[POINT[^\]]*\]?|\[NEED_SCREEN\]|\[REVISION\]", re.IGNORECASE)
+
+
+def clean_draft(text: GateText) -> GateText:
+    """The draft as it should be shown and typed: no stray tags, no surrounding blank lines."""
+    _need(text)
+    return _same(type(text), _DRAFT_JUNK.sub("", str(text)).strip(), text)
+
+
+def reword(original: ModelText, rewording: ModelText) -> ModelText:
+    """A spoken-summary rewording of an answer: itself a reply to a gated request (a new ModelText)."""
+    if type(original) is not ModelText or type(rewording) is not ModelText:
+        raise Refused("reword takes model text")
+    return rewording
+
+
+def prompt(*parts: GateText) -> Prompt:
+    """A prompt put together from gate-typed parts, in order."""
+    for part in parts:
+        _need(part, "a prompt part")
+    return Prompt("".join(str(p) for p in parts), _KEY)
+
+
+_FORMATTER = string.Formatter()
+
+
+def fill(template: str, **values: Any) -> Prompt:
+    """`template` (a string literal: scanned) with `{name}` places filled by gate text or numbers."""
+    for _, name, spec, conversion in _FORMATTER.parse(template):
+        if name is None:
+            continue
+        if spec or conversion or name not in values:
+            raise Refused("fill takes plain {name} places with a value for each")
+    out = {}
+    for name, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) and not _gate_text(value):
+            raise Refused(f"fill value {name!r} is not gate text or a number")
+        out[name] = str(value)
+    return Prompt(template.format(**out), _KEY)
+
+
+def system_prompt(*parts: GateText) -> SystemPrompt:
+    """The system prompt from Clicky's own text, the memory summary (model text) and prompts."""
+    for part in parts:
+        if type(part) not in SYSTEM_PARTS:
+            raise Refused("a system prompt part must be fixed text, model text or a prompt")
+    return SystemPrompt("".join(str(p) for p in parts), _KEY)
+
+
+def plain_system_prompt(text: str) -> SystemPrompt:
+    """A system prompt that is one of Clicky's own constants (scanned like `fixed`)."""
+    return SystemPrompt(text or "", _KEY)
+
+
+# ---------------------------------------------------------------------------------------------------
+# Model replies (ModelText) — made only by the door from a sealed request's reply (S49)
+
+_serials = itertools.count(1)
+_passed: set[int] = set()  # serials of requests that passed the gate this session
+
+
+def _new_serial() -> int:
+    serial = next(_serials)
+    _passed.add(serial)
+    return serial
+
+
+def model_reply(text: str, serial: int) -> ModelText:
+    """For the door only: the reply to the request with this serial (it must have passed)."""
+    if serial not in _passed:
+        raise Refused("a reply to a request that didn't pass the gate")
+    return ModelText(text or "", _KEY, serial)
+
+
+def from_this_session(text: object) -> bool:
+    return type(text) is ModelText and text._origin in _passed
+
+
+def forget_session() -> None:
+    """Clicky is exiting (or a test resets): no earlier reply counts any more."""
+    _passed.clear()
+
+
+# ---------------------------------------------------------------------------------------------------
+# Images
+
+
+class ClearedPixels:
+    """Masked full-size pixels (local only; never sent as they are). `sendable` is True only when the
+    look's OCR check passed (N2); `origin` is the image's top-left on the desktop."""
+
+    __slots__ = ("__weakref__", "_image", "origin", "sendable")
+
+    def __init__(self, image, origin: tuple[int, int], sendable: bool, key: object = None) -> None:
+        if key is not _KEY:
+            raise TypeError("only the privacy gate makes cleared pixels")
+        self._image = image
+        self.origin = origin
+        self.sendable = sendable
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return self._image.size
+
+    def local_copy(self):
+        """A copy of the masked pixels for local use only (tests, the by-hand check). Never sent:
+        a PIL image or bytes made from it is not a ClearedImage."""
+        return self._image.copy()
+
+
+class ClearedImage(bytes):
+    """An encoded masked image that may be sent (JPEG)."""
+
+    def __new__(cls, data: bytes, width: int, height: int, key: object = None) -> Self:
+        if key is not _KEY:
+            raise TypeError("only the privacy gate makes cleared images")
+        obj = super().__new__(cls, data)
+        obj.width, obj.height = width, height
+        return obj
+
+    def __reduce__(self):
+        return (bytes, (bytes(self),))
+
+
+def from_mask(image, origin: tuple[int, int], sendable: bool) -> ClearedPixels:
+    """For `privacy/` only (scanned): the mask's output."""
+    return ClearedPixels(image.convert("RGB"), origin, sendable, _KEY)
+
+
+def _pixels(value: object) -> ClearedPixels:
+    if type(value) is not ClearedPixels:
+        raise Refused("not cleared pixels")
+    return value  # type: ignore[return-value]
+
+
+def crop(pixels: ClearedPixels, box: tuple[int, int, int, int]) -> ClearedPixels:
+    """The part (x, y, width, height in desktop pixels) of a cleared look; outside it is black."""
+    from PIL import Image
+
+    px = _pixels(pixels)
+    x, y, w, h = (int(v) for v in box)
+    w, h = max(1, w), max(1, h)
+    ox, oy = px.origin
+    out = Image.new("RGB", (w, h), (0, 0, 0))
+    out.paste(px._image.crop((x - ox, y - oy, x - ox + w, y - oy + h)), (0, 0))
+    return ClearedPixels(out, (x, y), px.sendable, _KEY)
+
+
+def resize(pixels: ClearedPixels, long_side: int) -> ClearedPixels:
+    """Shrunk so the long side fits `long_side` (never grown)."""
+    from PIL import Image
+
+    px = _pixels(pixels)
+    image = px._image
+    if max(image.size) > long_side:
+        scale = long_side / max(image.size)
+        image = image.resize((max(1, int(image.size[0] * scale)), max(1, int(image.size[1] * scale))),
+                             Image.Resampling.LANCZOS)
+    return ClearedPixels(image, px.origin, px.sendable, _KEY)
+
+
+RING, BADGES = "ring", "badges"
+RING_RADIUS = 9
+
+
+def mark(pixels: ClearedPixels, kind: str, **how: Any) -> ClearedPixels:
+    """Clicky's own fixed marks drawn on a copy: `ring` (x, y in image pixels: the close-up ring) or
+    `badges` (marks, origin: Act's numbered badges and outlines from hands/marks.py). Never copies in
+    other pixels."""
+    from PIL import ImageDraw
+
+    px = _pixels(pixels)
+    image = px._image.copy()
+    if kind == RING:
+        x, y, r = float(how["x"]), float(how["y"]), RING_RADIUS
+        ImageDraw.Draw(image).ellipse((x - r, y - r, x + r, y + r), outline=(255, 0, 0), width=3)
+    elif kind == BADGES:
+        from ..hands import marks as hand_marks
+
+        image = hand_marks.draw_marks(image, how["marks"], how.get("origin", px.origin))
+    else:
+        raise Refused(f"unknown mark {kind!r}")
+    return ClearedPixels(image, px.origin, px.sendable, _KEY)
+
+
+def encode(pixels: ClearedPixels, quality: int = 75, long_side: int | None = None) -> ClearedImage | None:
+    """The JPEG that may be sent, or None when this look may not leave the machine (OCR didn't pass:
+    N2). Shrinks first when `long_side` is given."""
+    import io
+
+    px = _pixels(pixels)
+    if not px.sendable:
+        return None
+    if long_side is not None:
+        px = resize(px, long_side)
+    buffer = io.BytesIO()
+    px._image.save(buffer, format="JPEG", quality=int(quality))
+    return ClearedImage(buffer.getvalue(), px._image.size[0], px._image.size[1], _KEY)
+
+
+# ---------------------------------------------------------------------------------------------------
+# The door's check and seal
+
+
+def _check_text(value: object, allowed: tuple[type, ...], what: str) -> GateText:
+    if type(value) not in allowed:
+        raise Refused(f"{what} is {'plain text' if isinstance(value, str) else type(value).__name__}, "
+                      "not one of the gate's types")
+    if type(value) is ModelText and not from_this_session(value):
+        raise Refused(f"{what} is model text that didn't come from a gated request")
+    return value  # type: ignore[return-value]
+
+
+def _again(value: GateText) -> GateText:
+    """The last-line D7 pass at the door (same type)."""
+    return _same(type(value), str(value), value)
+
+
+def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
+    """For the door: (a copy of the request with every text part passed again through D7, the system
+    prompt). Raises Refused on any part that isn't one of the gate's types."""
+    from ..llm.gemini import ConversationTurn, GeminiRequest, LabeledImage
+
+    if type(request) is not GeminiRequest:
+        raise Refused("not a model request")
+    if type(system) is not SystemPrompt:
+        raise Refused("the system prompt is plain text, not one of the gate's types")
+    user_prompt = _again(_check_text(request.user_prompt, TEXT_TYPES, "the prompt"))
+    images = []
+    for image in request.images:
+        if type(image) is not LabeledImage:
+            raise Refused("an image part isn't a labelled image")
+        if type(image.data) is not ClearedImage:
+            raise Refused("an image isn't a cleared image")
+        images.append(LabeledImage(image.data, _again(_check_text(image.label, TEXT_TYPES, "an image label"))))
+    history = []
+    for turn in request.history:
+        if type(turn) is not ConversationTurn:
+            raise Refused("a history turn isn't a conversation turn")
+        history.append(ConversationTurn(
+            _again(_check_text(turn.user_text, HISTORY_USER_TYPES, "a history question")),
+            _again(_check_text(turn.assistant_text, HISTORY_ANSWER_TYPES, "a history answer"))))
+    search_context = request.search_context
+    if search_context is not None:
+        search_context = _again(_check_text(search_context, SEARCH_CONTEXT_TYPES, "the search context"))
+    if request.image_detail not in (None, "low", "medium", "high"):
+        raise Refused("unknown image detail")
+    copy = dataclasses.replace(request, user_prompt=user_prompt, images=images, history=history,
+                               search_context=search_context)
+    return copy, _again(system)  # type: ignore[return-value]
+
+
+def check_query(query: object) -> GateText:
+    """For the door: a web search query (the user's words or a model-written query), D7-passed."""
+    return _again(_check_text(query, QUERY_TYPES, "the search query"))
+
+
+_sealed: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+
+
+@dataclasses.dataclass(frozen=True)
+class Seal:
+    serial: int
+    system: SystemPrompt | None
+
+
+def seal(request: Any, system: SystemPrompt | None = None) -> int:
+    """For the door only (scanned): mark this exact checked request (and its system prompt) sealed.
+    Returns the serial its reply's ModelText will carry."""
+    serial = _new_serial()
+    request._gate_seal = Seal(serial, system)
+    _sealed[id(request)] = request
+    return serial
+
+
+def is_sealed(request: object, system: object = None) -> bool:
+    """For provider clients: this exact object was sealed by the door (with this system prompt)."""
+    if _sealed.get(id(request)) is not request:
+        return False
+    stamp = getattr(request, "_gate_seal", None)
+    return isinstance(stamp, Seal) and (system is None or stamp.system is system)
+
+
+def serial_of(request: object) -> int | None:
+    stamp = getattr(request, "_gate_seal", None) if is_sealed(request) else None
+    return stamp.serial if stamp is not None else None
