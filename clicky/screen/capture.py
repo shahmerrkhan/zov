@@ -53,6 +53,16 @@ class CapturedScreen:
         return self.monitor.global_from_local(local_x, local_y)
 
 
+def raw_grab(left: int, top: int, width: int, height: int) -> Image.Image:
+    """The desktop area's pixels at full size, as an RGB image: never shrunk, encoded, stored, logged
+    or sent. Only `clicky/privacy/capture.py` may call this (the no-bypass scan checks it); everything
+    else gets its screenshot from there, masked."""
+    with mss.mss() as sct:
+        grabbed = sct.grab({"left": int(left), "top": int(top), "width": max(1, int(width)),
+                            "height": max(1, int(height))})
+        return Image.frombytes("RGB", grabbed.size, grabbed.rgb)
+
+
 def capture_all_screens(
     primary_focus_index: int | None = None,
     jpeg_quality: int = 75,
