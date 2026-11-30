@@ -3,7 +3,7 @@ time is still in a box of the window (the background's rule), decided at the fir
 
 Fakes only (fake Gemini, fake boxes, fake typer, fake windows); nothing on the desktop is touched."""
 import asyncio, json, os, sys, time
-sys.argv = [sys.argv[0], sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "state_ui"]
+sys.argv = [sys.argv[0], sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state.")]
 from harness_bg import ns, sm, st, F, LOG, check, finish, NOTES, field, MARK
 from clicky.writing import fill as FL
 

@@ -13,10 +13,23 @@ def check(name, cond, extra=""):
     PASS.append(bool(cond))
 
 TMP = Path(tempfile.mkdtemp(prefix="voice5-", dir=sys.argv[2]))
-VOICE = Path.home() / ".local/share/clicky/voice"
-CLIP = Path.home() / ".local/share/clicky/test-files/clip16k.wav"
-with wave.open(str(CLIP)) as w:
-    PCM = w.readframes(w.getnframes())
+# VOICE_DIR: the voice programs (same setting as Clicky's); CLICKY_TEST_CLIP: a 5-min 16 kHz mono speech clip.
+# Without them the checks that need them print SKIP (never a pass) and the rest still run.
+VOICE = Path(os.environ.get("VOICE_DIR") or Path.home() / ".local/share/clicky/voice")
+CLIP = Path(os.environ.get("CLICKY_TEST_CLIP") or Path.home() / ".local/share/clicky/test-files/clip16k.wav")
+WHISPER = (VOICE / "whisper/bin/whisper-cli", VOICE / "whisper/models/ggml-base.en.bin")
+PIPER = (VOICE / "piper/venv/bin/python", VOICE / "piper/voices/en_US-lessac-medium.onnx")
+HAVE_WHISPER = all(p.exists() for p in WHISPER)
+HAVE_PIPER = all(p.exists() for p in PIPER)
+HAVE_CLIP = CLIP.is_file()
+VOICE_SKIPS = []
+def skip(name, why):
+    print(f"SKIP {name}  [skipped ({why})]")
+    VOICE_SKIPS.append(name)
+PCM = b""
+if HAVE_CLIP:
+    with wave.open(str(CLIP)) as w:
+        PCM = w.readframes(w.getnframes())
 SEC = 32000
 
 # ---------- talk key monitor (fake keyboard = a pipe)
@@ -88,10 +101,15 @@ check("clean: long repeated phrase collapsed", Wh.drop_repeated_phrases(("a b c 
 
 slot = HeavySlot()
 work = TMP / "work"
-tr = Wh.WhisperTranscriber(VOICE / "whisper/bin/whisper-cli", VOICE / "whisper/models/ggml-base.en.bin", work, slot)
-t0 = time.time(); text = asyncio.run(tr.transcribe(PCM[: 12 * SEC])); took = time.time() - t0
-check("real whisper-cli: 12 s piece transcribed", text.lower().startswith("okay, so i want to walk you through"), f"{took:.1f}s {text[:70]!r}")
-check("piece audio file deleted afterwards", list(work.glob("*.wav")) == [])
+if HAVE_WHISPER and HAVE_CLIP:
+    tr = Wh.WhisperTranscriber(*WHISPER, work, slot)
+    t0 = time.time(); text = asyncio.run(tr.transcribe(PCM[: 12 * SEC])); took = time.time() - t0
+    check("real whisper-cli: 12 s piece transcribed", text.lower().startswith("okay, so i want to walk you through"), f"{took:.1f}s {text[:70]!r}")
+    check("piece audio file deleted afterwards", list(work.glob("*.wav")) == [])
+else:
+    why = "no voice programs" if not HAVE_WHISPER else "no test clip"
+    skip("real whisper-cli: 12 s piece transcribed", why)
+    skip("piece audio file deleted afterwards", why)
 
 fake = TMP / "fake-whisper"
 fake.write_text("#!/bin/sh\nexec sleep 30\n"); fake.chmod(0o755)
@@ -108,17 +126,22 @@ check("no piece file left after a timeout", list(work.glob("*.wav")) == [])
 
 # ---------- piece cutter
 from clicky.audio.recorder import PieceCutter, Recorder
-cut = PieceCutter(silence_level=300)
-pieces = []
-for i in range(0, len(PCM), 3200):
-    pieces += cut.feed(PCM[i:i + 3200])
-pieces.append(cut.finish())
-lens = [round(len(p) / SEC, 1) for p in pieces]
-check("5-min clip: pieces 20-30 s (last one shorter)", all(20 <= l <= 30 for l in lens[:-1]) and lens[-1] <= 30, lens)
-check("no audio lost or duplicated", sum(len(p) for p in pieces) == len(PCM))
-check("silent piece detected", cut.is_silent(b"\0\0" * 16000) and not cut.is_silent(PCM[:SEC * 3]))
-c2 = PieceCutter(300); c2.feed(PCM[:SEC * 2]); c2.feed(b"\0" * SEC * 5)
-check("silence timer counts quiet seconds", 4.8 <= c2.silent_for_s <= 5.2, c2.silent_for_s)
+if HAVE_CLIP:
+    cut = PieceCutter(silence_level=300)
+    pieces = []
+    for i in range(0, len(PCM), 3200):
+        pieces += cut.feed(PCM[i:i + 3200])
+    pieces.append(cut.finish())
+    lens = [round(len(p) / SEC, 1) for p in pieces]
+    check("5-min clip: pieces 20-30 s (last one shorter)", all(20 <= l <= 30 for l in lens[:-1]) and lens[-1] <= 30, lens)
+    check("no audio lost or duplicated", sum(len(p) for p in pieces) == len(PCM))
+    check("silent piece detected", cut.is_silent(b"\0\0" * 16000) and not cut.is_silent(PCM[:SEC * 3]))
+    c2 = PieceCutter(300); c2.feed(PCM[:SEC * 2]); c2.feed(b"\0" * SEC * 5)
+    check("silence timer counts quiet seconds", 4.8 <= c2.silent_for_s <= 5.2, c2.silent_for_s)
+else:
+    for name in ("5-min clip: pieces 20-30 s (last one shorter)", "no audio lost or duplicated", "silent piece detected",
+                 "silence timer counts quiet seconds"):
+        skip(name, "no test clip")
 
 # ---------- real recorder process (fake parec = a script printing audio)
 fake_parec = TMP / "fake-parec"
@@ -153,16 +176,24 @@ async def listener_case(audio, fail_on=(), **kw):
         if i % (SEC * 10) == 0: await asyncio.sleep(0)
     text = await lst.finish()
     return text, calls, stops, lst
-text, calls, stops, lst = asyncio.run(listener_case(PCM))
-check("listener: pieces transcribed in order while talking", text == " ".join(f"p{i}" for i in range(1, len(calls) + 1)) and len(calls) >= 10, (text[:40], len(calls)))
-text, calls, stops, lst = asyncio.run(listener_case(PCM[: SEC * 70], fail_on=(2,)))
-check("failed piece -> [part missing], rest kept", text == f"p1 {PART_MISSING} p3", text)
+if HAVE_CLIP:
+    text, calls, stops, lst = asyncio.run(listener_case(PCM))
+    check("listener: pieces transcribed in order while talking", text == " ".join(f"p{i}" for i in range(1, len(calls) + 1)) and len(calls) >= 10, (text[:40], len(calls)))
+    text, calls, stops, lst = asyncio.run(listener_case(PCM[: SEC * 70], fail_on=(2,)))
+    check("failed piece -> [part missing], rest kept", text == f"p1 {PART_MISSING} p3", text)
+else:
+    skip("listener: pieces transcribed in order while talking", "no test clip")
+    skip("failed piece -> [part missing], rest kept", "no test clip")
 text, calls, stops, lst = asyncio.run(listener_case(b"\0\0" * SEC * 40))
 check("all-silent recording: Whisper never runs, empty transcript", text == "" and calls == [] and lst.pieces_skipped_silent >= 1, (text, calls))
-text, calls, stops, lst = asyncio.run(listener_case(PCM[: SEC * 5] + b"\0\0" * SEC * 8, silence_stop_s=6))
-check("silence safety net fires (2 min in the app; 6 s here)", stops == [AutoStop.SILENCE], stops)
-text, calls, stops, lst = asyncio.run(listener_case(PCM[: SEC * 5], min_free_disk_bytes=10**18))
-check("disk under the limit -> stops right away", stops == [AutoStop.DISK], stops)
+if HAVE_CLIP:
+    text, calls, stops, lst = asyncio.run(listener_case(PCM[: SEC * 5] + b"\0\0" * SEC * 8, silence_stop_s=6))
+    check("silence safety net fires (2 min in the app; 6 s here)", stops == [AutoStop.SILENCE], stops)
+    text, calls, stops, lst = asyncio.run(listener_case(PCM[: SEC * 5], min_free_disk_bytes=10**18))
+    check("disk under the limit -> stops right away", stops == [AutoStop.DISK], stops)
+else:
+    skip("silence safety net fires (2 min in the app; 6 s here)", "no test clip")
+    skip("disk under the limit -> stops right away", "no test clip")
 
 # ---------- Piper: sentence splitting, cleaning, streaming
 from clicky.tts import piper as Pi
@@ -231,11 +262,14 @@ check("Whisper waits while Piper holds the slot", order[0] == ("whisper waited",
 
 # real Piper streaming into a fake player (no sound): one process, raw audio produced
 async def real_piper():
-    ans = Pi.SpokenAnswer(lambda: Pi.PiperSpeaker(VOICE / "piper/venv/bin/python", VOICE / "piper/voices/en_US-lessac-medium.onnx", slot, player_command=player))
+    ans = Pi.SpokenAnswer(lambda: Pi.PiperSpeaker(*PIPER, slot, player_command=player))
     t0 = time.time(); ans.feed("Testing one two. "); ans.end("Testing one two. And three."); await ans.wait()
     return time.time() - t0
-secs = asyncio.run(real_piper())
-check("real Piper -> raw audio stream (two sentences)", PLAYED.stat().st_size > 22050 * 2, f"{PLAYED.stat().st_size} bytes in {secs:.1f}s")
+if HAVE_PIPER:
+    secs = asyncio.run(real_piper())
+    check("real Piper -> raw audio stream (two sentences)", PLAYED.stat().st_size > 22050 * 2, f"{PLAYED.stat().st_size} bytes in {secs:.1f}s")
+else:
+    skip("real Piper -> raw audio stream (two sentences)", "no voice programs")
 
 # ---------- spoken keywords, tool lines
 from clicky.llm.prefixes import parse_spoken_prefixes as sp_
@@ -304,5 +338,6 @@ m = asyncio.run(keep_case())
 check("memory: failed summary keeps the old one, drops the fallen-out exchange", m.summary == "old" and len(m.recent) == 5)
 check("summary goes into the system prompt", "earlier part of this conversation" in M.summary_for_system_prompt(answer_text("x")) and M.summary_for_system_prompt("") == "")
 
-print(f"\n{sum(PASS)}/{len(PASS)} passed" + (", 1 skipped (F5 held by running Clicky)" if SKIPPED else ""))
+print(f"\n{sum(PASS)}/{len(PASS)} passed" + (", 1 skipped (F5 held by running Clicky)" if SKIPPED else "")
+      + (f", {len(VOICE_SKIPS)} skipped (no voice programs or test clip)" if VOICE_SKIPS else ""))
 sys.exit(0 if all(PASS) else 1)

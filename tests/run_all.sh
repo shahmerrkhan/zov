@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every offline suite against the project; prints one line per suite plus any FAIL lines.
+# Runs every offline suite against the project; prints one line per suite plus any FAIL and SKIP lines.
 cd "$(dirname "$0")"
 # CLICKY_REPO: the project to test (default: the folder above tests/). CLICKY_PY: the interpreter
 # (default: that project's .venv; a git worktree has none, so pass another checkout's .venv python).
@@ -30,7 +30,7 @@ for t in ${CLICKY_SUITES:-$ALL} ${EXTRA_TESTS}; do
   out=$(timeout 600 "$PY" $t.py "$P" "$S" 2>&1)
   res=$(echo "$out" | grep -E '^[0-9]+/[0-9]+ passed')
   printf "%-16s %s\n" "$t" "${res:-CRASHED}"
-  echo "$out" | grep -E "^FAIL" | sed 's/^/    /'
+  echo "$out" | grep -E "^(FAIL|SKIP)" | sed 's/^/    /'
   [ -n "$res" ] || echo "$out" | grep -E "Error|Traceback" | tail -3 | sed 's/^/    /'
   n=${res%%/*}; m=${res#*/}; m=${m%% *}
   { [ -z "$res" ] || [ "$n" != "$m" ]; } && FAILED=1

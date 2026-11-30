@@ -3,7 +3,7 @@ suite (fake Gemini, fake typer, fake Esc grab, fake windows, fake clipboard), pl
 Nothing on the desktop is touched. Import it after sys.argv = [script, project, state dir]."""
 import asyncio, json, logging, os, sys, time
 sys.path.insert(0, sys.argv[1])
-os.environ["XDG_STATE_HOME"] = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "state_ui")
+os.environ["XDG_STATE_HOME"] = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state."))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["TAVILY_API_KEY"] = ""

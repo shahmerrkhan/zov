@@ -4,7 +4,7 @@ Part 2: through Clicky's state machine, with the same fakes the text-only suite 
 (fake Gemini, fake typer, fake Esc grab, fake windows). Nothing on the desktop is touched."""
 import asyncio, logging, os, sys, time
 sys.path.insert(0, sys.argv[1])
-os.environ["XDG_STATE_HOME"] = sys.argv[2] if len(sys.argv) > 2 else "state_ui"
+os.environ["XDG_STATE_HOME"] = sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state.")
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["TAVILY_API_KEY"] = ""
