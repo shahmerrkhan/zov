@@ -435,6 +435,10 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
         raise TimeoutError
     if not read.ok:
         notes.append(NOTE_NOT_CHECKED)
+    for v in the_look.verdicts:  # why a window was hidden: the rule or category, never screen text
+        if v.verdict == check.PRIVATE:
+            logger.info("privacy: a window was hidden: %s (%s)", v.category,
+                        "OCR" if v.frame_id in read.private else "window check")
     logger.info("privacy: look: %d window(s), path %s, %d retake(s), %s, %.2f s", len(the_look.verdicts), path,
                 retakes, "sendable" if read.ok else "not sendable", seconds)
     return Shot(gate.from_mask(image, origin, read.ok), list(monitors), the_look, path, tuple(notes), hidden,

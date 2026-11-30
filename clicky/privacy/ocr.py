@@ -10,7 +10,8 @@ cut out, enlarged and read again; doubtful lines are tried with the Cyrillic and
 script detection names one, another pack); every suspicious line (a list phrase or a near-miss, a web
 address, a weak word, a long number) is read a second time in black and white; a browser's toolbar strip
 is read for its address. Cut-out lines are stacked into one image, so each of these is one run, not one
-per line. What comes back is only where to black and why.
+per line. What comes back is only where to black and why. How much evidence hides a block or a whole
+window is set in window_rules.toml.
 
 The cache: a window whose pixels haven't changed isn't read again. It holds a hash of the pixels and the
 answer (positions and reasons, never text or pixels), in memory only, and ends with the program.
@@ -28,9 +29,12 @@ import statistics
 import subprocess
 import threading
 import time
+import tomllib
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -236,15 +240,14 @@ def read(image: Image.Image, lang: str, psm: int, deadline: float) -> list[Word]
 
 # ---------------------------------------------------------------------------------------------------
 # The recheck (§5), and the user's rules of 2026-11-30: unreadable spots are zoomed before they are
-# blacked, and only a spot near a sensitive word, a long number or password dots makes its whole window
-# private; a weak word blacks its block only next to a number that looks like money.
+# blacked, and an unreadable spot only ever blacks itself; a weak word blacks its block only next to a
+# number that looks like money. What hides a whole window is in window_rules.toml.
 
 CONF_OK = 60.0  # a line whose words average less is unreadable
 MIN_CHARS = 3  # shorter unreadable scraps are left alone
 ZOOM = 3
 MARGIN_PX = 6  # around a line that is cut out
 THRESHOLD = 150  # black-and-white for the second read of a suspicious line
-HEADING = 1.4  # a line this much taller than the usual one counts as a heading
 APART = 2.0  # rows further apart than this many line heights aren't neighbours
 CARD_LIKE = 12  # digits on a line that get it read again (a misread card fails its checksum)
 NEAR_MISS_MIN = 6  # letters: the shortest list word a one-letter-off read is compared with
@@ -252,7 +255,6 @@ DOUBTFUL_CONF = 75.0  # below this the Latin read may be Cyrillic or Greek read 
 SCRIPT_SHARE = 0.6  # of a pack's letters in its own alphabet, for its read to be believed
 OSD_CONF = 2.0  # script detection's confidence, to believe the script it names
 GAP_PX = 30  # white space between cut-out lines stacked into one image
-TOOLBAR_PX = 110  # a browser window's toolbar strip, read for its address
 
 # Pack → the start of its letters' Unicode names.
 _ALPHABETS = {"Cyrillic": ("CYRILLIC",), "Greek": ("GREEK",), "Arabic": ("ARABIC",), "Hebrew": ("HEBREW",),
@@ -262,8 +264,54 @@ _ALPHABETS = {"Cyrillic": ("CYRILLIC",), "Greek": ("GREEK",), "Arabic": ("ARABIC
 _OSD_PACKS = {"Arabic": ("Arabic",), "Hebrew": ("Hebrew",), "Devanagari": ("Devanagari",), "Thai": ("Thai",),
               "Han": ("HanS", "HanT"), "Japanese": ("Japanese",), "Korean": ("Hangul",), "Hangul": ("Hangul",)}
 
-_DOTS = re.compile(r"[•●∙*]{4,}")
+_HOST = re.compile(r"[A-Za-z0-9-]+\.[A-Za-z]{2,}")  # looks like a web address, not a tab's cut-off title
 _URL = re.compile(r"\S*(?:://|www\.|[A-Za-z0-9-]\.[A-Za-z]{2,}/)\S*")
+
+
+RULES_FILE = Path(__file__).resolve().parent / "window_rules.toml"
+
+
+@dataclass(frozen=True)
+class _Rules:
+    strong: frozenset[str]
+    min_digits: int
+    lines: int
+    dots: re.Pattern
+    dot_geometry: tuple[int, int, int, int, float]  # below, width, min, max, likeness
+    strip_px: int
+    address: frozenset[str]
+    weak: frozenset[str]
+    needed: int
+    markers: tuple[str, ...]  # normalised
+
+
+@lru_cache(maxsize=4)
+def _load_rules(path: Path) -> _Rules | None:
+    """The window rules, or None when the file is missing, broken or holds an empty list."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        strong, context = data["strong"], data["context"]
+        markers = tuple(word_lists.normalize(m) for group in context.values() if isinstance(group, list) for m in group)
+        rules = _Rules(frozenset(strong["categories"]), int(strong["min_digits"]), int(strong["lines"]),
+                       re.compile("[" + re.escape(strong["dot_glyphs"]) + "]{" + str(int(strong["dot_run"])) + ",}"),
+                       (int(strong["dot_search_below_px"]), int(strong["dot_search_width_px"]),
+                        int(strong["dot_min_px"]), int(strong["dot_max_px"]), float(strong["dot_likeness"])),
+                       int(strong["browser_strip_px"]), frozenset(strong["address_categories"]),
+                       frozenset(data["weak"]["categories"]), int(context["needed"]), markers)
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError, re.error):
+        logger.error("couldn't read %s: no screenshot is sent", path)
+        return None
+    if not (rules.strong and rules.address and rules.weak and rules.markers and rules.min_digits > 0
+            and rules.needed > 0 and strong["dot_glyphs"]):
+        return None
+    return rules
+
+
+def _window_rules() -> _Rules:
+    rules = _load_rules(RULES_FILE)
+    if rules is None:
+        raise OcrError("the window rules couldn't be read")
+    return rules
 
 
 @dataclass
@@ -281,8 +329,8 @@ class Region:
     """What one read of a window's pixels found. Holds no screen text."""
 
     boxes: tuple[tuple[int, int, int, int], ...] = ()  # to black, in the region's pixels
-    hit: str = ""  # why a window whose inside couldn't be read is private (N6)
-    strong: str = ""  # why any window is private
+    strong: str = ""  # why the whole window is private
+    rules: tuple[str, ...] = ()  # which rules blacked something (for the log)
 
 
 def _union(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
@@ -417,14 +465,19 @@ def _read_lines(image: Image.Image, deadline: float) -> list[_Line]:
     return lines
 
 
-def _toolbar_address(image: Image.Image, deadline: float) -> str:
-    """Why the address in a browser's toolbar strip makes the window private, or ""."""
-    strip = image.crop((0, 0, image.width, min(TOOLBAR_PX, image.height)))
+def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
+    """Why the page's own address (in the browser's top strip) makes the window private, or ""."""
+    strip = image.crop((0, 0, image.width, min(rules.strip_px, image.height)))
     for word in read(strip, "Latin", 6, deadline):
-        if "." in word.text or "/" in word.text:
-            category = check.address_category(word.text)
-            if category:
-                return category
+        if not (_HOST.search(word.text) or "/" in word.text):
+            continue
+        category = check.address_category(word.text)
+        if not category:
+            continue
+        found = {category} | {c for c, _ in word_lists.privacy_hits(re.sub(r"[^\w]+", " ", word.text))}
+        listed = sorted(found & (rules.address | {word_lists.UNREADABLE}))
+        if listed:
+            return f"the page's address ({listed[0]})"
     return ""
 
 
@@ -449,8 +502,15 @@ def _near_miss(text: str) -> bool:
                for w in word_lists.normalize(text).split())
 
 
-def _address_hit(text: str) -> str:
-    return next((c for c in (check.address_category(t) for t in _URL.findall(text)) if c), "")
+def _address_categories(text: str) -> set[str]:
+    """The categories of the web addresses in this text."""
+    found: set[str] = set()
+    for token in _URL.findall(text):
+        category = check.address_category(token)
+        if category:
+            found.add(category)
+            found |= {c for c, _ in word_lists.privacy_hits(re.sub(r"[^\w]+", " ", token))}
+    return found
 
 
 def _patterns_in(rows: list[list[_Line]], texts: dict[int, str]) -> list[tuple[str, list[_Line]]]:
@@ -479,32 +539,93 @@ def _patterns_in(rows: list[list[_Line]], texts: dict[int, str]) -> list[tuple[s
     return found
 
 
+def _dot_row(image: Image.Image, line: _Line, rules: _Rules) -> bool:
+    """Is there a typed-password row (4+ equal, round, evenly spaced blobs) below this line, or beside it?"""
+    below, width, _, _, _ = rules.dot_geometry
+    x, y, w, h = line.box
+    right = x + width
+    return any(_dots_in(image.crop(box), rules) for box in (
+        (max(0, x - MARGIN_PX), y + h + 2, min(image.width, right), min(image.height, y + h + below)),
+        (min(image.width, x + w + 2), max(0, y - MARGIN_PX), min(image.width, right), min(image.height, y + h + MARGIN_PX))))
+
+
+def _dots_in(area: Image.Image, rules: _Rules) -> bool:
+    _, _, smallest, largest, likeness = rules.dot_geometry
+    if area.width < 1 or area.height < 1:
+        return False
+    area = area.convert("L")
+    if statistics.median(area.resize((32, 8)).getdata()) < 128:
+        area = ImageOps.invert(area)
+    dark = area.point(lambda v: 255 if v < 110 else 0)
+    columns = dark.resize((dark.width, 1), Image.BOX).point(lambda v: 255 if v > 0 else 0)
+    cells = list(columns.getdata())
+    runs, start = [], None
+    for i, on in enumerate(cells + [0]):
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            runs.append((start, i))
+            start = None
+    blobs = []
+    for left, right in runs:
+        if not smallest <= right - left <= largest:
+            continue
+        _, top, _, bottom = dark.crop((left, 0, right, dark.height)).getbbox() or (0, 0, 0, 0)
+        if smallest <= bottom - top <= largest:
+            blobs.append((left, right, top, bottom))
+    need = int(rules.dots.pattern.rsplit("{", 1)[1].split(",")[0])
+    for first in range(len(blobs)):
+        group = [blobs[first]]
+        for nxt in blobs[first + 1:]:
+            if nxt[0] - group[-1][1] > 2 * largest:
+                break
+            group.append(nxt)
+        sizes = [g[1] - g[0] for g in group] + [g[3] - g[2] for g in group]
+        centres = [(g[2] + g[3]) / 2 for g in group]
+        steps = [b[0] - a[0] for a, b in itertools.pairwise(group)]
+        if (len(group) >= need and max(sizes) <= likeness * min(sizes) and max(centres) - min(centres) <= smallest
+                and (not steps or max(steps) <= likeness * min(steps))):
+            return True
+    return False
+
+
+def _lowered(lines: list[_Line], rules: _Rules) -> bool:
+    """A textbook, code, an application form or technical text: weak words are ignored here."""
+    text = " " + " ".join(word_lists.normalize(li.text) for li in lines if not li.unread) + " "
+    return sum(f" {marker} " in text for marker in rules.markers) >= rules.needed
+
+
 def check_region(image: Image.Image, deadline: float, browser: bool = False) -> Region:
-    """Read one window's pixels and say what to black and whether the window is private. `browser`: its
-    toolbar strip is read for the address too. Raises OcrError when any read fails (nothing is sent)."""
+    """Read one window's pixels and say what to black and whether the whole window is private. `browser`:
+    its top strip is read for the address. Raises OcrError when any read fails (nothing is sent)."""
+    rules = _window_rules()
     if not patterns.rules_readable():
         raise OcrError("the number rules couldn't be read")
-    address_of_window = _toolbar_address(image, deadline) if browser else ""
+    address = _toolbar_address(image, deadline, rules) if browser else ""
     lines = _read_lines(image, deadline)
     if not lines:
-        return Region(strong=address_of_window, hit=address_of_window)
+        return Region(strong=address)
     rows = _rows(lines)
     boxes: list[tuple[int, int, int, int]] = []
-    hits: list[str] = []
-    strong: list[str] = []
+    used: set[str] = set()
+    strong: list[str] = [address] if address else []
+    lowered = _lowered(lines, rules)
+    strip = rules.strip_px if browser else 0
 
-    def black_block(line: _Line) -> None:
+    def black_block(line: _Line, rule: str) -> None:
         boxes.append(_union([li.box for li in lines if li.block == line.block]))
+        used.add(rule)
 
     def around(i: int, far: int = 1) -> list[_Line]:
         return [li for row in rows[max(0, i - far):i + far + 1] for li in row]
 
-    for kind, where in _patterns_in(rows, {}):
+    def evidence(line: _Line) -> bool:
+        """May this line count towards hiding the window? Not unreadable, not a tab or a bookmark."""
+        return not line.unread and line.box[1] + line.box[3] / 2 >= strip
+
+    for _, where in _patterns_in(rows, {}):
         for line in where:
-            black_block(line)
-        strong.append(kind)
-    usual = statistics.median(li.box[3] for li in lines)
-    confirmed: set[str] = set()
+            black_block(line, "listed number")
     suspicious = [li for li in lines if not li.unread and (
         word_lists.privacy_hits(li.text) or word_lists.weak_hits(li.text) or _URL.search(li.text)
         or _near_miss(li.text) or sum(c.isdigit() for c in li.text) >= CARD_LIKE)]
@@ -515,54 +636,49 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
     second = {key: text for key, (text, _) in reads.items()}
     for i, row in enumerate(rows):
         for line in row:
-            if _DOTS.search(line.text):
-                black_block(line)
-                strong.append(check.PASSWORD_BOX)
-            if line.unread:
+            if rules.dots.search(line.text):
+                black_block(line, "password dots")
+                strong.append("password dots")
+            if line.unread:  # only itself, whatever is near it
                 x, y, w, h = line.box
                 boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
-                if any(word_lists.privacy_hits(li.text) or patterns.long_number(li.text) or _DOTS.search(li.text)
-                       for li in around(i)):
-                    hits.append("unreadable text near private text")
+                used.add("unreadable spot")
                 continue
             if id(line) not in reads:
                 continue
             again, conf = reads[id(line)]
             phrases = word_lists.privacy_hits(line.text)
-            weak = bool(word_lists.weak_hits(line.text))
-            near = not phrases and _near_miss(line.text)
-            address = _address_hit(line.text) or _address_hit(again)
-            if address:
-                black_block(line)
-                hits.append(address)
-            if phrases:  # confirmed by both reads, or the reads disagree: blacked either way
-                black_block(line)
-                hits.append(phrases[0][0])
-                if word_lists.privacy_hits(again):
-                    raws = {raw for _, raw in phrases}
-                    confirmed |= raws
-                    if line.box[3] >= HEADING * usual or any(c.isdigit() for li in around(i, 2) for c in li.text):
-                        strong.append(phrases[0][0])
-            elif near and (conf < CONF_OK or word_lists.privacy_hits(again)):
-                black_block(line)
-                hits.append("unclear text near a private word")
-            if weak:
+            categories = {c for c, _ in phrases + word_lists.privacy_hits(again)}
+            if categories and evidence(line) and _dot_row(image, line, rules):
+                black_block(line, "password dots")
+                strong.append("password dots")
+            medium = categories - rules.weak if lowered else categories
+            if medium:
+                black_block(line, "phrase")
+            elif not categories and conf < CONF_OK and _near_miss(line.text):
+                black_block(line, "unclear phrase")
+            address_found = _address_categories(line.text) | _address_categories(again)
+            if address_found - rules.weak if lowered else address_found:
+                black_block(line, "address on the page")
+            if not lowered and word_lists.weak_hits(line.text):
                 for other in around(i):
                     texts = (other.text, again) if other is line else (other.text,)
-                    if any(patterns.money_number(t) for t in texts):
-                        black_block(line)
-                        black_block(other)
+                    if not other.unread and any(patterns.money_number(t) for t in texts):
+                        black_block(line, "money")
+                        black_block(other, "money")
+            if word_lists.UNREADABLE in categories:
+                strong.append("a word list couldn't be read")
+            hard = sorted(categories & rules.strong)
+            if hard and evidence(line) and any(
+                    patterns.long_number(text, rules.min_digits)
+                    for other in around(i, rules.lines) if evidence(other)
+                    for text in (other.text, second.get(id(other), ""))):
+                strong.append(f"{hard[0]} phrase next to a number")
     if second:  # a number only the second read got right
-        for kind, where in _patterns_in(rows, second):
+        for _, where in _patterns_in(rows, second):
             for line in where:
-                black_block(line)
-            strong.append(kind)
-    if len({r for r in confirmed if not any(r != o and r in o for o in confirmed)}) >= 2:
-        strong.append("two private phrases")
-    if address_of_window:
-        strong.append(address_of_window)
-    why = strong[0] if strong else ""
-    return Region(tuple(dict.fromkeys(boxes)), why or (hits[0] if hits else ""), why)
+                black_block(line, "listed number")
+    return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)))
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -653,8 +769,10 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
             done += 1
         except OutOfTime:
             late = True
-            found = Region(((0, 0, *part.size),), hit="not read in time" if unread else "")
-        why = found.strong or (found.hit if unread else "")
+            found = Region(((0, 0, *part.size),), "not read in time" if unread else "")
+        why = found.strong
+        if found.rules and not why:
+            logger.info("privacy: ocr: parts of a window blacked: %s", ", ".join(found.rules))
         spots = [(0, 0, *part.size)] if why else list(found.boxes)
         for x, y, w, h in spots:
             box = (max(0, x), max(0, y), min(part.width, x + w), min(part.height, y + h))

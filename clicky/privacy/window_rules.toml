@@ -1,0 +1,44 @@
+# How much evidence the OCR check needs (the user's rules of 2026-11-30). Read by privacy/ocr.py. If this
+# file can't be read, no screenshot is sent.
+#
+# Three levels:
+#   weak    ignored
+#   medium  only that block is blacked (a phrase, a listed number, an unreadable spot)
+#   strong  the whole window is hidden: password dots; a [strong] phrase next to a number; the page's own
+#           address. Nothing else hides a window.
+# Which numbers have which keywords: number_rules.toml. Which words are in which category:
+# acting/sensitive_words.txt and acting/blocked_page_words.txt.
+
+[strong]
+categories = ["banking", "payment", "identity", "medical"]
+min_digits = 4   # a number next to a strong phrase: this many digits, not a measurement
+lines = 1        # "next to": the same line, or this many lines above or below
+dot_glyphs = "•●∙*"
+dot_run = 4      # this many glyphs in a row are a typed password
+# Dots are found from the pixels (the OCR can't read them): below or beside a line holding a listed word
+# (a "Password" label), a row of this many equal, round, evenly spaced dark blobs.
+dot_search_below_px = 120   # how far below the label line to look
+dot_search_width_px = 700   # how far right of the label's left edge
+dot_min_px = 4              # a blob's width and height
+dot_max_px = 30
+dot_likeness = 1.5          # blobs may differ in size by at most this factor
+
+# A browser's tabs, address bar and bookmarks: this many pixels from the top. Words there never count as
+# strong evidence; the page's own address is read from it.
+browser_strip_px = 110
+address_categories = ["sign-in or payment", "sign-in", "banking", "payment", "identity", "medical",
+                      "government"]
+
+[weak]
+# Medium on an ordinary page, ignored on a page whose context below lowers suspicion. The [weak] words of
+# the word list ("balance", "total") are lowered the same way.
+categories = ["sign-in", "sign-in or payment", "account"]
+
+[context]
+# A page holding this many different markers (all groups together) is a textbook, code, an application
+# form or technical text. Lowers weak words only: never password dots, numbers or strong phrases.
+needed = 2
+textbook = ["chapter", "exercise", "worksheet", "textbook", "equation", "calculate", "question", "lesson"]
+code = ["def", "import", "function", "return", "const", "class", "async", "npm"]
+form = ["application form", "applicant", "required field", "cover letter", "resume", "submit application"]
+technical = ["pull request", "commit", "repository", "readme", "branch", "merge", "issues", "fork"]

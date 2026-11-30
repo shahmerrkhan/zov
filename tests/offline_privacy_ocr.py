@@ -212,7 +212,7 @@ def region(rows, again=None, packs=None, browser=False, script=""):
         text, y, conf, x, h, block = (list(r) + [10, 20, n + 1][len(r) - 3:])[:6]
         words.append(O.Word(text, (x, y, 300, h), conf, (block, 1, n)))
     def fake_read(image, lang, psm, deadline):
-        if psm == 6 and image.size[1] == O.TOOLBAR_PX:  # the toolbar strip
+        if psm == 6 and image.size[1] == 110:  # the toolbar strip
             return [O.Word(browser, (0, 0, 50, 12), 95, (1, 1, 1))]
         return list(words)
     O.read = fake_read
@@ -226,79 +226,114 @@ def region(rows, again=None, packs=None, browser=False, script=""):
     ZOOMS.clear()
     return O.check_region(PAGE, soon(), browser=bool(browser))
 def clean(r):
-    return r.boxes == () and not r.hit and not r.strong
+    return r.boxes == () and not r.strong
 
 check("plain text: nothing blacked", clean(region([("Projectile motion", 10, 96), ("A ball is launched", 40, 95)])))
 r = region([("blurry thing", 100, 30)], {"blurry thing": ("A clear sentence", 92)})
 check("unreadable line is zoomed first, then readable: nothing blacked", clean(r) and ZOOMS == [("blurry thing", False, "Latin")], r)
+def block(r):  # medium: something blacked, the window stays
+    return bool(r.boxes) and not r.strong
+def window(r, why=""):  # strong: the whole window
+    return bool(r.strong) and why in r.strong
+
 r = region([("R= u? sn", 100, 40), ("v = u + at", 130, 90), ("2 kg of 1500 kg", 160, 95)])
 check("still unreadable after the zoom: only that spot is black",
-      r.boxes == ((4, 94, 312, 32),) and not r.hit and not r.strong and ZOOMS[0] == ("R= u? sn", False, "Latin"), r)
-for name, near in (("a 4+ digit number", "code 4821"), ("a sensitive word", "your password"),
-                   ("password dots", "••••••")):
-    r = region([("xq#v", 100, 30), (near, 130, 95)])
-    check(f"unreadable next to {name}: the window is private (unread inside)", bool(r.hit) and len(r.boxes) >= 1, r)
-r = region([("xq#v", 100, 30), ("code 4821", 400, 95)])
-check("unreadable far from the number: just a patch", not r.hit and len(r.boxes) == 1, r)
-r = region([("xq#v", 100, 30), ("m = 1500 kg", 130, 95)])
-check("unreadable next to a measurement: just a patch", not r.hit, r)
+      r.boxes == ((4, 94, 312, 32),) and not r.strong and ZOOMS[0] == ("R= u? sn", False, "Latin"), r)
+for name, near in (("a 4+ digit number", "code 4821"), ("a strong phrase", "online banking")):
+    r = region([("xq9220", 100, 30), (near, 130, 95)])
+    check(f"unreadable next to {name}: the spot never hides the window", block(r), r)
+check("unreadable gibberish holding digits: never the window", block(region([("DAe6e=0 A9220 AoE", 100, 30)])))
 check("a short scrap is left alone", clean(region([("x?", 100, 10)])))
 
-r = region([("pay with 4111 1111 1111 1111", 100, 95)])
-check("card number: blacked, window private", r.strong == "card" and r.boxes, r)
-r = region([("pay with 4111 1111 1111 1112", 100, 95)],
-           {"pay with 4111 1111 1111 1112": ("pay with 4111 1111 1111 1111", 95)})
-check("a card only the second read got right: still private", r.strong == "card", r)
-r = region([("Account number", 100, 95), ("12345678", 125, 95)])
-check("account number under its word: private", bool(r.strong), r)
-check("dots: private", region([("•••••••", 100, 95)]).strong == K.PASSWORD_BOX)
+# strong: password dots
+check("password dots: the window", window(region([("•••••••", 100, 95)]), "password dots"))
+check("dots on a textbook page: still the window",
+      window(region([("Chapter 4 exercise", 40, 95), ("••••••••", 100, 95)]), "password dots"))
+# strong: a banking, payment, identity or medical phrase next to a 4+ digit number
+for name, rows in (("banking, same line", [("online banking 48213", 100, 95)]),
+                   ("banking, line below", [("online banking", 100, 95), ("48213", 125, 95)]),
+                   ("banking, line above", [("48213", 100, 95), ("online banking", 125, 95)]),
+                   ("identity", [("passport number", 100, 95), ("X4821377", 125, 95)]),
+                   ("medical", [("medical record", 100, 95), ("48213", 125, 95)]),
+                   ("payment", [("credit card", 100, 95), ("4821 3377", 125, 95)])):
+    r = region(rows)
+    check(f"strong phrase next to a number ({name}): the window", window(r, "phrase next to a number"), r)
+for name, rows in (("no number", [("online banking", 100, 95)]),
+                   ("3 digits", [("online banking", 100, 95), ("ref 123", 125, 95)]),
+                   ("a measurement", [("online banking", 100, 95), ("mass 1500 kg", 125, 95)]),
+                   ("a number far away", [("online banking", 100, 95), ("48213", 500, 95)]),
+                   ("a heading alone", [("online banking", 100, 95, 10, 40), ("some words here", 200, 95)]),
+                   ("sign-in is weak", [("Sign in", 100, 95), ("48213", 125, 95)]),
+                   ("account is weak", [("your password", 100, 95), ("48213", 125, 95)]),
+                   ("two weak phrases", [("Sign in", 100, 95), ("your password", 125, 95)])):
+    r = region(rows)
+    check(f"only the block: {name}", block(r), r)
+r = region([("online banking", 40, 95), ("Inbox 48213", 60, 95), ("Welcome", 300, 95)], browser="physics.example.org")
+check("words in the browser's tabs never count as strong", block(r), r)
+# listed numbers without a strong phrase: their block only
+for name, rows in (("card", [("use 4111 1111 1111 1111", 100, 95)]), ("SSN", [("123-45-6789", 100, 95)]),
+                   ("IBAN", [("GB82 WEST 1234 5698 7654 32", 100, 95)]),
+                   ("API key", [("AIza" + "a" * 35, 100, 95)])):
+    r = region(rows)
+    check(f"a lone {name}: its block only", block(r), r)
+r = region([("pay with 4111 1111 1111 1112", 100, 95)], {"pay with 4111 1111 1111 1112": ("pay with 4111 1111 1111 1111", 95)})
+check("a card only the second read got right: blacked", r.boxes, r)
 check("a secret file name in page text is not a hit", clean(region([("edit the .env file", 100, 95)])))
-
-r = region([("balance", 100, 95)])
-check("a lone weak word: visible", clean(r), r)
-r = region([("the total energy if m = 0.45 kg", 100, 95)])
-check("weak word next to a measurement: visible", clean(r), r)
-r = region([("balance 250", 100, 95)])
-check("weak word next to a plain number: visible", clean(r), r)
-r = region([("balance $250", 100, 95)])
-check("weak word with money: that block black, window not private", r.boxes and not r.hit and not r.strong, r)
+# weak words and page context
+check("a lone weak word: ignored", clean(region([("balance", 100, 95)])))
+check("weak word next to a measurement: ignored", clean(region([("the total energy if m = 0.45 kg", 100, 95)])))
+check("weak word with money: that block", block(region([("balance $250", 100, 95)])))
 r = region([("Total", 100, 95), ("$40.00", 125, 95)])
-check("money on the line below a weak word: both black, not private", len(r.boxes) == 2 and not r.hit, r)
-
-r = region([("read about online banking here", 100, 95)])
-check("one phrase in running text: its block, hit but not strong", r.boxes and r.hit and not r.strong, r)
-r = region([("online banking", 100, 95), ("ref 12", 150, 95)])
-check("a phrase within two lines of digits: strong", bool(r.strong), r)
-usual = [("some words here", y, 95) for y in (200, 230, 260)]
-r = region([("online banking", 100, 95, 10, 40)] + usual)
-check("a phrase in a heading: strong", bool(r.strong), r)
-r = region([("your password", 100, 95), ("online banking", 130, 95)])
-check("two different phrases: strong", bool(r.strong), r)
+check("money below a weak word: both blocks", len(r.boxes) == 2 and not r.strong, r)
+check("a Sign in link: its block only", block(region([("Sign in", 100, 95)])))
+for name, marks in (("textbook", "Chapter 4 exercise"), ("code", "def main return"),
+                    ("form", "Application form required field"), ("technical", "pull request commit")):
+    page = [(marks, 40, 95), ("Sign in", 200, 95), ("total $40", 300, 95)]
+    check(f"{name} page: weak words are ignored", clean(region(page)), region(page))
+check("one marker isn't a context", block(region([("Chapter 4", 40, 95), ("Sign in", 200, 95)])))
+check("context never lowers a card number", block(region([("Chapter 4 exercise", 40, 95), ("4111 1111 1111 1111", 200, 95)])))
+check("context never lowers a strong phrase", window(region([("Chapter 4 exercise", 40, 95), ("online banking 48213", 200, 95)])))
 r = region([("online banking", 100, 95)], {"online banking": ("onlme bonking", 95)})
-check("reads disagree: blacked and unsure (hit), not strong", r.boxes and r.hit and not r.strong, r)
+check("reads disagree: the block", block(r), r)
 r = region([("whole", 100, 95, 10, 20, 7), ("online banking", 130, 95, 10, 20, 7)])
 check("the whole text block around a hit is blacked", r.boxes == ((10, 100, 300, 50),), r.boxes)
-r = region([("https://example.com/signin", 100, 95)])
-check("an address on the page that flags: blacked, hit", r.boxes and r.hit, r)
+check("a sign-in address written on the page: its block", block(region([("https://example.com/signin", 100, 95)])))
 check("an ordinary address: nothing", clean(region([("https://physics.example.org/motion", 100, 95)])))
+
+# the window rules file
+real_window_rules = O.RULES_FILE
+for name, content in (("missing", None), ("broken", "[strong\n"), ("empty", "")):
+    bad = Path(TMP) / f"window-{name}.toml"
+    if content is not None:
+        bad.write_text(content)
+    O.RULES_FILE = bad
+    check(f"window rules {name}: the check fails (nothing sent)",
+          "window rules" in fails(lambda: O.check_region(PAGE, soon())))
+edited = Path(TMP) / "window-edited.toml"
+edited.write_text(real_window_rules.read_text().replace("min_digits = 4", "min_digits = 6"))
+O.RULES_FILE = edited
+check("the thresholds come from the file", block(region([("online banking 48213", 100, 95)])))
+O.RULES_FILE = real_window_rules
 
 # scripts and the address bar
 r = region([("[aponb", 100, 66)], packs={("Cyrillic", "[aponb"): ("Пароль", 92)})
-check("Cyrillic read as Latin look-alikes: the Cyrillic pack reads it and it is flagged", r.boxes and r.hit, r)
+check("Cyrillic read as Latin look-alikes: the Cyrillic pack reads it and it is flagged", block(r), r)
 check("the zoom comes before the other packs", [z[2] for z in ZOOMS][:1] == ["Cyrillic"], ZOOMS)
 r = region([("KWOLKOG", 100, 30)], packs={("Greek", "KWOLKOG"): ("Κωδικός", 91)})
-check("Greek: zoomed Latin, then Cyrillic, then Greek, and it is flagged", r.hit
+check("Greek: zoomed Latin, then Cyrillic, then Greek, and it is flagged", r.boxes
       and [z[2] for z in ZOOMS][:3] == ["Latin", "Cyrillic", "Greek"], ZOOMS)
 r = region([("[aponb", 100, 66)], packs={("Cyrillic", "[aponb"): ("aponb", 95)})
 check("a pack's read in the wrong alphabet isn't believed", clean(r), r)
 region([("an ordinary line", 100, 95)])
 check("a confident Latin line gets no other pack", ZOOMS == [], ZOOMS)
 r = region([("sdfg", 100, 20)], script="Arabic", packs={("Arabic", "sdfg"): ("كلمة المرور", 90)})
-check("a script detection names gets that pack", r.hit and "Arabic" in [z[2] for z in ZOOMS], r)
+check("a script detection names gets that pack", r.boxes and "Arabic" in [z[2] for z in ZOOMS], r)
 r = region([("sdfg", 100, 20)], script="Arabic")
-check("a block no pack reads: blacked", len(r.boxes) == 1 and not r.hit, r)
-r = region([("Welcome", 200, 95)], browser="bank.example.com/signin")
-check("toolbar address that flags: the window is private", bool(r.strong), r)
+check("a block no pack reads: blacked", len(r.boxes) == 1 and not r.strong, r)
+for address in ("bank.example.com/signin", "example.com/login", "my.example.com/online-banking", "tax.example.gov/pay"):
+    r = region([("Welcome", 200, 95)], browser=address)
+    check(f"the page's own address {address}: the window", "address" in r.strong, r)
+check("a tab's cut-off title isn't an address", clean(region([("Welcome", 200, 95)], browser="Password...")))
 check("toolbar ordinary address: nothing", clean(region([("Welcome", 200, 95)], browser="physics.example.org")))
 
 O.read, O._zoom_all = real_read, real_zoom
@@ -353,22 +388,18 @@ def screen(verdicts, answers, deadline=20.0):
         O.check_region = real
 
 BLACK, GREY = (0, 0, 0), (200, 200, 200)
-patch = O.Region(((10, 10, 50, 20),))
-hit = O.Region(((10, 10, 50, 20),), hit="a hit")
-strong = O.Region(((10, 10, 50, 20),), hit="card", strong="card")
+patch = O.Region(((10, 10, 50, 20),), rules=("phrase",))
+strong = O.Region(((10, 10, 50, 20),), strong="password dots")
 for kind in (K.CLEAR, K.INSIDE_UNREAD):
     got, _ = screen([verdict(1, kind, (100, 100, 400, 300))], {400: patch})
     check(f"{kind}: a patch blacks just its spot", got.image.getpixel((115, 115)) == BLACK
           and got.image.getpixel((300, 300)) == GREY and not got.private and got.blacked)
-got, _ = screen([verdict(1, K.INSIDE_UNREAD, (100, 100, 400, 300))], {400: hit})
-check("unread window with a hit: private, all black", got.private == {1: "a hit"} and got.image.getpixel((300, 300)) == BLACK)
-got, _ = screen([verdict(1, K.CLEAR, (100, 100, 400, 300))], {400: hit})
-check("clear window with a plain hit: only its block", not got.private and got.image.getpixel((300, 300)) == GREY)
-got, _ = screen([verdict(1, K.CLEAR, (100, 100, 400, 300))], {400: strong})
-check("clear window with a strong hit: private", got.private == {1: "card"} and got.image.getpixel((300, 300)) == BLACK)
-
+for kind in (K.CLEAR, K.INSIDE_UNREAD):
+    got, _ = screen([verdict(1, kind, (100, 100, 400, 300))], {400: strong})
+    check(f"{kind} with strong evidence: private, all black", got.private == {1: "password dots"}
+          and got.image.getpixel((300, 300)) == BLACK)
 stack = [verdict(1, K.INSIDE_UNREAD, (0, 0, 600, 600)), verdict(2, K.CLEAR, (300, 0, 400, 300), "google-chrome")]
-got, seen = screen(stack, {600: hit, 400: O.Region()})
+got, seen = screen(stack, {600: strong, 400: O.Region()})
 check("topmost first; a browser class gets the toolbar read", [(s[0], s[1]) for s in seen] == [((400, 300), True), ((600, 600), False)],
       [(s[0], s[1]) for s in seen])
 check("a covered window is read without the covered part", seen[1][2].getpixel((450, 100)) == (255, 255, 255))
@@ -394,7 +425,7 @@ tree = [xw(1, 0, 0, 1000, 800, "worksheet - Chromium", "chromium")]
 page = Image.new("RGB", (1000, 800), (200, 200, 200))
 real_region = O.check_region
 O.clear_cache()
-O.check_region = lambda image, until, browser=False: hit
+O.check_region = lambda image, until, browser=False: strong
 shot = asyncio.run(C.look(sources(tree, page)))
 check("through the look: the window turns private, the shot is sendable and black there, with the note",
       shot.sendable and shot.look.verdicts[0].verdict == K.PRIVATE and shot.local_image().getbbox() is None
@@ -493,10 +524,64 @@ else:
     check("physics page: it may be encoded for sending", len(shot.screens(1)) == 1)
     print(f"physics page look took {took:.2f} s")
     O.clear_cache()
-    d.text((200, 760), "Card number 4111 1111 1111 1111", font=ImageFont.truetype(FONT, 19), fill="black")
+    d.text((200, 760), "Reference 4111 1111 1111 1111", font=ImageFont.truetype(FONT, 19), fill="black")
     shot = asyncio.run(C.look(sources(tree, page, wide)))
-    check("the same page with a card number: the window is private and black",
-          shot.look.verdicts[0].verdict == K.PRIVATE and shot.local_image().getbbox() is None, shot.look.verdicts[0].category)
+    check("the same page with a lone card number: only that is black",
+          shot.look.verdicts[0].verdict == K.INSIDE_UNREAD and shot.local_image().getpixel((260, 770)) == BLACK,
+          shot.look.verdicts[0].category)
+
+# ---------------------------------------------------------------- made-up Slides, sign-in and banking pages
+if os.path.exists("/usr/bin/tesseract") and os.path.exists(FONT):
+    def canvas(address, tabs):
+        img = Image.new("RGB", (1920, 1048), "white")
+        d = ImageDraw.Draw(img)
+        def t(x, y, text, n=14, fill="black"):
+            d.text((x, y), text, font=ImageFont.truetype(FONT, n), fill=fill)
+        d.rectangle((0, 0, 1920, 76), fill=(28, 23, 38))
+        for i, name in enumerate(tabs):
+            t(88 + 180 * i, 13, name, 12, (225, 220, 235))
+        t(60, 50, address, 13, (225, 220, 235))
+        return img, d, t
+    def looked(img, title):
+        O.clear_cache()
+        shot = asyncio.run(C.look(sources([xw(1, 0, 0, 1920, 1048, title, "opera")], img, [MonitorInfo(1, 0, 0, 1920, 1048)])))
+        return shot, shot.look.verdicts[0]
+
+    img, d, t = canvas("docs.google.com/presentation/d/1aB3xQ9kTz7mV2pL8wYc4/edit#slide=id.g2f81c",
+                       ["Inbox (2,431) - ma", "Build · Dashbo", "Prog 101 - Wee", "Unit 4 - Goog", "Sign in", "Inbox – Outlo"])
+    t(60, 122, "File  Edit  View  Insert  Format  Slide  Arrange  Tools  Extensions  Help")
+    t(1830, 100, "Share"); t(1700, 100, "Sign in")
+    for i in range(30):  # a row of toolbar icons, which tesseract reads as gibberish with digits
+        x = 60 + 34 * i
+        if i % 4 == 0: d.rectangle((x, 160, x + 14, 174), outline=(70, 70, 70), width=2)
+        elif i % 4 == 1: d.polygon([(x, 174), (x + 7, 160), (x + 14, 174)], outline=(70, 70, 70))
+        elif i % 4 == 2:
+            d.ellipse((x, 160, x + 14, 174), outline=(70, 70, 70), width=2); d.line((x, 167, x + 14, 167), fill=(70, 70, 70))
+        else:
+            for j in range(3): d.line((x, 161 + 5 * j, x + 14, 161 + 5 * j), fill=(70, 70, 70), width=2)
+    for i, line in enumerate(["Projectile motion", "A ball is launched at 20 m/s at 30° above the horizontal.",
+                              "Take g = 9.81 m/s² and ignore air resistance.", "1. Find the time of flight.",
+                              "2. Find the total energy if m = 0.45 kg."]):
+        t(340, 340 + 60 * i, line, 24)
+    shot, v = looked(img, "Unit 4 Projectile Motion - Google Slides - Opera")
+    box = (330, 330, 1200, 640)
+    check("Slides page: sendable, the window isn't hidden", shot.sendable and v.verdict == K.INSIDE_UNREAD, v.category)
+    check("Slides page: the slide's text is untouched", shot.local_image().crop(box).tobytes() == img.crop(box).tobytes())
+
+    def hidden(name, img, title):
+        shot, v = looked(img, title)
+        check(f"{name}: the whole window is black", v.verdict == K.PRIVATE and shot.local_image().getbbox() is None,
+              (v.verdict, v.category))
+
+    img, d, t = canvas("shop.example.com/welcome", ["Welcome"])
+    t(800, 250, "Sign in", 30); t(700, 340, "Email"); t(700, 400, "Password"); t(700, 440, "••••••••••", 22)
+    hidden("sign-in page with a typed password", img, "Welcome - Opera")
+    img, d, t = canvas("example.com/signin", ["Welcome"])
+    t(800, 250, "Sign in", 30); t(700, 340, "Email"); t(700, 400, "Password")
+    hidden("empty sign-in page at a sign-in address", img, "Welcome - Opera")
+    img, d, t = canvas("portal.example.com/home", ["Home"])
+    t(200, 160, "Online banking", 30); t(200, 215, "Everyday 0048213377", 18); t(200, 250, "Balance $2,431.07", 18)
+    hidden("online banking page with numbers", img, "Home - Opera")
 
 import shutil
 shutil.rmtree(TMP, ignore_errors=True)

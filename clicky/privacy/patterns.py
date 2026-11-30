@@ -8,7 +8,7 @@
   `gh?_…` and `github_pat_…`, Tavily `tvly-…`, AWS `AKIA…`, Slack `xox?-…`; also right after `_` or
   any other non-letter (`x_AIza…`, `key=sk-…`);
 - ID-shaped numbers (6–20 characters, mostly digits) ONLY on a line with an ID label from the
-  identity category of the word list, or on the line below one; a lone number is left alone;
+  identity category of the word list, or on the line above or below one; a lone number is left alone;
 - secret file names (`.env`, `id_rsa`, `.kdbx`, `credentials.json`, …);
 - the other number formats of `number_rules.toml` (social security and insurance numbers, gift card
   codes, account, routing and PIN numbers near their words). Any other number is left alone.
@@ -159,13 +159,13 @@ def _has_label(line: str) -> bool:
 
 def id_numbers(text: str, is_label: Callable[[str], bool] = _has_label) -> list[Found]:
     found = []
-    offset, above = 0, False
-    for line in text.splitlines(keepends=True):
-        here = is_label(line)
-        if here or above:
+    offset = 0
+    lines = text.splitlines(keepends=True)
+    labelled = [is_label(line) for line in lines]
+    for i, line in enumerate(lines):
+        if any(labelled[max(0, i - 1):i + 2]):  # the same line, or one above or below
             found += [Found(ID_NUMBER, offset + m.start(), offset + m.end())
                       for m in _ID.finditer(line) if _id_shaped(m.group())]
-        above = here
         offset += len(line)
     return found
 
@@ -284,13 +284,15 @@ def money_number(line: str) -> bool:
     return False
 
 
-_LONG = re.compile(r"\d(?:[ -]?\d){3,}")  # 4 or more digits in a row, spaces and dashes allowed
+_DIGIT_RUN = re.compile(r"\d(?:[ -]?\d)*")  # digits in a row, spaces and dashes allowed
 
 
-def long_number(line: str) -> bool:
-    """4+ digits in a row that aren't a measurement. True for any long number when the rules can't be read."""
+def long_number(line: str, digits: int = 4) -> bool:
+    """At least `digits` digits in a row that aren't a measurement. True for any such number when the
+    rules can't be read."""
     rules = _load(RULES_FILE)
-    return any(rules is None or not _measured(rules, line, m.end()) for m in _LONG.finditer(line))
+    return any(sum(c.isdigit() for c in m.group()) >= digits and (rules is None or not _measured(rules, line, m.end()))
+               for m in _DIGIT_RUN.finditer(line))
 
 
 # ---------- all of them
