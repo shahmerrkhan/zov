@@ -1041,9 +1041,9 @@ class Overlay(QObject):
     def set_bubble_mode(self, mode: str | None) -> None:
         self._bubble.set_mode(mode)
 
-    def set_bubble_mono(self, on: bool) -> None:
-        """The bubble's text in a monospace font (a solution or a fix); False = the normal font."""
-        self._bubble.set_mono(on)
+    def set_bubble_math(self, on: bool) -> None:
+        """This answer may hold $...$ equations: the bubble draws them as pictures (see ResponseBubble.set_math)."""
+        self._bubble.set_math(on)
 
     def set_bubble_said(self, text: str) -> None:
         self._bubble.set_said(text)

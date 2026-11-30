@@ -185,50 +185,35 @@ class Settings(BaseSettings):
         description="An untagged answer with this many equation-like lines is spoken as a worked solution line.",
     )
 
-    # --- Math on paper (solution and fix answers, bubble only) -------------------
-    # The model writes plain math (a/b, x^2, v_0, sqrt(x), a*b); the bubble shows it as on paper.
-    # The voice, the memory and the model never see the converted text. Lists are comma separated.
-    math_display_on: bool = Field(
+    # --- Typeset math (bubble only) ---------------------------------------------------------------
+    # The model writes LaTeX between $...$; the bubble draws each equation as a picture (matplotlib's
+    # mathtext, offline). The voice, the memory and the model's context get readable plain text instead.
+    math_tex_on: bool = Field(
         default=True,
-        description="Show worked solutions and fixes the way math looks on paper (stacked fractions, "
-        "raised powers, lowered subscripts, the root and times signs). False = the text as written.",
+        description="Draw equations as pictures in the bubble. False = every equation shown as readable plain text.",
     )
-    math_display_shapes: str = Field(
-        default="solution,fix",
-        description="The answer shapes that get the paper look. Quick facts and normal chat never do.",
+    math_tex_font_px: float = Field(
+        default=16.5, gt=4,
+        description="Height of the text inside equation pictures, in pixels (the bubble text is 15, so 1.1 times).",
     )
-    math_sup_from: str = Field(
-        default="0123456789+-",
-        description="Characters that can be raised. Pairs with MATH_SUP_TO, same length, same order.",
+    math_tex_color: str = Field(
+        default="",
+        description="Colour of the equations, like #f2f3f5. Empty = the bubble's text colour.",
     )
-    math_sup_to: str = Field(
-        default="\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u207a\u207b",
-        description="The raised form of each MATH_SUP_FROM character.",
-    )
-    math_sub_from: str = Field(
-        default="0123456789aehijklmnoprstuvx",
-        description="Characters that can be lowered. Pairs with MATH_SUB_TO, same length, same order.",
-    )
-    math_sub_to: str = Field(
-        default="\u2080\u2081\u2082\u2083\u2084\u2085\u2086\u2087\u2088\u2089\u2090\u2091\u2095\u1d62"
-        "\u2c7c\u2096\u2097\u2098\u2099\u2092\u209a\u1d63\u209b\u209c\u1d64\u1d65\u2093",
-        description="The lowered form of each MATH_SUB_FROM character.",
-    )
-    math_root_sign: str = Field(default="\u221a", description="What sqrt(...) becomes.")
-    math_times_sign: str = Field(default="\u00d7", description="What * between two values becomes.")
-    math_divider_char: str = Field(default="\u2500", description="The line between a stacked top and bottom.")
-    math_mono_on: bool = Field(
-        default=True,
-        description="Show a solution or a fix in a monospace font so stacked fractions line up. "
-        "The rest of the bubble keeps its font.",
-    )
-    math_mono_family: str = Field(
-        default="DejaVu Sans Mono",
-        description="The monospace font for a solution or a fix (the system picks a fallback if missing).",
+    math_tex_cache_max: int = Field(
+        default=200, ge=1, description="How many drawn equations are kept in memory for reuse."
     )
     math_keep_prefixes: str = Field(
         default="now:,change to:",
-        description="Lines starting with these (the fix's two code lines) are never changed.",
+        description="Lines starting with these (the fix's two code lines) are never changed: no math, no cleanup.",
+    )
+    bubble_max_width: int = Field(
+        default=600, ge=320,
+        description="The answer bubble's card width in pixels (fixed). Wide equations scroll sideways inside it.",
+    )
+    bubble_max_height: int = Field(
+        default=520, ge=120,
+        description="The answer area grows to this height in pixels, then scrolls up and down.",
     )
 
     # --- Voice (push-to-talk) ---------------------------------------------------

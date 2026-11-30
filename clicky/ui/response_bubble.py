@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import base64
+import html
+import re
+
 from PyQt6.QtCore import QEasingCurve, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
@@ -15,6 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..config import settings
+from ..llm import math_tex
 from .design import MODE_COLORS, Colors, Fonts, Motion, Radius, Sizes
 from .effects import DEFAULT_SHADOW_MARGIN, ThinkingDots, apply_drop_shadow
 
@@ -39,9 +44,25 @@ MIN_BUBBLE_HEIGHT = 80
 
 # The card's padding (left 16, right 8) and border (1 px each side), around the answer area.
 _CARD_SIDES = 16 + 8 + 2
-# The answer area is always this wide (the card is Sizes.BUBBLE_WIDTH); the text wraps inside it.
-TEXT_AREA_WIDTH = Sizes.BUBBLE_WIDTH - _CARD_SIDES
-WRAP_WIDTH = TEXT_AREA_WIDTH - SCROLLBAR_ALLOWANCE
+
+
+def text_area_width() -> int:
+    """The answer area is always this wide (the card is BUBBLE_MAX_WIDTH from config); the text wraps inside it."""
+    return int(settings.bubble_max_width) - _CARD_SIDES
+
+
+def wrap_width() -> int:
+    return text_area_width() - SCROLLBAR_ALLOWANCE
+
+
+def max_text_height() -> int:
+    """The answer area grows to this (BUBBLE_MAX_HEIGHT from config), then scrolls up and down."""
+    return int(settings.bubble_max_height)
+
+
+# The values at start-up (the bubble itself always reads the config when it lays out).
+TEXT_AREA_WIDTH = text_area_width()
+WRAP_WIDTH = wrap_width()
 # The window's room for the shadow. Above the card only the top gap: the window starts right at
 # the top of the usable area, so it never covers a top panel (its clock stays clickable).
 TOP_MARGIN = Sizes.BUBBLE_TOP_GAP
@@ -175,7 +196,7 @@ class ResponseBubble(QWidget):
     Top-level frameless top-most window with a dark glass card, top to bottom:
       - header: a mode tag (Vision / Code / Write, in the mode's colour) and ×,
       - a quiet "you said: …" line for voice questions (hidden otherwise),
-      - the answer (or thinking dots), scrolling past BUBBLE_MAX_HEIGHT,
+      - the answer (or thinking dots), scrolling past BUBBLE_MAX_HEIGHT; a wide equation scrolls sideways,
       - an explanation strip (writing mode will say what it typed where;
         hidden while empty),
       - the footer: sources, model notes, usage.
@@ -184,7 +205,7 @@ class ResponseBubble(QWidget):
     every button has NoFocus), so voice and later writing mode keep the
     user's own window focused.
 
-    Placement: the card is Sizes.BUBBLE_WIDTH wide, centred, its top BUBBLE_TOP_GAP below the
+    Placement: the card is BUBBLE_MAX_WIDTH (config) wide, centred, its top BUBBLE_TOP_GAP below the
     top of the usable area of a screen (`show_at_top_centre`); it only grows downward.
 
     Sizing modes:
@@ -235,8 +256,10 @@ class ResponseBubble(QWidget):
         self._area: QRect | None = None  # the usable area of the screen it sits on
         self._user_sized = False
         self._mode: str | None = None
-        self._mono = False  # a solution or a fix is shown in a monospace font (see set_mono)
-        max_w = Sizes.BUBBLE_MAX_WIDTH
+        self._math = False  # this answer may hold $...$ equations (see set_math)
+        self._rich = False  # the label shows equation pictures right now
+        self._plain = ""  # the readable text of what is shown, when it holds pictures
+        max_w = wrap_width()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(DEFAULT_SHADOW_MARGIN, TOP_MARGIN, DEFAULT_SHADOW_MARGIN, DEFAULT_SHADOW_MARGIN)
@@ -317,9 +340,9 @@ class ResponseBubble(QWidget):
         self._scroll.setWidgetResizable(False)  # auto size; switched on after a manual resize
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)  # only a wide equation needs it
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._scroll.setMaximumHeight(Sizes.BUBBLE_MAX_HEIGHT)
+        self._scroll.setMaximumHeight(max_text_height())
         self._scroll.setMaximumWidth(max_w + 14)
         self._scroll.viewport().setAutoFillBackground(False)
         self._scroll.setStyleSheet("QScrollArea { background: transparent; }")
@@ -470,6 +493,27 @@ class ResponseBubble(QWidget):
             QScrollBar::handle:vertical:hover {{
                 background: rgba(255, 255, 255, 110);
             }}
+            QScrollBar:horizontal {{
+                background: transparent;
+                height: 8px;
+                margin: 0 4px 2px 4px;
+            }}
+            QScrollBar::handle:horizontal {{
+                background: rgba(255, 255, 255, 60);
+                min-width: 24px;
+                border-radius: 3px;
+            }}
+            QScrollBar::handle:horizontal:hover {{
+                background: rgba(255, 255, 255, 110);
+            }}
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+                background: none;
+                border: none;
+                width: 0;
+            }}
+            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+                background: none;
+            }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 background: none;
                 border: none;
@@ -514,52 +558,158 @@ class ResponseBubble(QWidget):
 
     def set_text(self, text: str) -> None:
         if text == THINKING_SENTINEL:
-            self._mono = False  # every new question starts in the normal font
+            self._math = False  # every new question starts as plain text
+            self._rich = False
             self._reset_to_auto_sizing()
             self._label.clear()
             self.set_footer("")
-            self._set_text_area(TEXT_AREA_WIDTH, 28)
+            self._set_text_area(text_area_width(), 28)
             self._stack.setCurrentIndex(self._thinking_index)
             self._thinking.start()
             self._refit()
             return
         self._thinking.stop()
         self._stack.setCurrentIndex(self._scroll_index)
-        self.set_mono(self._mono)  # applied before the text is measured
 
         sb = self._scroll.verticalScrollBar()
         was_following = sb.value() >= sb.maximum() - AUTO_FOLLOW_SLACK_PX
 
-        self._label.setText(text)
-
-        if not self._user_sized:
-            # Auto size: the text gets the fixed width and the exact height that
-            # width needs; the visible area is capped at BUBBLE_MAX_HEIGHT and scrolls past it.
-            wrap_w = WRAP_WIDTH
-            # Unlock the previous answer's size first: Qt measures within it.
-            self._label.setMinimumSize(0, 0)
-            self._label.setMaximumSize(_QWIDGETSIZE_MAX, _QWIDGETSIZE_MAX)
-            content_h = max(self._label.heightForWidth(wrap_w), 1)
-            self._label.setFixedSize(wrap_w, content_h)
-            self._set_text_area(wrap_w + SCROLLBAR_ALLOWANCE, min(content_h + 4, Sizes.BUBBLE_MAX_HEIGHT))
-            self._refit()
+        text = str(text)
+        math_on = self._math and "$" in text
+        if math_on and not settings.math_tex_on:
+            text, math_on = math_tex.to_plain(text), False  # the switch is off: readable text, no pictures
+        laid = self._layout_math(text) if math_on else None
+        if laid is not None:
+            self._show_math(*laid)
+        else:
+            if math_on:
+                text = math_tex.to_plain(text)  # math that did not draw (or is still being written)
+            self._show_plain(text)
 
         if was_following:
             sb.setValue(sb.maximum())
             QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
 
-    def set_mono(self, on: bool) -> None:
-        """A monospace font for the answer text only (stacked fractions line up in it); False restores
-        the normal font. Takes effect with the next set_text."""
-        self._mono = bool(on)
-        want = self._mono_sheet() if self._mono else ""
-        if self._label.styleSheet() != want:
-            self._label.setStyleSheet(want)
+    def _unlock_label(self) -> None:
+        # Unlock the previous answer's size first: Qt measures within it.
+        self._label.setMinimumSize(0, 0)
+        self._label.setMaximumSize(_QWIDGETSIZE_MAX, _QWIDGETSIZE_MAX)
 
-    @staticmethod
-    def _mono_sheet() -> str:
-        family = str(settings.math_mono_family).replace('"', "").replace("{", "").replace("}", "")
-        return f'QLabel#bubbleText {{ font-family: "{family}", monospace; }}'
+    def _show_plain(self, text: str) -> None:
+        """Normal text: the label wraps it at the fixed width (short answers and chat always come here)."""
+        if self._rich:
+            self._rich = False
+            self._label.setTextFormat(Qt.TextFormat.PlainText)
+            self._label.setWordWrap(True)
+        self._label.setText(text)
+        self._unlock_label()
+        if not self._user_sized:
+            # Auto size: the text gets the fixed width and the exact height that
+            # width needs; the visible area is capped at BUBBLE_MAX_HEIGHT and scrolls past it.
+            wrap_w = wrap_width()
+            content_h = max(self._label.heightForWidth(wrap_w), 1)
+            self._label.setFixedSize(wrap_w, content_h)
+            self._set_text_area(wrap_w + SCROLLBAR_ALLOWANCE, min(content_h + 4, max_text_height()))
+            self._refit()
+
+    # --- equations ---------------------------------------------------------
+
+    def set_math(self, on: bool) -> None:
+        """This answer may hold $...$ equations: they are drawn as pictures (or shown as readable text when
+        they can't be). Off for everything else (a draft is shown exactly as it will be typed)."""
+        self._math = bool(on)
+
+    def _layout_math(self, text: str) -> tuple[str, str, int] | None:
+        """(html, readable text, widest line in px) for text with drawn equations; None when none drew."""
+        pieces = math_tex.pieces(text)
+        if not any(p.kind == math_tex.MATH for p in pieces):
+            return None
+        math_tex.warm_up()
+        self._label.ensurePolished()
+        metrics = self._label.fontMetrics()
+        px = float(settings.math_tex_font_px)
+        color = str(settings.math_tex_color).strip() or Colors.TEXT
+        scale = max(1.0, float(self.devicePixelRatioF()))
+        wrap_w = wrap_width()
+
+        # items: ("word", text, width) | ("space", text, width) | ("img", html, width) | ("nl",)
+        items: list[tuple] = []
+        drawn = 0
+        for piece in pieces:
+            if piece.kind == math_tex.MATH:
+                picture = math_tex.render(piece.value, px, color, scale)
+                if picture is None:
+                    word = math_tex.latex_to_plain(piece.value)
+                    items.append(("word", word, metrics.horizontalAdvance(word)))
+                    continue
+                drawn += 1
+                src = "data:image/png;base64," + base64.b64encode(picture.png).decode("ascii")
+                tag = (
+                    f'<img src="{src}" width="{picture.width}" height="{picture.height}" '
+                    'style="vertical-align:middle">'
+                )
+                items.append(("img", tag, picture.width))
+                continue
+            for line_number, line in enumerate(piece.value.split("\n")):
+                if line_number:
+                    items.append(("nl",))
+                for token in re.findall(r"\s+|\S+", line):
+                    kind = "space" if token.isspace() else "word"
+                    items.append((kind, token, metrics.horizontalAdvance(token)))
+        if not drawn:
+            return None
+
+        lines: list[tuple[list[str], int]] = []  # (html parts, width)
+        parts: list[str] = []
+        width = 0
+        pending: tuple[str, int] | None = None
+        at_start = True  # nothing on the line yet, and it began with a real line break
+        for item in items:
+            kind = item[0]
+            if kind == "nl":
+                lines.append((parts, width))
+                parts, width, pending, at_start = [], 0, None, True
+            elif kind == "space":
+                if at_start and not parts:
+                    parts.append(html.escape(item[1]).replace(" ", "&nbsp;"))  # indentation stays
+                    width += item[2]
+                else:
+                    pending = (item[1], item[2])
+            else:
+                gap = pending[1] if pending else 0
+                if parts and width + gap + item[2] > wrap_w:
+                    lines.append((parts, width))  # prose wraps here; an equation wider than the line doesn't
+                    parts, width, pending, gap = [], 0, None, 0
+                    at_start = False
+                if pending and parts:
+                    parts.append(html.escape(pending[0]).replace(" ", "&nbsp;"))
+                    width += pending[1]
+                pending = None
+                parts.append(item[1] if kind == "img" else html.escape(item[1]))
+                width += item[2]
+                at_start = False
+        lines.append((parts, width))
+        body = "<br>".join("".join(p) or "&nbsp;" for p, _ in lines)
+        return f'<div style="white-space:pre">{body}</div>', math_tex.to_plain(text), max(w for _, w in lines)
+
+    def _show_math(self, markup: str, plain: str, widest: int) -> None:
+        self._rich = True
+        self._plain = plain
+        self._label.setTextFormat(Qt.TextFormat.RichText)
+        self._label.setWordWrap(False)  # prose was wrapped above; equations stay whole
+        self._label.setText(markup)
+        self._unlock_label()
+        wrap_w = wrap_width()
+        label_w = max(wrap_w, widest)
+        self._label.setFixedSize(label_w, 1)
+        label_h = max(self._label.sizeHint().height(), 1)
+        self._label.setFixedSize(label_w, label_h)
+        if not self._user_sized:
+            viewport_w = wrap_w + SCROLLBAR_ALLOWANCE
+            sideways = label_w > viewport_w  # a wide equation: the sideways bar takes room below
+            bar = self._scroll.horizontalScrollBar().sizeHint().height() + 2 if sideways else 0
+            self._set_text_area(viewport_w, min(label_h + 4 + bar, max_text_height()))
+            self._refit()
 
     def set_footer(self, html: str) -> None:
         """Rich-text footer under the answer (sources, notes, usage).
@@ -730,7 +880,9 @@ class ResponseBubble(QWidget):
 
     def text(self) -> str:
         """The answer text shown (the thinking dots: THINKING_SENTINEL)."""
-        return THINKING_SENTINEL if self._stack.currentIndex() == self._thinking_index else self._label.text()
+        if self._stack.currentIndex() == self._thinking_index:
+            return THINKING_SENTINEL
+        return self._plain if self._rich else self._label.text()
 
     def footer(self) -> str:
         return self._footer.text()
@@ -815,6 +967,6 @@ class ResponseBubble(QWidget):
     def _reset_to_auto_sizing(self) -> None:
         self._user_sized = False
         self._scroll.setWidgetResizable(False)  # auto size: the label gets an exact size in set_text
-        self._label.setMaximumWidth(Sizes.BUBBLE_MAX_WIDTH)
+        self._label.setMaximumWidth(wrap_width())
         self._scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._text_stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)

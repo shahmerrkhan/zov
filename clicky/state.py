@@ -55,7 +55,7 @@ from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
 from .llm.point_parser import PointingResult, parse_point_tag
-from .llm import answer_shape, math_display
+from .llm import answer_shape, math_tex
 from .llm import length as answer_length
 from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
@@ -1179,11 +1179,10 @@ class CompanionStateMachine(QObject):
             self._set_state(CompanionState.RESPONDING)
 
             def on_paper(text: str, shape: str | None, final: bool) -> str:
-                # Bubble only: stacked fractions and raised powers for a solution or a fix. The voice,
-                # the memory and the model keep the plain text (reply_text, parsed.spoken_text).
-                paper = math_display.applies(shape, text)
-                self._overlay.set_bubble_mono(paper and settings.math_mono_on)  # stacked rows only line up in mono
-                return math_display.render(text, final) if paper else text
+                # Bubble only: the bubble draws $...$ equations as pictures. The voice, the memory and the
+                # model's context get the readable plain text (math_tex.to_plain), never LaTeX or pictures.
+                self._overlay.set_bubble_math(settings.math_tex_on)
+                return text if settings.math_tex_on else math_tex.to_plain(text)
 
             def show_streaming(text: str) -> None:
                 visible = answer_shape.hide_tags(text)
@@ -1192,7 +1191,7 @@ class CompanionStateMachine(QObject):
                     # A worked solution, a fix or a draft is shown in full but never read out: Zov
                     # says one short line at the end instead (answer_shape.spoken_line).
                     if speech is not None and answer_shape.spoken_line(answer_shape.leading_shape(text), "") is None:
-                        speech.feed(visible)
+                        speech.feed(math_tex.stream_plain(visible))
 
             answer = await self._door.answer(
                 request=request,
@@ -1208,7 +1207,12 @@ class CompanionStateMachine(QObject):
             )
             reply = answer.reply
             reply_text, tags = answer_shape.split_tags(reply.text)  # [SHAPE] / [OFFER] tags are hidden everywhere
-            parsed = parse_point_tag(reply_text)
+            shown_parsed = parse_point_tag(reply_text)  # the bubble keeps the LaTeX (it draws the equations)
+            if isinstance(reply_text, gate.GateText):
+                reply_text = gate.plain_math(reply_text)
+            else:
+                reply_text = math_tex.to_plain(reply_text)
+            parsed = parse_point_tag(reply_text)  # voice, memory and context: readable text only
             succeeded = (
                 bool(parsed.spoken_text)
                 and not reply.was_blocked
@@ -1225,7 +1229,7 @@ class CompanionStateMachine(QObject):
                 if settings.answer_shapes_on and tags.offer_query:
                     self._offer = tags.offer_query  # a "yes" next time runs one search with this query
 
-            show(on_paper(_final_bubble_text(answer, parsed), tags.shape, True))
+            show(on_paper(_final_bubble_text(answer, shown_parsed), tags.shape, True))
             searched_for = search.query if voice is not None and search is not None else None
             self._overlay.update_bubble_footer(
                 self._vision_footer_html(

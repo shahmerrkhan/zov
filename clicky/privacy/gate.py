@@ -414,6 +414,15 @@ def speakable(text: GateText) -> GateText:
     return _same(type(text), for_piper(str(text)), text)
 
 
+def plain_math(text: GateText) -> GateText:
+    """The answer with every $...$ equation written as readable text (no LaTeX), same type: for the voice,
+    the memory and the follow-up context."""
+    from ..llm.math_tex import to_plain
+
+    _need(text)
+    return _same(type(text), to_plain(str(text)), text)
+
+
 def one_line(text: GateText) -> GateText:
     """Line breaks turned into spaces, same type."""
     _need(text)
