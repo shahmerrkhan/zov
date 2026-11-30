@@ -55,6 +55,7 @@ from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
 from .llm.point_parser import PointingResult, parse_point_tag
+from .llm import answer_shape
 from .llm import length as answer_length
 from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
@@ -349,6 +350,9 @@ class CompanionStateMachine(QObject):
         self._waiting: _Waiting | None = None  # the click wait or the name question
         self._wait_voice_task: asyncio.Task | None = None  # a spoken reply while waiting
         self._pending_question: tuple[str, bool] | None = None  # (text, spoken): runs once the draft is done
+        # The search query of the next step Zov just offered (a model-written query). It lives for the next
+        # question only: a clear "yes" then runs exactly one search; anything else drops it.
+        self._offer: gate.GateText | None = None
         # Background tasks (tasks.py): long drafts written while the user works, typed once they pause.
         self._tasks = BackgroundTasks(
             self._write_background, self._deliver_background, self._foreground_free, self._announce_background,
@@ -1101,11 +1105,18 @@ class CompanionStateMachine(QObject):
         search: SearchOutcome | None = None
         search_note: str | None = None
         length_note: str | None = None
+        route_note: str | None = None
         screen_note = ""
         length_check: asyncio.Task | None = None
         speech = self._new_spoken_answer() if voice is not None else None
         speak = voice is None and parsed_prompt.speak
         question = parsed_prompt.question
+        offer, self._offer = self._offer, None  # an offer is good for the very next question only
+        yes_query: gate.GateText | None = None
+        if offer is not None and settings.answer_shapes_on and answer_shape.is_yes(question):
+            parsed_prompt = replace(parsed_prompt, search=True)
+            yes_query = offer
+            logger.info("offer accepted: one search")
         show = self._overlay.update_bubble_text
         if voice is not None:
             self._overlay.set_bubble_mode("vision")
@@ -1142,8 +1153,8 @@ class CompanionStateMachine(QObject):
             screen_note = getattr(screens, "note", "")
 
             if parsed_prompt.search:
-                query = _said(question)  # the user's own words as the query (D7 at the door)
-                if voice is not None and self._search_unavailable_reason() is None:
+                query = yes_query if yes_query is not None else _said(question)  # D7 at the door
+                if yes_query is None and voice is not None and self._search_unavailable_reason() is None:
                     show("writing a search query…")
                     query, _ = await write_search_query(
                         self._client(), settings.gemini_fast_model, _said(question), _labeled_images(screens)
@@ -1157,15 +1168,23 @@ class CompanionStateMachine(QObject):
                 parsed_prompt = replace(parsed_prompt, length=decision.length)
                 length_note = decision.note or None
                 show("…")
+            route = answer_shape.Route(strong=parsed_prompt.strong)
+            if settings.answer_shapes_on and self._client() is not None:
+                route = await answer_shape.pick_route(
+                    self._client(), settings.gemini_fast_model, _said(question), parsed_prompt.strong
+                )
+            route_note = route.note or None
             request = self._build_vision_request(question, screens, search)
 
             self._set_state(CompanionState.RESPONDING)
 
             def show_streaming(text: str) -> None:
-                visible = _trim_partial_point_tag(text)
+                visible = answer_shape.hide_tags(text)
                 if visible:
                     show(visible)
-                    if speech is not None:
+                    # A worked solution, a fix or a draft is shown in full but never read out: Zov
+                    # says one short line at the end instead (answer_shape.spoken_line).
+                    if speech is not None and answer_shape.spoken_line(answer_shape.leading_shape(text), "") is None:
                         speech.feed(visible)
 
             answer = await self._door.answer(
@@ -1173,14 +1192,16 @@ class CompanionStateMachine(QObject):
                 system_prompt=gate.system_prompt(
                     gate.fixed(COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT),
                     summary_for_system_prompt(self._memory.summary),
+                    *answer_shape.system_parts(question),
                     answer_length.instruction(parsed_prompt.length, "vision"),
                 ),
                 on_text=show_streaming,
                 on_status=show,
-                prefer_strong=parsed_prompt.strong,
+                prefer_strong=route.strong,
             )
             reply = answer.reply
-            parsed = parse_point_tag(reply.text)
+            reply_text, tags = answer_shape.split_tags(reply.text)  # [SHAPE] / [OFFER] tags are hidden everywhere
+            parsed = parse_point_tag(reply_text)
             succeeded = (
                 bool(parsed.spoken_text)
                 and not reply.was_blocked
@@ -1193,23 +1214,31 @@ class CompanionStateMachine(QObject):
             # teach the model a broken pattern for the rest of the session.
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
-                self._remember(question, reply.text)
+                self._remember(question, reply_text)
+                if settings.answer_shapes_on and tags.offer_query:
+                    self._offer = tags.offer_query  # a "yes" next time runs one search with this query
 
             show(_final_bubble_text(answer, parsed))
             searched_for = search.query if voice is not None and search is not None else None
             self._overlay.update_bubble_footer(
                 self._vision_footer_html(
-                    search, _join_notes(voice, search_note, _both(screen_note, length_note)), answer, searched_for=searched_for
+                    search, _join_notes(voice, search_note, _both(screen_note, length_note, route_note)), answer,
+                    searched_for=searched_for
                 )
             )
-            self._end_speech(speech, parsed.spoken_text if succeeded else None, error=not succeeded)
+            line = answer_shape.spoken_line(tags.shape, parsed.spoken_text) if succeeded else None
+            if line is not None and speech is not None and speech.started:
+                line = None  # part of it was already read out (no tag came first): finish it the usual way
+            self._end_speech(speech, (line or parsed.spoken_text) if succeeded else None, error=not succeeded)
 
             if succeeded and parsed.has_coordinate:
                 self._point_cursor(parsed, screens, primary_index)
 
             if speak:
-                if succeeded:
-                    body = await speech_text.fit_for_speech(_spoken_source(reply.text, parsed.spoken_text), "vision",
+                if succeeded and line is not None:
+                    self._say(line)
+                elif succeeded:
+                    body = await speech_text.fit_for_speech(_spoken_source(reply_text, parsed.spoken_text), "vision",
                                                             self._summarizer())
                     self._say(body)
                 else:
@@ -1220,7 +1249,9 @@ class CompanionStateMachine(QObject):
             logger.warning("no gemini answer: %s", exc)
             show(str(exc))
             self._overlay.update_bubble_footer(
-                self._vision_footer_html(search, _join_notes(voice, search_note, _both(screen_note, length_note)), None)
+                self._vision_footer_html(
+                    search, _join_notes(voice, search_note, _both(screen_note, length_note, route_note)), None
+                )
             )
             self._end_speech(speech, None, error=voice is not None)
             if speak:
@@ -1251,6 +1282,7 @@ class CompanionStateMachine(QObject):
         Typed drafts are read aloud only with the speak switch on (after typing);
         voice drafts stay silent, and a failed voice request plays the error sound.
         """
+        self._offer = None  # a Write request is another question: a pending offer is gone
         voice = said is not None
         speak = not voice and parsed.speak
         length_check: asyncio.Task | None = None
@@ -2945,6 +2977,7 @@ class CompanionStateMachine(QObject):
     async def _run_claude_code(
         self, prompt: str, workspace_override: str | None, speak: bool = False, length: str | None = None
     ) -> None:
+        self._offer = None  # another question: a pending offer is gone
         outcome = ClaudeCodeOutcome()  # edited files and Claude's closing text, for the speak switch
         accumulated = ""
         try:

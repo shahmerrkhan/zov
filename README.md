@@ -22,6 +22,8 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 - A **fast model** answers first. If it's busy, slow or out of quota, a **strong model** takes over by itself. The **strong** button (Alt+P) asks the strong model first.
 - The **search** button (Alt+S) searches the web with **Tavily** first and lists its sources under the answer.
 - Length buttons (extra short to long), a short chat memory, and a **speak** switch that reads typed answers aloud.
+- Answers take the shape the question needs: a quick fact is one or two lines, a problem gets a full worked solution, an error gets the cause plus the exact old and new line, a writing request gets a ready-to-paste draft. Your own words ("short", "explain fully", "step by step") always win. Long answers appear in full but are only spoken as one short line.
+- Hard-looking questions (math, physics, debugging) go to the strong model by themselves; the footer says so. After an answer Zov may offer a next step (a lookup, a fix); it searches only after you say yes. The word lists and limits are in the "Answer shapes" part of `.env.example`.
 
 ### Write: messy thoughts in, a finished message out
 

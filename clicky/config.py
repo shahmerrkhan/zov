@@ -110,6 +110,81 @@ class Settings(BaseSettings):
     )
     ocr_threads: int = Field(default=1, gt=0, description="Threads each tesseract run may use.")
 
+    # --- Answer shapes (Vision): what the answer looks like, when the strong model is used ---------
+    # Lists are comma separated. Matching is by whole words, upper or lower case.
+    answer_shapes_on: bool = Field(
+        default=True,
+        description="Master switch for the answer-shape picker (and the offer / auto-escalate steps).",
+    )
+    override_short_words: str = Field(
+        default="short,shorter,brief,briefly,tl;dr,tldr,one line,one sentence,in a sentence,keep it short",
+        description="Your own words that ask for a short answer: they beat the shape picker's own guess.",
+    )
+    override_full_words: str = Field(
+        default="explain fully,fully explain,in detail,in depth,step by step,full solution,"
+        "walk me through,thorough,thoroughly,every step,show your work,show the steps",
+        description="Your own words that ask for a full answer: they beat the shape picker's own guess.",
+    )
+    auto_escalate_on: bool = Field(
+        default=True,
+        description="Hard-looking questions go straight to the strong model (the strong button still works).",
+    )
+    hard_strong_words: str = Field(
+        default="derive,derivation,integrate,integral,differentiate,derivative,prove,proof,theorem,"
+        "equation,equations,physics,velocity,acceleration,momentum,torque,voltage,resistance,"
+        "kinematics,thermodynamics,eigenvalue,matrix,probability,traceback,stack trace,segfault,"
+        "exception,compile error,compiler error,syntax error,type error,debug,debugging,"
+        "doesn't compile,not working,crashes,crashing,algorithm complexity,time complexity",
+        description="Words that strongly suggest a hard question (math, physics, debugging). Each counts 2.",
+    )
+    hard_weak_words: str = Field(
+        default="why does,why is,why do,how does,how do,difference between,compare,calculate,"
+        "solve,optimize,refactor,error,bug,fails,failing,figure out,work out",
+        description="Words that mildly suggest a hard question. Each counts 1.",
+    )
+    hard_unit_words: str = Field(
+        default="m/s,m/s2,kg,newton,newtons,joule,joules,watt,watts,volt,volts,amp,amps,ohm,ohms,hz,"
+        "kelvin,pascal,pascals,mph,km/h,°c,°f,rad,mol",
+        description="A number followed by one of these units counts 1 (a physics-style problem).",
+    )
+    hard_score_hard: int = Field(default=3, ge=1, description="This score or more: hard, strong model, no check.")
+    hard_score_easy: int = Field(default=0, ge=0, description="This score or less: simple, fast model, no check.")
+    hard_check_min_words: int = Field(
+        default=4, ge=1, description="In between, a question shorter than this many words counts as simple."
+    )
+    hard_check_timeout_s: float = Field(
+        default=4.0, gt=0, description="Seconds the fast model gets to say hard or easy when the score is unsure."
+    )
+    offer_yes_words: str = Field(
+        default="yes,yeah,yep,yup,sure,ok,okay,please do,do it,go ahead,sounds good,absolutely,"
+        "definitely,go for it,yes please",
+        description="A short reply made of these (plus the filler words) says yes to Zov's offered next step.",
+    )
+    offer_yes_filler: str = Field(
+        default="please,thanks,thank,you,now,do,it,that,go,ahead,of,course,and,then",
+        description="Extra words allowed around a yes. A reply of only filler is not a yes.",
+    )
+    offer_no_words: str = Field(
+        default="no,nope,not,don't,dont,never,stop,cancel,skip,without",
+        description="Any of these in a reply means it is not a yes.",
+    )
+    spoken_line_solution: str = Field(
+        default="here's the worked solution on your screen.",
+        description="What Zov says aloud instead of reading a worked solution.",
+    )
+    spoken_line_fix: str = Field(
+        default="here's the fix on your screen.",
+        description="What Zov says aloud instead of reading a code fix.",
+    )
+    spoken_line_draft: str = Field(
+        default="here's the draft on your screen.",
+        description="What Zov says aloud instead of reading a draft.",
+    )
+    speech_equation_lines: int = Field(
+        default=3, ge=1,
+        description="An untagged answer with this many equation-like lines is spoken as a worked solution line.",
+    )
+
     # --- Voice (push-to-talk) ---------------------------------------------------
     voice_enabled: bool = Field(
         default=True,
