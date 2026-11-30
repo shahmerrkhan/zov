@@ -153,6 +153,13 @@ def _require_sealed(request: GeminiRequest, system_prompt: object = None) -> Non
         raise UnsealedRequest("gemini: the request wasn't sealed by the provider door")
 
 
+def _wire_text(system_prompt: object) -> str:
+    """The sealed system prompt as a plain string for the SDK (checked first by `_require_sealed`).
+    google-genai turns a str subclass (the gate's SystemPrompt) into an empty Content, so the prompt
+    would never reach Gemini (plan-privacy §15 R7, found by the transport recorder)."""
+    return str.__str__(system_prompt) if isinstance(system_prompt, str) else system_prompt
+
+
 def _build_contents(request: GeminiRequest) -> list[types.Content]:
     """The sealed request in Gemini's format; an unsealed one is refused."""
     _require_sealed(request)
@@ -221,7 +228,7 @@ class GeminiClient:
         """
         _require_sealed(request, system_prompt)
         config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
+            system_instruction=_wire_text(system_prompt),
             max_output_tokens=self._max_tokens,
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel(thinking_level.upper())),
             media_resolution=_media_resolution(request),
@@ -274,7 +281,7 @@ class GeminiClient:
         """
         _require_sealed(request, system_prompt)
         config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
+            system_instruction=_wire_text(system_prompt),
             max_output_tokens=max_output_tokens,
             thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel(thinking_level.upper())),
             media_resolution=_media_resolution(request),
