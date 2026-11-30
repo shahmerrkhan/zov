@@ -2997,12 +2997,12 @@ def _gemini_setup_problem() -> str | None:
     if not settings.gemini_api_key.strip():
         return (
             "gemini api key is missing. add a line GEMINI_API_KEY=your-key to "
-            f"{ENV_FILE} and restart clicky. you can get a key at aistudio.google.com/apikey."
+            f"{ENV_FILE} and restart zov. you can get a key at aistudio.google.com/apikey."
         )
     if not settings.gemini_model.strip() or not settings.gemini_fast_model.strip():
         return (
             "a gemini model setting is empty. set GEMINI_MODEL and GEMINI_FAST_MODEL in "
-            f"{ENV_FILE} (or remove the empty lines to use the defaults) and restart clicky."
+            f"{ENV_FILE} (or remove the empty lines to use the defaults) and restart zov."
         )
     return None
 
