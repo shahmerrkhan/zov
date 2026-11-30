@@ -144,6 +144,27 @@ All settings live in `.env`. [`.env.example`](.env.example) explains each one.
 
 **Want the details?** [docs/guide.md](docs/guide.md) explains how every part works: the model fallback, Write's safety rules, background drafts, voice, and Code mode.
 
+## Tests
+
+The suites are plain Python scripts in `tests/` (not pytest). They use fakes: no screen grab, no typing,
+no network and no API key needed.
+
+```bash
+make install         # once
+make test            # all offline suites: one line per suite, FAIL and SKIP lines underneath
+```
+
+- Run a few: `CLICKY_SUITES="offline_test3 offline_fill" make test`
+- Another Python (e.g. in a git worktree, which has no `.venv`): `CLICKY_PY=/path/to/.venv/bin/python make test`
+- Keep the state folder for a look afterwards: `CLICKY_STATE=/tmp/clicky-state make test`
+  (otherwise each run gets a new temp folder, deleted at the end, kept if a suite failed).
+- `offline_test5` uses the real whisper/Piper if they are installed (`VOICE_DIR`) and a speech clip
+  (`CLICKY_TEST_CLIP`); without them those checks print SKIP.
+
+The live suite (`tests/live/`) starts a second X desktop (Xephyr on :7) with scratch apps. `make test`
+never runs it; see [tests/README.md](tests/README.md) to run it by hand. Checks that fail on this branch
+because their code is on another branch are listed there too.
+
 ## Roadmap
 
 - **In progress:** turning Zov into an agent that does tasks for you in the background, so you can keep working.

@@ -1,4 +1,4 @@
-.PHONY: help install run dev desktop-install desktop-uninstall check-system worker-install worker-dev worker-deploy clean
+.PHONY: help install run dev test desktop-install desktop-uninstall check-system worker-install worker-dev worker-deploy clean
 
 PYTHON ?= python3
 VENV   ?= .venv
@@ -13,6 +13,7 @@ help:
 	@echo "  make install         — Create a Python venv and install deps (via uv)"
 	@echo "  make run             — Run the app"
 	@echo "  make dev             — Run the app in dev mode (DEBUG logging)"
+	@echo "  make test            — Run the offline test suites (tests/; no screen, typing or network)"
 	@echo "  make desktop-install — Add Clicky to the app menu and start it at login"
 	@echo "  make desktop-uninstall — Remove the app-menu and login entries"
 	@echo "  make check-system    — Check Linux system dependencies"
@@ -33,6 +34,11 @@ run:
 
 dev:
 	LOG_LEVEL=DEBUG $(VENV)/bin/python -m clicky
+
+# The offline suites only. CLICKY_PY, CLICKY_SUITES, CLICKY_STATE pass through (see tests/README.md).
+# The live Xephyr suite is never run from make: tests/live/run_live.sh, by hand.
+test:
+	sh tests/run_all.sh
 
 desktop-install:
 	@[ -x "$(VENV)/bin/python" ] || { echo "No $(VENV) yet: run 'make install' first."; exit 1; }
