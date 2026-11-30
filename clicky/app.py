@@ -74,7 +74,7 @@ def _log_and_abort(exc_type, exc, tb) -> None:
     Replacing sys.excepthook makes PyQt carry on after an exception in a slot
     instead of aborting; aborting here keeps the old behaviour.
     """
-    logger.critical("uncaught exception, Clicky stops", exc_info=(exc_type, exc, tb))
+    logger.critical("uncaught exception, Zov stops", exc_info=(exc_type, exc, tb))
     logging.shutdown()
     sys.__excepthook__(exc_type, exc, tb)
     os.abort()
@@ -86,16 +86,16 @@ def main() -> int:
     # Before any window or key grab, so a second copy never touches F5 or the hotkey.
     instance = SingleInstance()
     if not instance.acquire():
-        logger.info("Clicky is already running (pid %s); this copy exits.", instance.holder_pid() or "?")
+        logger.info("Zov is already running (pid %s); this copy exits.", instance.holder_pid() or "?")
         return 0
     older = older_clicky_process()
     if older is not None:
-        logger.info("Clicky is already running (pid %s, started without the lock); this copy exits.", older)
+        logger.info("Zov is already running (pid %s, started without the lock); this copy exits.", older)
         return 0
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("Clicky")
+    app.setApplicationName("Zov")
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         sys.stderr.write(
@@ -246,7 +246,7 @@ def _setup_voice(state_machine: CompanionStateMachine, tray: TrayController) -> 
 
 def _voice_notice(tray: TrayController, message: str) -> None:
     logger.warning(message)
-    tray.show_notice("Clicky: voice", message)
+    tray.show_notice("Zov: voice", message)
 
 
 def _show_missing_key_notice(tray: TrayController) -> None:
@@ -262,7 +262,7 @@ def _show_missing_key_notice(tray: TrayController) -> None:
         return
     notice = " ".join(notes) + f" Keys go in {ENV_FILE}."
     logger.warning(notice)
-    title = "Clicky: API keys missing" if len(notes) > 1 else "Clicky: API key missing"
+    title = "Zov: API keys missing" if len(notes) > 1 else "Zov: API key missing"
     tray.show_notice(title, notice)
 
 

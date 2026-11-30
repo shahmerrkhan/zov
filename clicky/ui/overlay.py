@@ -36,9 +36,9 @@ BAR_TOP_MARGIN = Sizes.BUBBLE_TOP_GAP  # the bar window's shadow room above the 
 CLEAR_S = 0.15
 
 _PLACEHOLDERS = {
-    "vision": "ask clicky anything…",
+    "vision": "ask zov anything…",
     "code": "ask claude code…",
-    "writing": "dump your thoughts — clicky writes the message and types it where you were…",
+    "writing": "dump your thoughts — zov writes the message and types it where you were…",
 }
 
 
@@ -229,7 +229,7 @@ class _OptionsRow(QWidget):
         # Forgets the chat (the last turns and the summary) and what Clicky remembers typing.
         # One press, no confirm step. Settings, the sign-off name and pending tasks stay.
         self._clear = self._button(
-            "clear memory", "clearBtn", "forget the chat so far and what Clicky typed (settings and background tasks stay)"
+            "clear memory", "clearBtn", "forget the chat so far and what Zov typed (settings and background tasks stay)"
         )
         self._clear.setCheckable(False)
         self._clear.clicked.connect(lambda _checked=False: self.clear_memory_clicked.emit())
@@ -377,7 +377,7 @@ class _InputCard(QWidget):
         row.addWidget(self._mode_switch, alignment=Qt.AlignmentFlag.AlignTop)
 
         self._line_edit = _PromptEdit(self._card)
-        self._line_edit.setPlaceholderText("ask clicky anything…")
+        self._line_edit.setPlaceholderText("ask zov anything…")
         self._line_edit.returnPressed.connect(self._on_return)
         self._line_edit.heightChanged.connect(self.adjustSize)
         _palette = self._line_edit.palette()

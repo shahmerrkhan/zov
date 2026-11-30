@@ -253,7 +253,7 @@ class BackgroundTasks:
         """Quitting: stop every task and wait for them to unwind. Nothing is typed."""
         self._closed = True
         jobs = [t.job for t in self._tasks if t.job is not None and not t.job.done()]
-        self.cancel_all("stopped because Clicky is quitting")
+        self.cancel_all("stopped because Zov is quitting")
         if jobs:
             await asyncio.gather(*jobs, return_exceptions=True)
 
@@ -284,7 +284,7 @@ class BackgroundTasks:
             if task.typing_started:
                 # Saved while it was being typed, then Clicky restarted: how much landed is unknown,
                 # so it is never typed again. The draft goes to the bubble and the clipboard.
-                await self._end_untyped(task, "Clicky restarted while it was being typed, so it may have been "
+                await self._end_untyped(task, "Zov restarted while it was being typed, so it may have been "
                                         "partly typed", RESTARTED_TYPING)
                 return
             if task.setup is not None:
@@ -371,7 +371,7 @@ class BackgroundTasks:
         if task.ready_at is None:
             task.ready_at = self._wall()
         announced = task.announced
-        why, code = "you were busy the whole time, so Clicky didn't take over your keyboard", "user_busy"
+        why, code = "you were busy the whole time, so Zov didn't take over your keyboard", "user_busy"
         while True:
             # A try never starts while a question is running or the user is typing or clicking.
             wait_from = last = self._clock()

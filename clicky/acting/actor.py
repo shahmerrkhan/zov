@@ -107,7 +107,7 @@ class Actor:
             return await self._switch(option)
         if option.kind == APP:
             return await self._start(option)
-        return None, "Clicky can't open that"
+        return None, "Zov can't open that"
 
     async def _open_link(self, option: OpenOption) -> tuple[WritingTarget | None, str]:
         link: Link = option.ref
@@ -210,14 +210,14 @@ class Actor:
             service = services_for(target.app_class, getattr(now, "title", None) or target.title)
             extra = never_press_hits(service, button.name, button.description, button.extra, does)
             if extra:
-                refusal = f'in {service[0].label} Clicky never presses "{extra[0]}" buttons'
+                refusal = f'in {service[0].label} Zov never presses "{extra[0]}" buttons'
         if refusal is not None:
             logger.info("acting: task %s: button refused (%s)", self.task.id, refusal)
             self.last_code = "button_refused"
-            return f'Clicky won\'t press "{button.label[:40]}": {refusal}'
+            return f'Zov won\'t press "{button.label[:40]}": {refusal}'
         if target.pid is None:
             self.last_code = "no_process"
-            return "that window has no process Clicky can reach"
+            return "that window has no process Zov can reach"
         why = self._allow(PRESS_BUTTON)
         if why is not None:
             self.last_code = "guard_refused"
@@ -256,50 +256,50 @@ class Actor:
             if why is None:
                 extra = never_press_hits(service, name, *others)
                 if extra:
-                    why = f'in {service[0].label} Clicky never presses "{extra[0]}" buttons'
+                    why = f'in {service[0].label} Zov never presses "{extra[0]}" buttons'
             return why
 
         shown = label[:40]
         why = refused(label, [does], safe)
         if why is not None:
             logger.info("acting: task %s: click refused before looking (%s)", self.task.id, why)
-            return f'Clicky won\'t click "{shown}": {why}'
+            return f'Zov won\'t click "{shown}": {why}'
         if target.pid is None:
-            return "that window has no process Clicky can reach"
+            return "that window has no process Zov can reach"
         if not (target.x <= point[0] < target.x + target.width and target.y <= point[1] < target.y + target.height):
-            return "that spot isn't inside the window, so Clicky didn't click"
+            return "that spot isn't inside the window, so Zov didn't click"
         if windows.active_window_id() != target.window_id:
-            return "that window isn't the active one, so Clicky didn't click"
+            return "that window isn't the active one, so Zov didn't click"
         seen = await what_is_at(target.pid, point[0], point[1])
         named = seen.get("ok") and seen.get("found") and str(seen.get("name", "")).strip()
         if seen.get("ok") and seen.get("found"):
             texts = [str(seen.get(k, "")) for k in ("name", "description", "extra")]
             if forbidden_hits(*texts) or never_press_hits(service, *texts):
                 logger.info("acting: task %s: click refused (accessibility shows a forbidden word there)", self.task.id)
-                return f'Clicky won\'t click "{shown}": that spot has a word Clicky never clicks'
+                return f'Zov won\'t click "{shown}": that spot has a word Zov never clicks'
         if named:
             why = refused(str(seen.get("name", "")), [str(seen.get("description", "")), str(seen.get("extra", "")), does], safe)
             if why is not None:
-                return f'Clicky won\'t click "{shown}": {why}'
+                return f'Zov won\'t click "{shown}": {why}'
             logger.info("acting: task %s: the spot is a %s by accessibility", self.task.id, seen.get("role") or "control")
         else:
             if self._button_look is None:
-                return "Clicky couldn't look at that spot again, so it didn't click"
+                return "Zov couldn't look at that spot again, so it didn't click"
             try:
                 look = await ask_in_time(self._button_look, point, CLOSEUP_LIMIT_S)  # 2 s for Gemini only (S52)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a timeout or error: no click
                 logger.info("acting: task %s: the close-up look gave no answer (%s)", self.task.id, exc.__class__.__name__)
-                return "Clicky couldn't check that spot in time, so it didn't click"
+                return "Zov couldn't check that spot in time, so it didn't click"
             if not isinstance(look, dict) or look.get("kind") not in CLICKABLE_KINDS:
-                return "Clicky couldn't tell what is at that spot, so it didn't click"
+                return "Zov couldn't tell what is at that spot, so it didn't click"
             why = refused(str(look.get("label", "")), [does], look.get("safe"))
             if why is not None:
                 logger.info("acting: task %s: click refused after the close-up look", self.task.id)
-                return f'Clicky won\'t click "{shown}": {why}'
+                return f'Zov won\'t click "{shown}": {why}'
             if windows.active_window_id() != target.window_id:  # the look took a moment
-                return "that window isn't the active one any more, so Clicky didn't click"
+                return "that window isn't the active one any more, so Zov didn't click"
         why = self._allow(CLICK_POINT)
         if why is not None:
             self.last_code = "guard_refused"

@@ -117,7 +117,7 @@ def quote_in_request(quote: str, request: str) -> bool:
 def _not_empty_why(name: str, box: Field) -> str:
     """Why a plain "type" into this box isn't allowed (it isn't empty: blank.is_empty)."""
     if box.text is None:
-        return f"Clicky can't read what's in {name}, so it won't type there"
+        return f"Zov can't read what's in {name}, so it won't type there"
     if holds_only_objects(box):
         return f"{name} already holds an image, attachment or other content"
     return f"{name} already has text in it"
@@ -166,7 +166,7 @@ def vet_rule(
         if step.do == REWRITE:
             mine = earlier_for(box, earlier)
             if mine is None or box is None or box.text is None or find_span(box.text, mine.text) is None:
-                return "own_text_not_found", f"Clicky can't tell which part of {name} is the text it typed last time"
+                return "own_text_not_found", f"Zov can't tell which part of {name} is the text it typed last time"
         if step.do == REPLACE and not quote_in_request(step.quote, request):
             return "replace_not_asked", (
                 f"it would change the text already in {name}, and your request doesn't clearly ask for that")
@@ -339,12 +339,12 @@ async def run_steps(
             return stop(f"couldn't reach {label} ({why})", code="focus_failed")
         label = place_label(step.place, box)
         if is_password_box(box):
-            return stop(f"{label} is a password box, and Clicky never types into one", code="password_box")
+            return stop(f"{label} is a password box, and Zov never types into one", code="password_box")
         # The box as it is now: text that turned up since the check (a signature) stays, ours goes before it.
         step = softened(step, box, earlier)
         if step.do == TYPE and box is not None and not is_empty(box):
             if box.text is None:
-                return stop(f"Clicky can't read what's in {label} now, so nothing was typed there",
+                return stop(f"Zov can't read what's in {label} now, so nothing was typed there",
                             code="box_unreadable")
             if holds_only_objects(box):
                 return stop(f"{label} holds an image or attachment now, so nothing was typed there",
@@ -355,7 +355,7 @@ async def run_steps(
         if step.do == REWRITE:
             mine = earlier_for(box or (step.place.field if step.place else None), earlier)
             if mine is None or rewrite is None:
-                return stop(f"Clicky can't tell which part of {label} is the text it typed last time",
+                return stop(f"Zov can't tell which part of {label} is the text it typed last time",
                             code="own_text_not_found")
             result = await rewrite(target, mine.text, step.text, cancel)
         else:
@@ -382,7 +382,7 @@ def outcome_line(outcome: FillOutcome, focused_before: Field | None, copied: boo
     copy = " It's copied to your clipboard." if copied else ""
     rewrote = [t.label for t in outcome.typed if t.step.do == REWRITE and not _partly(t)]
     if rewrote:
-        copy = f" In {_join(rewrote)}, only Clicky's earlier text was replaced; the rest was left alone.{copy}"
+        copy = f" In {_join(rewrote)}, only Zov's earlier text was replaced; the rest was left alone.{copy}"
     if outcome.complete:
         line = f"Typed into {_join(full)}."
         if rewrote:
@@ -532,5 +532,5 @@ async def type_into_clicked(
     if now is None or not now.same_box(box):
         return TypeResult(False, why_not="focus isn't in the box you clicked any more")
     if is_password_box(now):
-        return TypeResult(False, why_not="that's a password box, and Clicky never types into one")
+        return TypeResult(False, why_not="that's a password box, and Zov never types into one")
     return await type_text(target, text, cancel, "caret")

@@ -317,7 +317,7 @@ class DraftTyper:
         if target is None:
             return TypeResult(False, why_not="there was no window to type into")
         if target.pid == os.getpid():
-            return TypeResult(False, why_not="Clicky never types into its own windows")
+            return TypeResult(False, why_not="Zov never types into its own windows")
         current = refresh_target(target)
         if current is None:
             return TypeResult(False, why_not=f"{target.app_name} was closed")
@@ -350,12 +350,12 @@ class DraftTyper:
         if await self._paste(current, text):
             return TypeResult(True, Method.PASTE, text, len(text))
         if not text_safe_for_keys(text):
-            return TypeResult(False, why_not="couldn't paste, and the text has characters Clicky never types key by key")
+            return TypeResult(False, why_not="couldn't paste, and the text has characters Zov never types key by key")
         line_breaks = "\n" in text
         if line_breaks and not await self._box_is_multi_line(current):
             return TypeResult(
                 False,
-                why_not="couldn't paste, and Clicky only types line breaks key by key into a box "
+                why_not="couldn't paste, and Zov only types line breaks key by key into a box "
                 "accessibility confirms has several lines",
             )
         return await self._keys(current, text, cancel, line_breaks)
@@ -371,7 +371,7 @@ class DraftTyper:
     async def _replace_box(self, target: WritingTarget, text: str) -> TypeResult:
         """The box's whole text swapped for `text` (the user asked for it). Confirmed afterwards when readable."""
         if target.pid is None or target.is_terminal:
-            return TypeResult(False, why_not="Clicky can't replace text in that window")
+            return TypeResult(False, why_not="Zov can't replace text in that window")
         read = await atspi("read", target.pid)
         if read.get("ok") and read.get("editable"):
             done = await atspi("replace", target.pid, "0", str(len(read.get("text", ""))), text=text)
@@ -446,7 +446,7 @@ class DraftTyper:
         if "\n" in text and not line_breaks:
             return TypeResult(False, why_not="that box can't safely take line breaks key by key")
         if not text_safe_for_keys(text):
-            return TypeResult(False, why_not="the text has characters Clicky never types key by key")
+            return TypeResult(False, why_not="the text has characters Zov never types key by key")
         typed = 0
         lines = text.split("\n")
         for line_number, line in enumerate(lines):
@@ -489,13 +489,13 @@ class DraftTyper:
         if target is None:
             return TypeResult(False, why_not=f"{previous.target.app_name} was closed")
         if target.is_terminal or target.pid is None:
-            return TypeResult(False, why_not="Clicky can't read a terminal, so it can't be sure the old draft is untouched")
+            return TypeResult(False, why_not="Zov can't read a terminal, so it can't be sure the old draft is untouched")
         if not await self._activate(target):
             return TypeResult(False, why_not=f"couldn't switch back to {target.app_name}")
         new_text = text_for_target(new_draft, target)
         read = await atspi("read", target.pid)
         if not read.get("ok"):
-            return TypeResult(False, why_not="Clicky can't read that text box, so it can't be sure the old draft is untouched")
+            return TypeResult(False, why_not="Zov can't read that text box, so it can't be sure the old draft is untouched")
         box = read.get("text", "")
         if cancel.is_set():
             return TypeResult(False, why_not="stopped before replacing", stopped=True)
@@ -553,14 +553,14 @@ class DraftTyper:
         BackSpace, checked, then the new text is typed at the caret.
         """
         if target.pid is None or target.is_terminal:
-            return TypeResult(False, why_not="Clicky can't read that box")
+            return TypeResult(False, why_not="Zov can't read that box")
         read = await atspi("read", target.pid)
         if not read.get("ok"):
-            return TypeResult(False, why_not="Clicky can't read that box, so it can't tell which part it typed")
+            return TypeResult(False, why_not="Zov can't read that box, so it can't tell which part it typed")
         before = read.get("text", "")
         span = find_span(before, old)
         if span is None:
-            return TypeResult(False, why_not="Clicky can't tell which part of that box is the text it typed")
+            return TypeResult(False, why_not="Zov can't tell which part of that box is the text it typed")
         start, end = span
         expected = _squash(before[:start] + new + before[end:])
         if cancel.is_set():

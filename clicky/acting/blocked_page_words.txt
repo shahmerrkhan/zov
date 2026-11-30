@@ -1,6 +1,6 @@
 # Window titles that mean a sign-in, password, two-factor, captcha or payment page.
 # During an acting task, a target window whose title matches stops the task and
-# Clicky asks the user to deal with it. Same format as forbidden_words.txt.
+# Zov asks the user to deal with it. Same format as forbidden_words.txt.
 
 en: sign in | signin | log in | login | sign up | create account | password | passcode | verify it's you | verification | 2-step | two-step | two-factor | 2fa | authenticator | authentication | captcha | recaptcha | hcaptcha | are you a robot | not a robot | security check | checkout | check out | payment | billing | pay now
 es: iniciar sesión | inicia sesión | contraseña | verificación | pago | finalizar compra
