@@ -6,7 +6,7 @@ the harness's own child; the scratch Firefox lists elements through Clicky's hel
 scratch Firefox only; a second start is refused while :7 is in use; stop leaves nothing; and your
 real session's xfconf, window-manager, keyboard, D-Bus and browser state is the same before and after.
 
-Usage: .venv/bin/python xephyr_hands.py <repo> <state dir>
+Usage: .venv/bin/python xephyr_hands.py [repo] <state dir>  (or tests/live/run_live.sh)
 """
 import hashlib
 import json
@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import xephyr_desk as X
 
-REPO = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/media/geekrar/D/clicky-linux")
+REPO = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]  # default: the repo holding tests/live/
 HELPER = REPO / "clicky/writing/atspi_helper.py"
 BROWSERS = {"firefox", "firefox-bin", "opera", "chrome", "google-chrome", "chromium", "chromium-browser", "brave"}
 IDLE_NEEDED_S = 10

@@ -14,7 +14,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent / "live"  # xephyr_desk.py lives with the live suite
 sys.path.insert(0, str(HERE))
 STATE = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(tempfile.gettempdir())
 SCRATCH = Path(tempfile.mkdtemp(prefix="xdesk-", dir=STATE))

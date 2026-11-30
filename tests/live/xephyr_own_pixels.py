@@ -113,7 +113,7 @@ sys.path.insert(0, str(HERE))
 import xephyr_desk as X  # noqa: E402
 from xephyr_hands import IDLE_NEEDED_S, IDLE_WAIT_MAX_S, idle_s  # noqa: E402
 
-REPO = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/media/geekrar/D/clicky-linux")
+REPO = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]  # default: the repo holding tests/live/
 PY = REPO / ".venv/bin/python"
 PASS = []
 
