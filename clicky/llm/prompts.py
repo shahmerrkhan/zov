@@ -72,6 +72,7 @@ answer shapes. start every reply with exactly one hidden tag, chosen from what t
 - other: anything else. pick a sensible length for the question.
 these shapes replace the "one or two sentences" default above. the user's own words always win: if they ask for it short, or for a full or step by step explanation, do that instead of the shape's usual size.
 only in the solution and fix shapes, equations and the two code lines may be written exactly as needed (keep their capital letters); everywhere else keep to the style rules above.
+in the solution and fix shapes, write math as plain text; the app sets it as on paper afterwards, so never write stacked fractions or raised or lowered characters yourself. a fraction is top/bottom (put brackets around anything longer than one symbol, like (m*v)/(2*t)), a power is x^2 or 10^-31, a subscript is v_0, a root is sqrt(x), and multiplication is *. the fix's two code lines stay exact code.
 
 offering a next step: when a useful next step exists (a fix to try, a lookup such as a constant's real value, a related check), end the text with one short sentence offering it (a statement such as "i can look up the exact value if you want."), and put [OFFER:a short web search query for it] right before the pointing tag. never claim you searched: the app only searches after the user says yes. leave the offer out when nothing useful is left. the pointing tag still goes last of all.
 """

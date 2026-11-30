@@ -247,7 +247,7 @@ sysp = r.calls[0][1]
 check("a. the system prompt asks for the shapes, with the worked-solution recipe",
       "answer shapes." in sysp and "given values with their units" in sysp and "each step with the numbers put in" in sysp and "final answer" in sysp)
 final = shown[-1]
-check("a. the bubble shows the full worked solution", all(p in final for p in ("m = 2 kg", "F = m a", "a = F / m = 6 / 2 = 3 m/s2", "v = 9 m/s")), final[:120])
+check("a. the bubble shows the full worked solution (in its paper look: fractions stacked, x for *)", all(p in final for p in ("m = 2 kg", "F = m a", "a = ", "= 3 m/s2", "v = 9 m/s")) and "\u2500" in final, final[:120])
 check("a. no tag is ever visible (final or streaming)", not any(tag in t for t in shown for tag in ("[SHAPE", "[OFFER", "[POINT", "[SHA", "[OFF", "[POI")))
 check("a. the offer sentence is visible, its tag is not", "i can look up the exact value if you want." in final)
 check("a. memory keeps the answer without the shape and offer tags", "m = 2 kg" in sm._memory.recent[-1].assistant_text and "[SHAPE" not in sm._memory.recent[-1].assistant_text and "[OFFER" not in sm._memory.recent[-1].assistant_text)
@@ -320,7 +320,7 @@ def voice(transcript, router=None, gem=None, search=None):
 sp = voice(PHYS_Q)
 check("d. voice: a worked solution is never fed to Piper while it streams", sp.fed == [], sp.fed)
 check("d. voice: Piper gets only the one short line at the end", len(ENDS) == 1 and ENDS[0][0] is sp and ENDS[0][1] == settings.spoken_line_solution and not ENDS[0][2], ENDS)
-check("d. voice: the bubble still shows the full solution", "v = u + a t = 0 + 3 * 3 = 9 m/s" in shown[-1])
+check("d. voice: the bubble still shows the full solution", "v = u + a t = 0 + 3 \u00d7 3 = 9 m/s" in shown[-1])
 sp = voice("what is four plus five")
 check("d. voice: a quick fact streams to Piper as before", sp.fed and ENDS[0][1] == "nine.", (sp.fed, ENDS))
 sp = voice(PHYS_Q, router=Router("v = u + a t\nv = 0 + 3 * 3\nv = 9 m/s\nit is nine. [POINT:none]"))

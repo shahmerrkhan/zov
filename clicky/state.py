@@ -55,7 +55,7 @@ from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
 from .llm.point_parser import PointingResult, parse_point_tag
-from .llm import answer_shape
+from .llm import answer_shape, math_display
 from .llm import length as answer_length
 from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
@@ -1178,10 +1178,17 @@ class CompanionStateMachine(QObject):
 
             self._set_state(CompanionState.RESPONDING)
 
+            def on_paper(text: str, shape: str | None, final: bool) -> str:
+                # Bubble only: stacked fractions and raised powers for a solution or a fix. The voice,
+                # the memory and the model keep the plain text (reply_text, parsed.spoken_text).
+                paper = math_display.applies(shape, text)
+                self._overlay.set_bubble_mono(paper and settings.math_mono_on)  # stacked rows only line up in mono
+                return math_display.render(text, final) if paper else text
+
             def show_streaming(text: str) -> None:
                 visible = answer_shape.hide_tags(text)
                 if visible:
-                    show(visible)
+                    show(on_paper(visible, answer_shape.leading_shape(text), False))
                     # A worked solution, a fix or a draft is shown in full but never read out: Zov
                     # says one short line at the end instead (answer_shape.spoken_line).
                     if speech is not None and answer_shape.spoken_line(answer_shape.leading_shape(text), "") is None:
@@ -1218,7 +1225,7 @@ class CompanionStateMachine(QObject):
                 if settings.answer_shapes_on and tags.offer_query:
                     self._offer = tags.offer_query  # a "yes" next time runs one search with this query
 
-            show(_final_bubble_text(answer, parsed))
+            show(on_paper(_final_bubble_text(answer, parsed), tags.shape, True))
             searched_for = search.query if voice is not None and search is not None else None
             self._overlay.update_bubble_footer(
                 self._vision_footer_html(

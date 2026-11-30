@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..config import settings
 from .design import MODE_COLORS, Colors, Fonts, Motion, Radius, Sizes
 from .effects import DEFAULT_SHADOW_MARGIN, ThinkingDots, apply_drop_shadow
 
@@ -234,6 +235,7 @@ class ResponseBubble(QWidget):
         self._area: QRect | None = None  # the usable area of the screen it sits on
         self._user_sized = False
         self._mode: str | None = None
+        self._mono = False  # a solution or a fix is shown in a monospace font (see set_mono)
         max_w = Sizes.BUBBLE_MAX_WIDTH
 
         outer = QVBoxLayout(self)
@@ -512,6 +514,7 @@ class ResponseBubble(QWidget):
 
     def set_text(self, text: str) -> None:
         if text == THINKING_SENTINEL:
+            self._mono = False  # every new question starts in the normal font
             self._reset_to_auto_sizing()
             self._label.clear()
             self.set_footer("")
@@ -522,6 +525,7 @@ class ResponseBubble(QWidget):
             return
         self._thinking.stop()
         self._stack.setCurrentIndex(self._scroll_index)
+        self.set_mono(self._mono)  # applied before the text is measured
 
         sb = self._scroll.verticalScrollBar()
         was_following = sb.value() >= sb.maximum() - AUTO_FOLLOW_SLACK_PX
@@ -543,6 +547,19 @@ class ResponseBubble(QWidget):
         if was_following:
             sb.setValue(sb.maximum())
             QTimer.singleShot(0, lambda: sb.setValue(sb.maximum()))
+
+    def set_mono(self, on: bool) -> None:
+        """A monospace font for the answer text only (stacked fractions line up in it); False restores
+        the normal font. Takes effect with the next set_text."""
+        self._mono = bool(on)
+        want = self._mono_sheet() if self._mono else ""
+        if self._label.styleSheet() != want:
+            self._label.setStyleSheet(want)
+
+    @staticmethod
+    def _mono_sheet() -> str:
+        family = str(settings.math_mono_family).replace('"', "").replace("{", "").replace("}", "")
+        return f'QLabel#bubbleText {{ font-family: "{family}", monospace; }}'
 
     def set_footer(self, html: str) -> None:
         """Rich-text footer under the answer (sources, notes, usage).
