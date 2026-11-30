@@ -1,8 +1,16 @@
 # Clicky's test suites
 
 Plain Python scripts, not pytest. Each one is `python <suite>.py <repo> <state folder>` and prints `PASS`,
-`FAIL` and `SKIP` lines, then `N/M passed`. They use fakes: no screen grab, no typing into your apps, no
-network and no API key. A `.env` is not needed; the suites set fake keys themselves.
+`FAIL` and `SKIP` lines, then `N/M passed`. They use fakes: no typing into your apps, no network and no
+API key. A `.env` is not needed; the suites set fake keys themselves.
+
+**Real screenshots on main.** Some suites still reach Clicky's real screen capture, take a screenshot of
+your desktop and hand it to a fake model (nothing is sent anywhere), and read the list of open windows.
+Measured with the privacy branch's test guard: offline_background, offline_bg_tries, offline_bubble_top,
+offline_fix_boxes, offline_fix_followup, offline_fix_logs, offline_handoff, offline_length,
+offline_privacy_log, offline_quick_replies, offline_speed, offline_taskstore, offline_test6 and
+offline_text_only. That guard (it refuses real grabs and blocks the network) comes into `tests/` with the
+privacy merge.
 
 ## Offline suites (safe to run anywhere)
 
@@ -65,7 +73,7 @@ the privacy branch (69af5bc) and on the speed branch (speed-sp1, ab2f5c6):
 | offline_speed | 86/89 (window crop) | same as offline_length |
 | offline_text_only | 77/78 (screenshot plan) | same as offline_length |
 | offline_test8 | crashes (`'tuple' object has no attribute 'role'`) | fails on all three: needs privacy and speed together |
-| offline_test7 | 60/63 (footer comes back empty) | fails the same 3 checks on all three: a stale check in the suite, not a branch |
+| offline_test7 | 60/63 (footer comes back empty) | its fake screenshot goes through `cleared_screens`, a hook only the privacy branch has, so on main the vision answer never forms; it fails the same 3 checks with the shared copy on privacy too, so it needs privacy's own copy of the suite |
 
 Every other suite passes on main. When privacy and speed merge, their versions of the suites come into
 `tests/` (merged on top of the first, unedited import commit) and this table should shrink to nothing.

@@ -105,6 +105,21 @@ If anything is missing, Zov says so in a tray notice at startup.
 
 </details>
 
+## Tests
+
+Zov's tests are plain Python scripts in `tests/` (not pytest). They use fakes, so they need no network
+and no API key, and they never type into your apps. On main, a few suites still take a real screenshot
+of your desktop and read the list of open windows; the screenshot goes only to a fake model, never out.
+
+```bash
+make test                                              # all offline suites, FAIL and SKIP lines underneath
+CLICKY_SUITES="offline_test3 offline_fill" make test   # just a few
+```
+
+[tests/README.md](tests/README.md) has the rest: the settings (another Python, keeping the state folder,
+the voice programs), the live suite you run by hand on a second X desktop, and the checks that still
+fail on main because their code is on another branch.
+
 ## Shortcuts
 
 | Key | What it does |
@@ -143,27 +158,6 @@ All settings live in `.env`. [`.env.example`](.env.example) explains each one.
 - Stop it from the tray (**Quit**), or run `pkill -TERM -f "python -m clicky"`.
 
 **Want the details?** [docs/guide.md](docs/guide.md) explains how every part works: the model fallback, Write's safety rules, background drafts, voice, and Code mode.
-
-## Tests
-
-The suites are plain Python scripts in `tests/` (not pytest). They use fakes: no screen grab, no typing,
-no network and no API key needed.
-
-```bash
-make install         # once
-make test            # all offline suites: one line per suite, FAIL and SKIP lines underneath
-```
-
-- Run a few: `CLICKY_SUITES="offline_test3 offline_fill" make test`
-- Another Python (e.g. in a git worktree, which has no `.venv`): `CLICKY_PY=/path/to/.venv/bin/python make test`
-- Keep the state folder for a look afterwards: `CLICKY_STATE=/tmp/clicky-state make test`
-  (otherwise each run gets a new temp folder, deleted at the end, kept if a suite failed).
-- `offline_test5` uses the real whisper/Piper if they are installed (`VOICE_DIR`) and a speech clip
-  (`CLICKY_TEST_CLIP`); without them those checks print SKIP.
-
-The live suite (`tests/live/`) starts a second X desktop (Xephyr on :7) with scratch apps. `make test`
-never runs it; see [tests/README.md](tests/README.md) to run it by hand. Checks that fail on this branch
-because their code is on another branch are listed there too.
 
 ## Roadmap
 
