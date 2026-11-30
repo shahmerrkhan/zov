@@ -14,7 +14,7 @@ help:
 	@echo "  make run             — Run the app"
 	@echo "  make dev             — Run the app in dev mode (DEBUG logging)"
 	@echo "  make test            — Run the offline test suites (tests/; no typing or network)"
-	@echo "  make desktop-install — Add Clicky to the app menu and start it at login"
+	@echo "  make desktop-install — Add Zov to the app menu and start it at login"
 	@echo "  make desktop-uninstall — Remove the app-menu and login entries"
 	@echo "  make check-system    — Check Linux system dependencies"
 	@echo "  make worker-install  — Install Cloudflare Worker deps (npm)"

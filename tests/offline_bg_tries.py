@@ -126,7 +126,7 @@ ok = until(lambda: clip != [], 6.0)
 sm._persisted.speak_on = False
 check("the tray gets one line per task with the try it is on", mid and len(lines) == 1 and lines[0][1].startswith("Draft for mousepad: try ") and lines[0][1].endswith(" of 10"), lines)
 check("after the 10th failed try the bubble says plainly that it couldn't get the draft in, with the last reason",
-      ok and sm._explanation.startswith("Clicky tried but couldn't get your draft into mousepad. Last reason: this page has no place for it")
+      ok and sm._explanation.startswith("Zov tried but couldn't get your draft into mousepad. Last reason: this page has no place for it")
       and len(logged("delivery try")) == 10, (sm._explanation, len(logged("delivery try"))))
 check("the draft stays in the bubble and is copied; nothing was typed", clip == [f"BG draft {MARK}"] and sm._typer.calls == [])
 check("nothing is spoken for the failed tries (only the 'ready' line was said)", said == [st.BACKGROUND_READY_LINE], said)

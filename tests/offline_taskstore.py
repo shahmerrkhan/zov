@@ -117,7 +117,7 @@ TS.save([rec(1, target=HERE, ready_at=time.time())]); sm.resume_background(); ok
 check("the same window number now belongs to another process: never typed into", ok and sm._typer.calls == [] and logged("retry (window_gone)"))
 setup(); TS.save([rec(1, target=HERE, ready_at=time.time() - 700)]); sm.resume_background(); ok = until(lambda: clip != [])
 check("the 10-minute cap counts real time, also while Clicky wasn't running: an old task fails at once",
-      ok and sm._typer.calls == [] and logged("background_failed_cap_reached") and sm._explanation.startswith("Clicky tried but couldn't"), sm._explanation)
+      ok and sm._typer.calls == [] and logged("background_failed_cap_reached") and sm._explanation.startswith("Zov tried but couldn't"), sm._explanation)
 setup(script=[STOP_REPLY]); TS.save([rec(1, target=HERE, ready_at=time.time(), tries=9, attempts=9)]); sm.resume_background(); ok = until(lambda: clip != [])
 check("the tries used before the restart still count: one more failed try is the 10th", ok and len(logged("delivery try")) == 1 and logged("delivery try 10: retry") and logged("background_failed_tries_used"), logged("delivery try"))
 mine = field("0:1", "editor", multi=True, focused=True, y=60, text=f"old words here {MARK}")

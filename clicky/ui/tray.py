@@ -59,11 +59,11 @@ class TrayController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._tray = QSystemTrayIcon(load_app_icon(), parent=self)
-        self._tray.setToolTip("Clicky")
+        self._tray.setToolTip("Zov")
         self._tray.activated.connect(self._on_activated)
 
         menu = QMenu()
-        open_action = QAction("Open Clicky", self)
+        open_action = QAction("Open Zov", self)
         open_action.triggered.connect(self.open_panel_requested.emit)
         menu.addAction(open_action)
 

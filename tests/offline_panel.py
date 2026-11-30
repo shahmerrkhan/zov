@@ -24,7 +24,7 @@ panel = ControlPanel("Ctrl+Alt+Space")
 quits = []
 panel.quit_requested.connect(lambda: quits.append(1))
 buttons = {b.text(): b for b in panel.findChildren(QPushButton)}
-quit_btn, close_btn = buttons.get("Quit Clicky"), buttons.get("×")
+quit_btn, close_btn = buttons.get("Quit Zov"), buttons.get("×")
 other = QWidget(); other.resize(200, 100)   # stands in for "somewhere else"
 
 def press(key):
@@ -39,7 +39,7 @@ def open_panel():
     panel.show_near_cursor(); settle()
 
 # --- shape ---
-check("panel has a × and a Quit Clicky button only", set(buttons) == {"×", "Quit Clicky"}, list(buttons))
+check("panel has a × and a Quit Zov button only", set(buttons) == {"×", "Quit Zov"}, list(buttons))
 check("× and Quit never take keyboard focus",
       close_btn.focusPolicy() == Qt.FocusPolicy.NoFocus == quit_btn.focusPolicy())
 hints = [l.text() for l in panel.findChildren(QLabel) if l.objectName() == "hint"]
@@ -101,6 +101,6 @@ check("Esc works after a click-away close", not panel.isVisible())
 # --- a mouse click on Quit still quits ---
 open_panel()
 QTest.mouseClick(quit_btn, Qt.MouseButton.LeftButton); settle()
-check("a click on Quit Clicky emits quit (once)", quits == [1], quits)
+check("a click on Quit Zov emits quit (once)", quits == [1], quits)
 
 print(f"\n{sum(PASS)}/{len(PASS)} passed")

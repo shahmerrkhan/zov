@@ -161,7 +161,7 @@ check("...the check gets what Clicky typed last time and into which boxes",
 check("...only Clicky's own text is swapped (no quote needed), after a focus move to that box",
       moves == ["Message Body"] and ops == [("rewrite", SIGNED, SHORT)], (moves, ops))
 check("...the bubble says only Clicky's earlier text was replaced",
-      b._explain.text() == "Typed into Message Body. In Message Body, only Clicky's earlier text was replaced; the rest was left alone. Nothing was sent: check it and press Send yourself.", b._explain.text())
+      b._explain.text() == "Typed into Message Body. In Message Body, only Zov's earlier text was replaced; the rest was left alone. Nothing was sent: check it and press Send yourself.", b._explain.text())
 check("...the new version is what's remembered there; the other boxes stay remembered",
       [(e.label, e.text) for e in sm._last_fill[1]] == [("To recipients", "sam@x.com"), ("Subject", "Running late"), ("Message Body", SHORT)], sm._last_fill)
 

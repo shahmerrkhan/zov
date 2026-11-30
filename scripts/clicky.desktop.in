@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.5
-Name=Clicky
+Name=Zov
 GenericName=AI helper
 Comment=AI helper next to your cursor
 Exec="@REPO@/scripts/clicky-launch"@ARGS@

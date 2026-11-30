@@ -1728,7 +1728,7 @@ class CompanionStateMachine(QObject):
         self._overlay.update_bubble_footer("")
         self._overlay.update_bubble_text(task.draft)
         self._explain(
-            f"{BACKGROUND_READY_LINE} Clicky will type it into {task.target.app_name} once you pause "
+            f"{BACKGROUND_READY_LINE} Zov will type it into {task.target.app_name} once you pause "
             f"for {IDLE_BEFORE_FOCUS_S:g} seconds. Esc stops the typing."
         )
         self._overlay.show_bubble()
@@ -1753,7 +1753,7 @@ class CompanionStateMachine(QObject):
             return
         if task.end_code in (TRIES_USED, CAP_REACHED):
             # Every try failed, or the time ran out: said plainly, with the last reason. Never spoken.
-            line = f"Clicky tried but couldn't get your draft into {task.target.app_name}. Last reason: {why}."
+            line = f"Zov tried but couldn't get your draft into {task.target.app_name}. Last reason: {why}."
             await self._nothing_typed(task.draft, line, task.draft, code=f"background_failed_{task.end_code}")
             return
         await self._nothing_typed(task.draft, f"Not typed: {why}.", task.draft, code="background_not_typed")
@@ -1955,7 +1955,7 @@ class CompanionStateMachine(QObject):
         # Esc is held while typing: it stops the typing and never reaches the app.
         esc = EscGrab(lambda: loop.call_soon_threadsafe(cancel.set), typing_deadline_s(draft))
         if not esc.acquire():
-            why = "Clicky couldn't hold the Esc key (another program has it), so nothing was typed"
+            why = "Zov couldn't hold the Esc key (another program has it), so nothing was typed"
             return refused(why) if refused is not None else TypeResult(False, why_not=why)
         self._typing_cancel = cancel
         try:
@@ -2214,7 +2214,7 @@ class CompanionStateMachine(QObject):
     ) -> tuple[WritingTarget | None, str]:
         """One "open" or "focus" answer carried out. Returns the window to check next, or (None, why not)."""
         if self._act_grab is None and not self._acquire_act_grab(act):
-            return None, "Clicky couldn't hold the Esc key (another program has it), so it didn't open or press anything"
+            return None, "Zov couldn't hold the Esc key (another program has it), so it didn't open or press anything"
         started = time.monotonic()
         if result.status == OPEN:
             option = cheapest(result.open_option, acting.options)
@@ -2250,7 +2250,7 @@ class CompanionStateMachine(QObject):
         act.pause()
         self._overlay.update_bubble_text(draft)
         self._overlay.bring_back()
-        self._explain(f'{why}. Please do that yourself (Clicky never types passwords), then reply "done". Esc stops.')
+        self._explain(f'{why}. Please do that yourself (Zov never types passwords), then reply "done". Esc stops.')
         self._show_replies(DEFAULT_REPLIES)
         logger.info("acting: task %s: waiting for the user (a page only they can deal with)", act.id)
         replies: asyncio.Queue = asyncio.Queue()
@@ -2268,7 +2268,7 @@ class CompanionStateMachine(QObject):
         if reply is None or act.stopped or not is_done(str(reply)):
             act.stop(act.stop_reason or "the page needed you")
             self._memory.add(request, draft)
-            line = "Stopped." if act.stop_reason == "Esc" else "Not typed: the page needed you, so Clicky stopped."
+            line = "Stopped." if act.stop_reason == "Esc" else "Not typed: the page needed you, so Zov stopped."
             return await self._nothing_typed(draft, line, draft, needs_user=act.stop_reason != "Esc")
         self._explain("checking where to type…")
         return None
@@ -2417,7 +2417,7 @@ class CompanionStateMachine(QObject):
         if name_note:
             self._add_note(name_note)
         if result.missing:
-            self._add_note(f"Left empty: {_join_labels(result.missing)} (you didn't give it, and Clicky never makes it up).")
+            self._add_note(f"Left empty: {_join_labels(result.missing)} (you didn't give it, and Zov never makes it up).")
         return status
 
     @staticmethod
@@ -2524,7 +2524,7 @@ class CompanionStateMachine(QObject):
             self._explain('Not sure which box this goes in. Click the box, then reply "done" in the input box.')
         else:
             self._explain(
-                "Not sure which boxes these go in. Click each box and Clicky types the piece that fits it "
+                "Not sure which boxes these go in. Click each box and Zov types the piece that fits it "
                 '(reply "done" to stop early).'
             )
 
@@ -2997,12 +2997,12 @@ def _gemini_setup_problem() -> str | None:
     if not settings.gemini_api_key.strip():
         return (
             "gemini api key is missing. add a line GEMINI_API_KEY=your-key to "
-            f"{ENV_FILE} and restart clicky. you can get a key at aistudio.google.com/apikey."
+            f"{ENV_FILE} and restart zov. you can get a key at aistudio.google.com/apikey."
         )
     if not settings.gemini_model.strip() or not settings.gemini_fast_model.strip():
         return (
             "a gemini model setting is empty. set GEMINI_MODEL and GEMINI_FAST_MODEL in "
-            f"{ENV_FILE} (or remove the empty lines to use the defaults) and restart clicky."
+            f"{ENV_FILE} (or remove the empty lines to use the defaults) and restart zov."
         )
     return None
 

@@ -79,7 +79,7 @@ make desktop-install     # app-menu entry + start at login (5 s after the deskto
 make desktop-uninstall   # removes both again
 ```
 
-> **About the name inside the code:** the program is still named `clicky` inside the code (the Python package, its folders, `python -m clicky`, and the app-menu and tray entries). That name changes in a later release.
+> **About the name inside the code:** the program is still named `clicky` inside the code (the Python package, its folders and `python -m clicky`). That name changes in a later release. If you installed the app-menu entry before, run `make desktop-install` again so it shows Zov.
 
 <details>
 <summary><b>Setting up voice (once, no sudo)</b></summary>

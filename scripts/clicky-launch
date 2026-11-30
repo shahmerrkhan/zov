@@ -83,7 +83,7 @@ fi
 
 if [ ! -x "$PY" ]; then
     log "no Python at $PY (run 'make install' first); not starting"
-    notify "Clicky didn't start" "No Python found in the project's .venv. Run 'make install'."
+    notify "Zov didn't start" "No Python found in the project's .venv. Run 'make install'."
     exit 1
 fi
 
@@ -99,7 +99,7 @@ while :; do
     started=$(date +%s)
     "$PY" -m clicky < /dev/null > /dev/null 2>> "$LOG" &
     child=$!
-    log "started Clicky (pid $child)"
+    log "started Zov (pid $child)"
     # wait returns early when a signal arrives; keep waiting until Clicky has really exited.
     while :; do
         wait "$child"
@@ -113,7 +113,7 @@ while :; do
     else
         how="exit code $code"
     fi
-    log "Clicky exited: $how after ${ran} s"
+    log "Zov exited: $how after ${ran} s"
 
     if [ "$stopping" = 1 ]; then
         log "launcher was asked to stop; not restarting"
@@ -139,7 +139,7 @@ while :; do
     done
     if [ "$count" -ge "$MAX_RESTARTS" ]; then
         log "crashed again after $MAX_RESTARTS restarts within ${WINDOW_S} s; giving up"
-        notify "Clicky stopped" "Clicky crashed $((MAX_RESTARTS + 1)) times within a minute. See $LOG"
+        notify "Zov stopped" "Zov crashed $((MAX_RESTARTS + 1)) times within a minute. See $LOG"
         exit 1
     fi
     restarts="$recent $now"

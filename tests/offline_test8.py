@@ -355,17 +355,17 @@ if STEP >= 8:
     submit8("tell sarah the deploy slipped", [DRAFT])
     check("terminal: typed plainly, remembered for replacing", ops == [("type", DRAFT)] and sm8._last_draft is not None and sm8._last_draft.text == DRAFT)
     # like the real typer: a terminal replace is always refused (Clicky can't read a terminal)
-    TERM_WHY = "Clicky can't read a terminal, so it can't be sure the old draft is untouched"
+    TERM_WHY = "Zov can't read a terminal, so it can't be sure the old draft is untouched"
     RecTyper.replace_result = TY.TypeResult(False, why_not=TERM_WHY); clipboard.clear()
     rt = submit8("make it shorter", ["[REVISION] " + SHORT])
     check("terminal follow-up marked as a revision -> replaces the previous draft", ops[-1] == ("replace", DRAFT, SHORT), ops[-1])
     check("...bubble says it wasn't replaced and the new version is copied",
           clipboard == [SHORT] and b8._explain.text() == f"Not replaced: {TERM_WHY}. The new version is copied to your clipboard.", b8._explain.text())
     check("remembered draft is still the first one after the refused replace", sm8._last_draft.text == DRAFT)
-    RecTyper.replace_result = TY.TypeResult(False, why_not="Clicky can't read a terminal"); clipboard.clear()
+    RecTyper.replace_result = TY.TypeResult(False, why_not="Zov can't read a terminal"); clipboard.clear()
     submit8("make it shorter", ["[REVISION] Short!"])
     check("can't be sure -> nothing replaced, new version copied, bubble says why",
-          clipboard == ["Short!"] and b8._explain.text() == "Not replaced: Clicky can't read a terminal. The new version is copied to your clipboard.", b8._explain.text())
+          clipboard == ["Short!"] and b8._explain.text() == "Not replaced: Zov can't read a terminal. The new version is copied to your clipboard.", b8._explain.text())
     check("after a refused replace the old draft is still the remembered one", sm8._last_draft.text == DRAFT)
     RecTyper.replace_result = None; sm8._last_draft = None; ops.clear()
     submit8("make it shorter", ["[REVISION] Short one."])

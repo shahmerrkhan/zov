@@ -59,7 +59,7 @@ for label, (hits, refusal) in PINS.items():
           G.button_refusal(label, ["", "", ""], True))
     why, code = press(label, does="")
     check(f"pin {label!r}: Actor.press refuses it though Gemini says safe, with code button_refused",
-          code == "button_refused" and pressed == [] and why == f'Clicky won\'t press "{label}": {refusal}', (why, code, pressed))
+          code == "button_refused" and pressed == [] and why == f'Zov won\'t press "{label}": {refusal}', (why, code, pressed))
 
 # ============ the 90 must-refuse labels of offline_acting_guard stay refused
 tree = ast.parse(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "offline_acting_guard.py"), encoding="utf-8").read())

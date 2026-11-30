@@ -268,7 +268,7 @@ BODY_NOW = field("0:3", "Message Body", multi=True, y=290, h=400, text=SIGNED + 
 MINE = [F.Earlier(SIGNED, "message", "Message Body", BODY), F.Earlier("sam@x.com", "recipient address", "To recipients", TO)]
 check("rewrite of Clicky's own untouched text: allowed with no quote", FL.vet([step(BODY_NOW, "Hey Sam,\n\nBy 5.", do="rewrite")], "make it shorter", "x", [], MINE) is None)
 why = FL.vet([step(field("0:3", "Message Body", multi=True, y=290, h=400, text="Hey Sam, by 6 actually"), "x", do="rewrite")], "shorter", "x", [], MINE)
-check("rewrite when Clicky's text was edited → can't tell, nothing typed", why == "Clicky can't tell which part of Message Body is the text it typed last time", why)
+check("rewrite when Clicky's text was edited → can't tell, nothing typed", why == "Zov can't tell which part of Message Body is the text it typed last time", why)
 why = FL.vet([step(SUBJ, "x", do="rewrite")], "shorter", "x", [], MINE)
 check("rewrite of a box Clicky never typed into → can't tell", why and "part of Subject" in why, why)
 check("rewrite with nothing from before → can't tell", FL.vet([step(BODY_NOW, "x", do="rewrite")], "shorter", "x", []) is not None)
@@ -290,7 +290,7 @@ check("run_steps: a rewrite swaps Clicky's old text for the new (the typer finds
       out.complete and rw == [(SIGNED, "Hey Sam,\n\nBy 5.")] and tt == [("Running late", "caret")], (rw, tt))
 line = FL.outcome_line(out, TO, False)
 check("outcome line says only Clicky's earlier text was replaced",
-      line == "Typed into Subject and Message Body. In Message Body, only Clicky's earlier text was replaced; the rest was left alone.", line)
+      line == "Typed into Subject and Message Body. In Message Body, only Zov's earlier text was replaced; the rest was left alone.", line)
 rw.clear()
 out = asyncio.run(FL.run_steps(WIN, [step(SUBJ, "x", do="rewrite")], type_text, asyncio.Event(), act, mv, MINE, rewrite))
 check("run_steps: a rewrite for a box with no earlier text → stopped, nothing typed", not out.typed and "can't tell" in out.why and rw == [])
