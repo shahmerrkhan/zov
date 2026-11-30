@@ -1,4 +1,4 @@
-# Buttons Clicky never presses. Checked by Clicky itself on the button's name,
+# Buttons Zov never presses. Checked by Zov itself on the button's name,
 # description, tooltip and other accessibility text, and on Gemini's note of what
 # the button does. A match always wins: no setting and no Gemini answer can allow it.
 #
@@ -6,7 +6,7 @@
 # language tag before ":" (ignored). Words match on word starts ("send" also
 # matches "Sending"); "=word" must match the whole word; Chinese, Japanese, Korean,
 # Thai, Arabic, Hebrew and similar match anywhere; symbols match anywhere.
-# Add entries freely. Removing one makes Clicky less safe.
+# Add entries freely. Removing one makes Zov less safe.
 
 # --- Send, post, publish, share -------------------------------------------------
 en: send | send now | schedule send | resend | post | repost | publish | tweet | retweet | toot | share | reshare | reply all | reply to all | submit | upload | transmit | deliver | broadcast | dispatch
