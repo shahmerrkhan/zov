@@ -2,7 +2,7 @@
 
 This is the detailed guide. For a quick overview and install steps, see the [README](../README.md).
 
-> Inside the code the program is still named `clicky` (the Python package, its folders, `python -m clicky`, and the app-menu and tray entries). Paths and commands below are written exactly as they are today.
+> Inside the code the program is still named `clicky` (the Python package, its folders and `python -m clicky`). Paths and commands below are written exactly as they are today. An app-menu entry installed earlier shows Zov after `make desktop-install` runs again.
 
 - [Modes](#modes)
 - [Input bar buttons](#input-bar-buttons)
