@@ -71,7 +71,7 @@ class ControlPanel(QWidget):
         dot = QLabel("●")
         dot.setObjectName("statusDot")
         title_row.addWidget(dot)
-        title = QLabel("Clicky")
+        title = QLabel("Zov")
         title.setObjectName("title")
         title_row.addWidget(title)
         title_row.addStretch(1)
@@ -89,7 +89,7 @@ class ControlPanel(QWidget):
         section.setObjectName("section")
         layout.addWidget(section)
 
-        body = QLabel(f"Hit <b>{hotkey_label}</b> anywhere to ask Clicky about your screen.{talk_hint}")
+        body = QLabel(f"Hit <b>{hotkey_label}</b> anywhere to ask Zov about your screen.{talk_hint}")
         body.setWordWrap(True)
         body.setObjectName("body")
         layout.addWidget(body)
@@ -101,7 +101,7 @@ class ControlPanel(QWidget):
 
         footer = QHBoxLayout()
         footer.addStretch(1)
-        quit_button = QPushButton("Quit Clicky")
+        quit_button = QPushButton("Quit Zov")
         quit_button.setObjectName("quit")
         quit_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         quit_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # mouse only: Space/Enter/Tab never reach it
