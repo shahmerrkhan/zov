@@ -40,6 +40,7 @@ from ..acting import windows as win
 from ..screen.capture import CapturedScreen, raw_grab
 from ..screen.monitors import MonitorInfo, enumerate_monitors
 from . import check, gate, mask
+from . import pixels as window_pixels
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ class Sources:
     helper: Callable[[int], Awaitable[object]] = lambda pid: _helper_for(pid)
     grab: Callable[[int, int, int, int], Image.Image] = lambda x, y, w, h: raw_grab(x, y, w, h)
     # (disp, frame_id, w, h, name_only=False) -> that window's own RGB pixels
-    pixels: Callable = lambda *a, **k: win.own_pixels(*a, **k)
+    pixels: Callable = lambda *a, **k: window_pixels.own_pixels(*a, **k)
 
 
 # ---------------------------------------------------------------------------------------------------

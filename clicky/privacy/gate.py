@@ -4,13 +4,14 @@ Every part of an outgoing model or search request is one of the gate's own types
 - `UserWords`: the user's own typed or spoken words (transcripts, the name reply);
 - `ClearedText`: screen-derived text after the window check's word lists and patterns;
 - `FixedText`: Clicky's own prompt templates (string literals and ALL_CAPS constants only; the
-  no-bypass scan checks every call);
+  no-bypass scan finds every `fixed` / `fill` / `plain_system_prompt` call however the gate is
+  imported or renamed, and refuses any other use of those names);
 - `ModelText`: Gemini's own earlier answers, made only from the reply to a request that passed the
   gate this session;
 - `SearchText`: web search results; `CodeText`: Code mode's closing text; `RestoredText`: drafts and
   requests reloaded from disk after a restart (marked restored);
 - `Prompt`: a prompt put together from gate-typed parts (`prompt`, `fill`);
-- `SystemPrompt`: the system prompt, from `FixedText`, `ModelText` and `Prompt` parts;
+- `SystemPrompt`: the system prompt, from `FixedText` and `ModelText` parts (or a `Prompt` of only those);
 - `ClearedPixels` (masked full-size pixels, local only) and `ClearedImage` (the encoded image that
   may be sent, only when the look's OCR check passed: N2).
 
@@ -22,7 +23,10 @@ Every text gets the D7 pass when it is made and again at the door: card numbers 
 (mod 97) and API-key shapes become "[hidden]". The word lists are never applied to `UserWords`.
 
 `check_request` / `seal` / `is_sealed` are for the provider door (`llm/door.py`) and the provider
-clients only. Nothing here is sent anywhere, logged with its text, or stored on disk.
+clients only. The makers (`user_words`, `restored`, `search_text`, `code_text`, `model_reply`,
+`from_mask`, `seal`) and the private names (`_KEY`, `_same`, `_image`, `sendable`, `local_copy`) are
+used outside this module only at the sites the no-bypass scan approves, never through `getattr`,
+`setattr` or `__dict__`. Nothing here is sent anywhere, logged with its text, or stored on disk.
 """
 
 from __future__ import annotations

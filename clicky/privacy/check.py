@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from ..acting import windows as win
 from ..acting import words
 from . import patterns
+from .pixels import own_pixels
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +323,7 @@ class CompositorRead:
 
 
 def read_compositor(disp, frames: Sequence[win.XWindow],
-                    owner: Callable = win.compositor_owner, pixels: Callable = win.own_pixels) -> CompositorRead | None:
+                    owner: Callable = win.compositor_owner, pixels: Callable = own_pixels) -> CompositorRead | None:
     """The compositor owner and which of these frames' pixmaps can be named, or None on any X error."""
     try:
         who = owner(disp)
@@ -356,7 +357,7 @@ def choose_path(before: CompositorRead | None, after: CompositorRead | None) -> 
 
 
 def read_own_pixels(disp, frames: Sequence[win.XWindow], owner: Callable = win.compositor_owner,
-                    pixels: Callable = win.own_pixels) -> dict[int, object] | None:
+                    pixels: Callable = own_pixels) -> dict[int, object] | None:
     """Each frame's own pixels, read only from that window's pixmap, with the compositor proven before
     and after; None on any doubt (the look is redone on the fallback path, never a mix)."""
     before = read_compositor(disp, frames, owner, pixels)
