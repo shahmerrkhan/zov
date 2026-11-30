@@ -48,8 +48,8 @@ LOOK_LIMIT_S = 8.0  # one whole look (S45)
 HELPER_LIMIT_S = 3.0  # the accessibility read of the active window (its own walk stops at 2.5 s)
 
 NOTE_HIDDEN = "Part of the screen was hidden (private)."
-NOTE_NOT_CHECKED = "Clicky couldn't check the screen for private text, so no screenshot was sent."
-NOTE_RACE = "The screen kept changing while Clicky looked, so it was blacked out."
+NOTE_NOT_CHECKED = "Zov couldn't check the screen for private text, so no screenshot was sent."
+NOTE_RACE = "The screen kept changing while Zov looked, so it was blacked out."
 NOTE_NO_TREE = "The window list couldn't be read, so the screen was blacked out."
 
 

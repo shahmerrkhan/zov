@@ -93,7 +93,7 @@ MATCH_TIMEOUT_S = 4.0  # the click wait: which piece fits the box the user click
 NORMALIZED_MAX = 1000
 IMAGE_DETAIL = "medium"  # how closely Gemini looks at the screenshot (the check and the click wait)
 TEXT_ONLY_TIMEOUT_S = 1.5  # the easy case: the fast model without the screenshot, before the steps above
-NO_SCREEN_WHY = "Clicky couldn't check the screen, and the window's box list alone didn't say where it goes"
+NO_SCREEN_WHY = "Zov couldn't check the screen, and the window's box list alone didn't say where it goes"
 TOTAL_S = FAST_TIMEOUT_S + STRONG_TIMEOUT_S + RETRY_TIMEOUT_S  # the most all requests together may take
 MIN_STAGE_SHARE = 0.25  # a stage with less than this share of its own timer left isn't started
 NEED_SCREEN = "need_screen"  # the text-only answer "I need to see the screen"
@@ -437,7 +437,7 @@ def _box_text(f: Field) -> gate.GateText:
     return gate.quote(gate.head_tail(_screen(f.text), BOX_TEXT_LIMIT))
 
 
-REFUSED_WHY = "the request lost its \"your words\" mark on the way, so Clicky didn't send it"
+REFUSED_WHY = "the request lost its \"your words\" mark on the way, so Zov didn't send it"
 BOX_TEXT_LIMIT = 600  # characters of a box's text in a prompt (head + " … " + tail)
 
 

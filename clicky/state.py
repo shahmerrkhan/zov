@@ -2091,7 +2091,7 @@ class CompanionStateMachine(QObject):
                 if refusal is not None:
                     code = "private" if screen.private else "not_checked"
                     logger.info("fill: nothing typed: the target window is %s", "private" if screen.private
-                                else "one Clicky couldn't check")
+                                else "one Zov couldn't check")
                     return await ended(refusal, refusal, draft, FINAL, code)
                 no_screen = not screen.sendable
                 self._explain("checking where to type…")

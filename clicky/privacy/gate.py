@@ -462,7 +462,7 @@ def system_prompt(*parts: GateText) -> SystemPrompt:
             raise Refused("a system prompt part must be fixed text, model text or a prompt")
         kinds = _kinds_of(part)
         if kinds is None or not kinds <= SYSTEM_KINDS:
-            raise Refused("a system prompt may hold only Clicky's own text and Gemini's own answers")
+            raise Refused("a system prompt may hold only Zov's own text and Gemini's own answers")
     return _with_kinds(SystemPrompt("".join(str(p) for p in parts), _KEY), _union(parts))
 
 
@@ -682,7 +682,7 @@ def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
     if type(system) is not SystemPrompt or not _ours(system):
         raise Refused("the system prompt is plain text, not one of the gate's types")
     if not (_kinds_of(system) is not None and _kinds_of(system) <= SYSTEM_KINDS):
-        raise Refused("the system prompt holds parts other than Clicky's own text and Gemini's answers")
+        raise Refused("the system prompt holds parts other than Zov's own text and Gemini's answers")
     user_prompt = _again(_check_text(request.user_prompt, TEXT_TYPES, "the prompt"))
     images = []
     for image in request.images:

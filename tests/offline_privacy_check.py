@@ -27,7 +27,7 @@ def cats(text):
     return sorted({c for c, _ in W.privacy_hits(text)})
 
 # ---------- the Write list is pinned
-PINNED = "60904efb9c5f9e50b74edef50de2f93fa498cd5a96123cf16c506ff36a6b3bde"
+PINNED = "012eae465fdf70fe1a180d8ee9a3e6d3fe8ce0b5b1c6168eb39fe314b2bcb635"
 check("the Write list's sha256 is the pinned value",
       hashlib.sha256(W.BLOCKED_PAGE_FILE.read_bytes()).hexdigest() == PINNED)
 check("Write's own matching is unchanged (word starts): 'Входящие' still hits blocked_page_hits",

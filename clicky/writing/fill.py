@@ -234,8 +234,8 @@ def _shown_gated(steps: list[Step]) -> gate.Prompt:
 
 # --- the target window is private or can't be checked (plan-privacy N4, D2) ------------------
 
-PRIVATE_LINE = "Clicky didn't type here: this window looks private ({category})."
-NOT_CHECKED_LINE = "Clicky couldn't check this window, so it didn't type."
+PRIVATE_LINE = "Zov didn't type here: this window looks private ({category})."
+NOT_CHECKED_LINE = "Zov couldn't check this window, so it didn't type."
 
 
 def refusal_line(target_check) -> str | None:
