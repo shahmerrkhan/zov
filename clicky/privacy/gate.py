@@ -17,7 +17,9 @@ Every part of an outgoing model or search request is one of the gate's own types
 
 Every text type is a `str` subclass that only this module can construct, so any change made outside
 the gate's helpers (`+`, `.strip()`, an f-string, slicing) gives a plain `str`, which the door
-refuses. The same holds for `ClearedImage` (a `bytes` subclass) and `ClearedPixels`.
+refuses. The same holds for `ClearedImage` (a `bytes` subclass) and `ClearedPixels`. The gate also
+remembers what it made (B3R R9): a gate text made around the key (`str.__new__`) or retyped afterwards
+(`__class__`), or an image made around it (`bytes.__new__`), is refused like plain text.
 
 Every text gets the D7 pass when it is made and again at the door: card numbers (Luhn), IBANs
 (mod 97) and API-key shapes become "[hidden]". The word lists are never applied to `UserWords`.
@@ -26,7 +28,8 @@ Every text gets the D7 pass when it is made and again at the door: card numbers 
 clients only. The makers (`user_words`, `restored`, `search_text`, `code_text`, `model_reply`,
 `from_mask`, `seal`) and the private names (`_KEY`, `_same`, `_image`, `sendable`, `local_copy`) are
 used outside this module only at the sites the no-bypass scan approves, never through `getattr`,
-`setattr` or `__dict__`. Nothing here is sent anywhere, logged with its text, or stored on disk.
+`setattr`, `__dict__`, `__new__` or a `__class__` change; no other underscore name of this module, nor
+the gate's own attributes (`_kinds`, `_origin`, `_gate_seal`), is used outside it at all (R9). Nothing here is sent anywhere, logged with its text, or stored on disk.
 """
 
 from __future__ import annotations
@@ -47,6 +50,23 @@ HIDDEN = patterns.HIDDEN
 PRIVATE_WINDOW = "private window"
 
 _KEY = object()  # only this module holds it: the gate types can't be made anywhere else
+
+# Every gate text this module made, by (id, type) (B3R R9): one made around the key (`str.__new__`) or
+# given a gate type afterwards (`__class__`) isn't here, so it is refused like plain text. A str subclass
+# can be weakly held, so an entry goes when its text does.
+_made: weakref.WeakValueDictionary[tuple[int, type], Any] = weakref.WeakValueDictionary()
+# Digests of every ClearedImage this module encoded (a bytes subclass can't be weakly held): an image made
+# around the key (`bytes.__new__`) isn't here, so the door refuses it.
+_encoded: set[bytes] = set()
+
+
+def _image_digest(data: bytes) -> bytes:
+    return hashlib.blake2b(bytes(data), digest_size=20).digest()
+
+
+def _ours(value: object) -> bool:
+    """`value` is a gate text this module made, still of the type it was made as."""
+    return _made.get((id(value), type(value))) is value
 
 
 class Refused(Exception):
@@ -90,6 +110,7 @@ class GateText(str):
             raise TypeError("only the privacy gate makes gate text")
         obj = super().__new__(cls, strong_hide(str(value)) if cls.hide_on_make else str(value))
         obj._origin = origin
+        _made[(id(obj), cls)] = obj
         return obj
 
     def __reduce__(self):  # a pickled or copied gate text comes back as plain text
@@ -191,7 +212,7 @@ def _same(kind: type, value: str, like: GateText | None = None) -> GateText:
 
 
 def _gate_text(value: object) -> bool:
-    return type(value) in TEXT_TYPES
+    return type(value) in TEXT_TYPES and _ours(value)
 
 
 # ---------- makers
@@ -234,7 +255,7 @@ def search_text(text: str | None) -> SearchText:
 def site_of(url: GateText) -> SearchText:
     """A search result's site name (its address's host, without "www."), keeping the result's type: the
     door stays the only place search text is made (plan §15 R3). Plain text is refused."""
-    if type(url) is not SearchText:
+    if type(url) is not SearchText or not _ours(url):
         raise Refused("a site name comes only from a search result's address")
     plain = str(url).strip()
     rest = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", plain)
@@ -258,7 +279,7 @@ def label(text: GateText | None) -> ClearedText | None:
     lists and patterns. A label that fails the check is dropped (None)."""
     if text is None:
         return None
-    if type(text) not in (ClearedText, RestoredText):
+    if type(text) not in (ClearedText, RestoredText) or not _ours(text):
         raise Refused("a box label must be cleared or restored text")
     plain = str(text)
     if plain == HIDDEN or words.privacy_hits(plain) or patterns.find(plain):
@@ -270,7 +291,7 @@ def label(text: GateText | None) -> ClearedText | None:
 
 
 def _need(value: object, what: str = "text") -> GateText:
-    if not _gate_text(value) and type(value) is not SystemPrompt:
+    if not _gate_text(value) and not (type(value) is SystemPrompt and _ours(value)):
         raise Refused(f"{what} is not gate text")
     return value  # type: ignore[return-value]
 
@@ -299,7 +320,10 @@ def fill_slot(text: GateText, slot: str, value: GateText | None) -> GateText:
         if type(value) is not type(text):  # another type inside: a prompt holding both kinds (R2)
             kinds = _union((text, value))
             return _with_kinds(Prompt(plain.replace(slot, str(value)), _KEY), kinds)
-        return _same(type(text), plain.replace(slot, str(value)), text)
+        filled = _same(type(text), plain.replace(slot, str(value)), text)
+        if type(text) in (Prompt, SystemPrompt):  # both prompts: the result holds both sets of kinds (R9)
+            _with_kinds(filled, _union((text, value)))
+        return filled
     lines = []
     for line in plain.split("\n"):
         if slot in line:
@@ -398,7 +422,7 @@ def one_line(text: GateText) -> GateText:
 
 def reword(original: ModelText, rewording: ModelText) -> ModelText:
     """A spoken-summary rewording of an answer: itself a reply to a gated request (a new ModelText)."""
-    if type(original) is not ModelText or type(rewording) is not ModelText:
+    if type(original) is not ModelText or type(rewording) is not ModelText or not (_ours(original) and _ours(rewording)):
         raise Refused("reword takes model text")
     return rewording
 
@@ -434,7 +458,7 @@ def fill(template: str, **values: Any) -> Prompt:
 def system_prompt(*parts: GateText) -> SystemPrompt:
     """The system prompt from Clicky's own text, the memory summary (model text) and prompts."""
     for part in parts:
-        if type(part) not in SYSTEM_PARTS:
+        if type(part) not in SYSTEM_PARTS or not _ours(part):
             raise Refused("a system prompt part must be fixed text, model text or a prompt")
         kinds = _kinds_of(part)
         if kinds is None or not kinds <= SYSTEM_KINDS:
@@ -468,7 +492,7 @@ def model_reply(text: str, serial: int) -> ModelText:
 
 
 def from_this_session(text: object) -> bool:
-    return type(text) is ModelText and text._origin in _passed
+    return type(text) is ModelText and _ours(text) and text._origin in _passed
 
 
 def forget_session() -> None:
@@ -540,6 +564,7 @@ class ClearedImage(bytes):
             raise TypeError("only the privacy gate makes cleared images")
         obj = super().__new__(cls, data)
         obj.width, obj.height = width, height
+        _encoded.add(_image_digest(obj))
         return obj
 
     def __reduce__(self):
@@ -635,6 +660,8 @@ def _check_text(value: object, allowed: tuple[type, ...], what: str) -> GateText
     if type(value) not in allowed:
         raise Refused(f"{what} is {'plain text' if isinstance(value, str) else type(value).__name__}, "
                       "not one of the gate's types")
+    if not _ours(value):
+        raise Refused(f"{what} wasn't made by the gate (made around it or retyped)")
     if type(value) is ModelText and not from_this_session(value):
         raise Refused(f"{what} is model text that didn't come from a gated request")
     return value  # type: ignore[return-value]
@@ -652,7 +679,7 @@ def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
 
     if type(request) is not GeminiRequest:
         raise Refused("not a model request")
-    if type(system) is not SystemPrompt:
+    if type(system) is not SystemPrompt or not _ours(system):
         raise Refused("the system prompt is plain text, not one of the gate's types")
     if not (_kinds_of(system) is not None and _kinds_of(system) <= SYSTEM_KINDS):
         raise Refused("the system prompt holds parts other than Clicky's own text and Gemini's answers")
@@ -661,7 +688,7 @@ def check_request(request: Any, system: object) -> tuple[Any, SystemPrompt]:
     for image in request.images:
         if type(image) is not LabeledImage:
             raise Refused("an image part isn't a labelled image")
-        if type(image.data) is not ClearedImage:
+        if type(image.data) is not ClearedImage or _image_digest(image.data) not in _encoded:
             raise Refused("an image isn't a cleared image")
         images.append(LabeledImage(image.data, _again(_check_text(image.label, TEXT_TYPES, "an image label"))))
     history = []

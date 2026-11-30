@@ -512,7 +512,8 @@ async def check_target(window_id: int | None, pid: int | None, sources: Sources 
     confirmed exactly: step 2.10), and the try's one fresh look (R5): whether it may be sent, and the
     Shot itself, which Write's screenshot for this try is cut from. The verdict uses that look's proof:
     a see-through target counts as opaque only when the look proved it (`Shot.opaque_proven`), else it
-    is unchecked (no typing). A window that can't be found or read counts as private (U4)."""
+    is unchecked (no typing). If the look itself finds the target private, it is private (R9). A window
+    that can't be found or read counts as private (U4)."""
     import os
 
     src = sources or Sources()
@@ -546,6 +547,11 @@ async def check_target(window_id: int | None, pid: int | None, sources: Sources 
     if verdict.verdict == check.PRIVATE:
         return TargetCheck(check.PRIVATE, verdict.category)
     shot = await look(src)
+    # The try's look read the windows again, later: if it found the target private (its title changed, a
+    # password box appeared), that wins over the earlier read (B3R R9). Private only ever tightens.
+    seen = next((v for v in shot.look.verdicts if v.client_id == window_id), None)
+    if seen is not None and seen.verdict == check.PRIVATE:
+        return TargetCheck(check.PRIVATE, seen.category)
     if not shot.opaque_proven:
         try:
             verdict = check.check_window(window, os.getpid(), window_id, helper, opaque_proven=False)
