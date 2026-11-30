@@ -1145,7 +1145,7 @@ async def _check_plan(
         earlier = list(earlier) if still else []
         decided.append(earlier)
     if earlier:
-        logger.info("where-to-type: a follow-up, Clicky typed into %d box(es) last time", len(earlier))
+        logger.info("where-to-type: a follow-up, Zov typed into %d box(es) last time", len(earlier))
     focused = next((f for f in fields if f.focused), None)
     loop = asyncio.get_running_loop()
     total_s = fast_timeout_s + strong_timeout_s + retry_timeout_s
@@ -1275,7 +1275,7 @@ async def match_piece(
     """
     if len(pieces) == 1:
         return 0, ""
-    unknown = None, "Clicky couldn't work out which piece goes in that box"
+    unknown = None, "Zov couldn't work out which piece goes in that box"
     if client is None or limits.is_daily_limited(fast_model):
         return unknown
     kind = "multi-line" if box.multi_line else "one line"
@@ -1352,30 +1352,30 @@ async def spot_check(target: WritingTarget, point: tuple[int, int], closeup: Clo
     and only a clear yes counts. A helper error or unsure answer at any step means no click.
     """
     if target.pid is None:
-        return "Clicky can't tell what is at that spot, so it didn't click"
+        return "Zov can't tell what is at that spot, so it didn't click"
     seen = await atspi("at", target.pid, str(point[0]), str(point[1]))
     if not seen.get("ok"):
-        return "Clicky couldn't tell what is at that spot, so it didn't click"
+        return "Zov couldn't tell what is at that spot, so it didn't click"
     if seen.get("found"):
         kind = seen.get("kind")
         texts = [str(seen.get(k, "")) for k in ("name", "description", "extra")]
         if kind == "control":
-            return f"that spot is a {seen.get('role') or 'button'}, not a text box, so Clicky didn't click"
+            return f"that spot is a {seen.get('role') or 'button'}, not a text box, so Zov didn't click"
         if kind != "text" and forbidden_hits(*texts):
-            return "that spot has a word Clicky never clicks, so it didn't click"
+            return "that spot has a word Zov never clicks, so it didn't click"
         if kind == "text":
             return None
     if closeup is None:
-        return "accessibility shows no text box at that spot, so Clicky didn't click"
+        return "accessibility shows no text box at that spot, so Zov didn't click"
     try:
         yes = await asyncio.wait_for(closeup(point), CLOSEUP_LIMIT_S)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 - too slow or failed: no click
         logger.info("close-up look: no answer within %.0f s, so no click", CLOSEUP_LIMIT_S)
-        return "Clicky couldn't make sure that spot is a text box in time, so it didn't click"
+        return "Zov couldn't make sure that spot is a text box in time, so it didn't click"
     if yes is not True:
-        return "Clicky couldn't make sure that spot is a text box, so it didn't click"
+        return "Zov couldn't make sure that spot is a text box, so it didn't click"
     return None
 
 
@@ -1454,4 +1454,4 @@ def place_label(place: Place | None, box: Field | None = None) -> str:
         return place.field.label
     if box is not None:
         return box.label
-    return "the box Clicky clicked"
+    return "the box Zov clicked"

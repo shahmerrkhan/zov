@@ -113,7 +113,7 @@ def button_refusal(name: str, other_texts: list[str], gemini_safe: object) -> st
     which must be exactly True. The list is checked first and always wins.
     """
     if not name.strip():
-        return "it has no name, so Clicky can't tell what it does"
+        return "it has no name, so Zov can't tell what it does"
     found = forbidden_hits(name, *other_texts)
     if found:
         return f'its text matches the forbidden word "{found[0]}"'
@@ -142,9 +142,9 @@ def window_problem(expected: ExpectedWindow, now: object | None) -> str | None:
     `now`: the same window read again (a WritingTarget or WindowInfo), None if it's gone.
     """
     if now is None:
-        return "the window Clicky was working in is gone"
+        return "the window Zov was working in is gone"
     if getattr(now, "window_id", None) != expected.window_id:
-        return "the window Clicky was working in is gone"
+        return "the window Zov was working in is gone"
     if expected.pid is not None and getattr(now, "pid", None) not in (None, expected.pid):
         return "that window now belongs to another program"
     if (getattr(now, "app_class", "") or "").lower() != expected.app_class.lower():
@@ -240,7 +240,7 @@ class ActTask:
             if not switch_on:
                 return "acting is switched off in the tray"
             if kind not in ALLOWED_KINDS:
-                return f"Clicky doesn't do that ({kind})"
+                return f"Zov doesn't do that ({kind})"
             if self.steps_used >= self._max_steps:
                 return f"it took more than {self._max_steps} steps"
             if self.time_left() <= 0:
@@ -440,7 +440,7 @@ class AgentTask:
         if not isinstance(action, hands_api.Action):
             return Refusal(hands_api.REFUSED, "not an action")
         if action.kind not in ACT_KINDS:
-            return Refusal(hands_api.REFUSED, f"Clicky doesn't do that in Act mode ({action.kind})")
+            return Refusal(hands_api.REFUSED, f"Zov doesn't do that in Act mode ({action.kind})")
         if not action.tag or action.tag != self._batch_tag or self._batch_left <= 0:
             return Refusal(hands_api.REFUSED, "that action doesn't belong to the current model answer")
         if self.steps_used >= self.limits.steps:
@@ -515,7 +515,7 @@ def _cls(window: object) -> str:
 def act_app_refusal(window: object) -> str | None:
     """Why Act may not click or type in this window (R2), or None."""
     if window is None:
-        return "Clicky can't tell which app that is in"
+        return "Zov can't tell which app that is in"
     if _cls(window) not in ACT_APP_CLASSES:
         return f"Act only looks in {_cls(window) or 'that app'}; it clicks and types in browsers, editors and terminals"
     return None
@@ -527,7 +527,7 @@ def _target_refusal(element: object, obs: hands_api.Observation) -> str | None:
     if app:
         return app
     if not _role(element):
-        return "Clicky can't read what that is, so it only looks there"  # R3
+        return "Zov can't read what that is, so it only looks there"  # R3
     return None
 
 
@@ -540,7 +540,7 @@ def _click_refusal(element: object, action: hands_api.Action, obs: hands_api.Obs
         return f"Act doesn't click a {role}"
     name = getattr(element, "name", "") or ""
     if not name.strip():
-        return "it has no name, so Clicky can't tell what it does"
+        return "it has no name, so Zov can't tell what it does"
     texts = (name, action.label, action.does)
     found = forbidden_hits(*texts)
     if found:
@@ -548,7 +548,7 @@ def _click_refusal(element: object, action: hands_api.Action, obs: hands_api.Obs
     window = obs.window(element.window_id)
     extra = never_press_hits(services_for(window.app_class, window.title), *texts)
     if extra:
-        return f'its text matches "{extra[0]}", which Clicky never presses in this app'
+        return f'its text matches "{extra[0]}", which Zov never presses in this app'
     return None  # the model's own "safe" is never counted in Act (R6)
 
 
@@ -569,7 +569,7 @@ def _type_refusal(element: object, action: hands_api.Action, obs: hands_api.Obse
         return problem
     role = _role(element)
     if role in PASSWORD_ROLES:
-        return "Clicky never types into a password box"
+        return "Zov never types into a password box"
     if role not in EDIT_ROLES:
         return f"Act doesn't type into a {role}"
     return act_text_refusal(action.args.get("text"))
@@ -588,7 +588,7 @@ def _shortcut_refusal(action: hands_api.Action, obs: hands_api.Observation) -> s
         return "shortcuts go only to Firefox, Chrome and Opera"
     role = _role(obs.focused)
     if not role:
-        return "Clicky can't read where the focus is"
+        return "Zov can't read where the focus is"
     if role in EDIT_ROLES or role in PASSWORD_ROLES:
         return "the focus is in a text box"
     return None
@@ -599,12 +599,12 @@ def page_keys_refusal(obs: hands_api.Observation) -> str | None:
     where the focus can't be read or is in a box whose value a Page key could change."""
     window = obs.window(obs.active)
     if window is None:
-        return "Clicky can't tell which window is active"
+        return "Zov can't tell which window is active"
     if _cls(window) in ACT_TERMINAL_CLASSES:
         return "Page keys never go to a terminal"
     role = _role(obs.focused)
     if not role:
-        return "Clicky can't read where the focus is"
+        return "Zov can't read where the focus is"
     if role in _NO_PAGE_KEY_ROLES:
         return f"the focus is in a {role}"
     return None
@@ -636,9 +636,9 @@ def open_link_refusal(link: object, request: str) -> str | None:
     if any(link in (lk.key, lk.url) for lk in LINKS):
         return None
     if not _https_url(link):
-        return "Clicky opens only https links"
+        return "Zov opens only https links"
     if not _in_request(link, request):
-        return "Clicky opens only links from its table or written in your request"
+        return "Zov opens only links from its table or written in your request"
     return None
 
 
@@ -685,7 +685,7 @@ def action_refusal(action: object, obs: object, *, request: str = "", projects_r
     if kind in hands_api.REFUSED_KINDS:
         return f"{kind} is not allowed"
     if kind not in ACT_KINDS:
-        return f"Clicky doesn't do that in Act mode ({kind})"
+        return f"Zov doesn't do that in Act mode ({kind})"
     if kind == hands_api.CLICK:
         if "element" in args:
             element = obs.element(args["element"])
@@ -693,7 +693,7 @@ def action_refusal(action: object, obs: object, *, request: str = "", projects_r
                 return "that number wasn't drawn in the last look"
             return _click_refusal(element, action, obs)
         if at_point is None or not _role(at_point):
-            return "Clicky can't read what is at that spot, so it only looks there"  # R3
+            return "Zov can't read what is at that spot, so it only looks there"  # R3
         if any(_same_element(at_point, e) for e in obs.elements):
             return "that spot has a number: use the number"  # D5
         return _click_refusal(at_point, action, obs)
@@ -705,7 +705,7 @@ def action_refusal(action: object, obs: object, *, request: str = "", projects_r
     if kind == hands_api.CLOSE_WINDOW:
         window = obs.window(args.get("window"))
         if window is None or not window.opened_by_clicky:
-            return "Clicky closes only windows it opened in this task"  # D9
+            return "Zov closes only windows it opened in this task"  # D9
         return None
     if kind == hands_api.SHORTCUT:
         return _shortcut_refusal(action, obs)
