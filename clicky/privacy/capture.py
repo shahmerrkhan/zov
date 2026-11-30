@@ -10,14 +10,14 @@ made here, from one fresh look taken for that request:
 4. the race check: the tree is read again after the pixels; any change (`fingerprint`: place, map
    state, geometry, title, workspace, depth, opacity, types, states, frame extents, pid, app class) →
    one retake; a second change → the whole image black and a note;
-5. the OCR check on the full-size masked image (`OCR_CHECK`). Until B6b it is a stub that always
-   reports a runtime failure, so no screenshot leaves (N2): the look's pixels are kept local only.
+5. the OCR check on the full-size masked image (`OCR_CHECK`, privacy/ocr.py): it blacks what it finds
+   and turns a window private; when it fails, nothing may be sent (N2).
 
 The whole look, OCR included, holds `LOOK_LIMIT_S` (S45, B3R R4): every blocking step runs on its own
 daemon thread, so the limit fires while any step runs, and a step it cuts off is left behind (it never
 holds up the look's end, nor `asyncio.run`'s exit). A look past its limit, cut off or finishing late,
 sends nothing: the result is black, not sendable, with the too-slow note. When the limit cuts the OCR
-check off, `OCR_STOP` is called (B6b's runner kills its tesseract there, S29).
+check off, `OCR_STOP` is called (the runner kills its tesseract there, S29).
 
 The result (`Shot`) hands out only gate types: `ClearedPixels` and, when the OCR check passed,
 encoded `ClearedImage`s cut from that same look (`screens`, `region`, `crop`). The raw grab is never
@@ -32,14 +32,14 @@ import logging
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from PIL import Image
 
 from ..acting import windows as win
 from ..screen.capture import CapturedScreen, raw_grab
 from ..screen.monitors import MonitorInfo, enumerate_monitors
-from . import check, gate, mask
+from . import check, gate, mask, ocr
 from . import pixels as window_pixels
 
 logger = logging.getLogger(__name__)
@@ -57,24 +57,27 @@ NOTE_NO_TREE = "The window list couldn't be read, so the screen was blacked out.
 class OcrResult:
     ok: bool  # the masked image was checked and may be sent
     why: str = ""  # local log only (never sent)
+    image: Image.Image | None = None  # with the check's blackouts (None: unchanged)
+    private: dict[int, str] = field(default_factory=dict)  # frame id → why it turned out private
+    unseen: frozenset[int] = frozenset()  # unread-inside windows with nothing visible to check
 
 
-def ocr_stub(image: Image.Image, look: check.Look) -> OcrResult:
-    """Until OCR is built (B6b): a runtime failure every time, so no screenshot leaves (N2)."""
-    return OcrResult(False, "OCR isn't built yet")
+def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
+    try:
+        found = ocr.check_screen(image, look)
+    except ocr.OcrError as exc:  # its message never holds screen text
+        logger.warning("privacy: the OCR check failed: %s", exc)
+        return OcrResult(False, str(exc))
+    return OcrResult(True, image=found.image if found.blacked else None, private=found.private,
+                     unseen=found.unseen)
 
 
-# The OCR step. A module constant that only tests replace (like S56): production always uses this.
-OCR_CHECK: Callable[[Image.Image, check.Look], OcrResult] = ocr_stub
-
-
-def ocr_stop_stub() -> None:
-    """Until OCR is built (B6b) there is no OCR process to stop."""
-
-
-# Called (once, from the look's loop) when the look time limit cuts a running OCR check off. B6b's runner
-# replaces it with its own stop: kill its tesseract (S29). It must return at once and never raise.
-OCR_STOP: Callable[[], None] = ocr_stop_stub
+# The OCR step and its stop. Module constants that only tests replace (like S56): production always uses
+# these. `OCR_STOP` is called (once, from the look's loop) when the look time limit cuts a running OCR check
+# off: it kills the tesseract (S29), returns at once and never raises.
+OCR_CHECK: Callable[[Image.Image, check.Look], OcrResult] = ocr_check
+OCR_STOP: Callable[[], None] = ocr.stop
+OCR_SPARE_S = 0.5  # OCR ends this long before the look's limit, leaving time to black what it didn't reach
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -128,6 +131,7 @@ class Shot:
     opaque_proven: bool = False  # the look's own proof: the own-pixels path, or no compositor at all
     raw_digest: bytes | None = field(default=None, repr=False)  # of the raw pixels masked (SP9 seam)
     boxes: tuple | None = field(default=None, repr=False)  # the target window's box list (record_boxes)
+    unseen: frozenset[int] = frozenset()  # unread-inside windows the OCR check had no pixel of
 
     @property
     def sendable(self) -> bool:
@@ -410,24 +414,31 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
                 await closing
     if the_look.all_black and before.tree is None:
         notes.append(NOTE_NO_TREE)
-    hidden = mask.anything_hidden(the_look)
-    if hidden and NOTE_RACE not in notes and NOTE_NO_TREE not in notes:
-        notes.append(NOTE_HIDDEN)
+    the_look = replace(the_look, origin=origin, deadline=started + limit - OCR_SPARE_S)
     progress.stage = "ocr"
     try:
-        ocr = await _off_loop(OCR_CHECK, image, the_look)
+        read = await _off_loop(OCR_CHECK, image, the_look)
     except Exception:  # noqa: BLE001 - an OCR failure: no screenshot leaves (N2)
-        ocr = OcrResult(False, "the OCR check raised")
+        read = OcrResult(False, "the OCR check raised")
     progress.stage = "after ocr"
+    if read.image is not None:
+        image = read.image
+    if read.private:  # private only ever tightens
+        the_look = replace(the_look, verdicts=tuple(
+            replace(v, verdict=check.PRIVATE, category=read.private[v.frame_id]) if v.frame_id in read.private
+            else v for v in the_look.verdicts))
+    hidden = read.image is not None or mask.anything_hidden(the_look)
+    if hidden and NOTE_RACE not in notes and NOTE_NO_TREE not in notes:
+        notes.append(NOTE_HIDDEN)
     seconds = time.monotonic() - started
     if seconds > limit:  # finished, but late: the same as cut off (whatever OCR said)
         raise TimeoutError
-    if not ocr.ok:
+    if not read.ok:
         notes.append(NOTE_NOT_CHECKED)
     logger.info("privacy: look: %d window(s), path %s, %d retake(s), %s, %.2f s", len(the_look.verdicts), path,
-                retakes, "sendable" if ocr.ok else "not sendable", seconds)
-    return Shot(gate.from_mask(image, origin, ocr.ok), list(monitors), the_look, path, tuple(notes), hidden,
-                seconds, ocr.why, retakes, proven, digest)
+                retakes, "sendable" if read.ok else "not sendable", seconds)
+    return Shot(gate.from_mask(image, origin, read.ok), list(monitors), the_look, path, tuple(notes), hidden,
+                seconds, read.why, retakes, proven, digest, unseen=read.unseen)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -560,4 +571,5 @@ async def check_target(window_id: int | None, pid: int | None, sources: Sources 
             return TargetCheck(check.PRIVATE, check.UNREADABLE)
         if verdict.verdict == check.PRIVATE:
             return TargetCheck(check.PRIVATE, verdict.category)
-    return TargetCheck(verdict.verdict, verdict.category, shot.sendable, shot)
+    checked = shot.sendable and (seen is None or seen.frame_id not in shot.unseen)  # D2: OCR saw the target
+    return TargetCheck(verdict.verdict, verdict.category, checked, shot)

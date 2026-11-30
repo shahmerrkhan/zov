@@ -424,18 +424,21 @@ def srcs(tree, helper=None):
     return PC.Sources(monitors=lambda: [MonitorInfo(1, 0, 0, 1920, 1080)], open_display=lambda: None, tree=lambda d: tree,
                       owner=lambda d: None, active=lambda: None, helper=lambda pid: asyncio.sleep(0, result=helper),
                       grab=lambda x, y, w, h: Image.new("RGB", (w, h), (9, 9, 9)))
+def ocr_fail(image, look):
+    return PC.OcrResult(False, "test: the OCR check failed")
+PC.OCR_CHECK = ocr_fail
 priv = run(PC.check_target(61, 6161, srcs((xt(60, "Sign in - My Bank"),))))
 check("target check: a private title → private, with its category", priv.private and priv.category and not priv.may_type)
 check("target check: a window that can't be found → private (fail closed)", run(PC.check_target(99, 1, srcs((xt(60, "Notes"),)))).private)
 unread = run(PC.check_target(61, 6161, srcs((xt(60, "Notes"),))))
-check("target check: inside not read, OCR stub failing → may not type (D2)", unread.verdict == PK.INSIDE_UNREAD and not unread.sendable and not unread.may_type)
+check("target check: inside not read, OCR failing → may not type (D2)", unread.verdict == PK.INSIDE_UNREAD and not unread.sendable and not unread.may_type)
 helper_ok = {"ok": True, "complete": True, "pid": 6161, "window": "Notes", "frame": [0, 0, 1200, 800], "elements": [], "address": ""}
 conf = run(PC.check_target(61, 6161, srcs((xt(60, "Notes"),), helper_ok)))
-check("target check: confirmed through accessibility, OCR stub failing → may type, no screenshot (D5)",
+check("target check: confirmed through accessibility, OCR failing → may type, no screenshot (D5)",
       conf.verdict == PK.CLEAR and conf.may_type and not conf.sendable)
 PC.OCR_CHECK = lambda image, look: PC.OcrResult(True)
 check("target check: inside not read but OCR clean → may type (N6)", run(PC.check_target(61, 6161, srcs((xt(60, "Notes"),)))).may_type)
-PC.OCR_CHECK = PC.ocr_stub
+PC.OCR_CHECK = ocr_fail
 check("refusal wording: private names the category only", FL.refusal_line(priv) == FL.PRIVATE_LINE.format(category=priv.category)
       and "My Bank" not in FL.refusal_line(priv))
 check("refusal wording: not checked (D2)", FL.refusal_line(unread) == FL.NOT_CHECKED_LINE and FL.refusal_line(conf) is None)

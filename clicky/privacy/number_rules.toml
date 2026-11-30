@@ -1,0 +1,85 @@
+# Which numbers are private, and which are only numbers (the user's rule: a number is never hidden just
+# for being a number). Read by privacy/patterns.py. If this file can't be read, every text counts as
+# private and no screenshot is sent.
+#
+# Card numbers (card checksum), IBANs (mod-97), API keys, secret file names and ID numbers next to an
+# identity word (acting/sensitive_words.txt) are matched by patterns.py itself.
+#
+# [[format]]: `regex` is one number shape (never glued to a letter or digit). With `near` or
+# `near_exact`, it counts only when one of those words is on the same line or the line above or below.
+# `near` ignores capitals; `near_exact` doesn't (so "sin 30" and a map "pin" don't count).
+# `luhn`: the digits must pass the card checksum. `needs_digit`: at least one digit.
+
+[[format]]
+name = "social security number"
+regex = '(?!000|666|9\d\d)\d{3}([- ])(?!00)\d{2}\1(?!0000)\d{4}'
+
+[[format]]
+name = "social security number"
+regex = '\d{9}'
+near = ["ssn", "social security"]
+
+[[format]]
+name = "social insurance number"
+regex = '\d{3}([- ])\d{3}\1\d{3}'
+luhn = true
+
+[[format]]
+name = "social insurance number"
+regex = '\d{9}'
+luhn = true
+near = ["social insurance"]
+near_exact = ["SIN"]
+
+[[format]]
+name = "gift card code"
+regex = '[A-Z0-9]{4}-[A-Z0-9]{6}-[A-Z0-9]{4}'
+needs_digit = true
+
+[[format]]
+name = "gift card code"
+regex = '[A-Z0-9](?:[ -]?[A-Z0-9]){11,29}'
+needs_digit = true
+near = ["gift card", "redeem", "claim code", "voucher"]
+
+[[format]]
+name = "account number"
+regex = '\d(?:[ -]?\d){5,16}'
+near = ["account", "acct", "a/c"]
+
+[[format]]
+name = "routing number"
+regex = '\d{9}'
+near = ["routing"]
+near_exact = ["ABA"]
+
+[[format]]
+name = "transit number"
+regex = '\d{5}'
+near = ["transit"]
+
+[[format]]
+name = "sort code"
+regex = '\d{2}-\d{2}-\d{2}'
+near = ["sort code"]
+
+[[format]]
+name = "PIN or security code"
+regex = '\d{3,6}'
+near = ["security code"]
+near_exact = ["PIN", "CVV", "CVC"]
+
+# A weak word ("balance", "total") next to a number blacks its block only when the number looks like
+# money. Checked in this order: a currency sign or code on it → money; a unit after it or a context word
+# on its line → a measurement (visible); written like money (1,250.00 or 49.99) → money; else visible.
+[money]
+signs = ["$", "€", "£", "¥", "₹", "₩", "₽", "₺", "₫", "₱", "₪", "zł", "Kč", "R$"]
+codes = ["USD", "CAD", "EUR", "GBP", "JPY", "CNY", "INR", "AUD", "NZD", "CHF", "SEK", "NOK", "DKK", "PLN",
+         "CZK", "HUF", "RON", "TRY", "BRL", "MXN", "ZAR", "AED", "SAR", "PKR", "BDT", "HKD", "SGD", "KRW",
+         "RUB", "UAH"]
+
+[measurement]
+# Units, with their capitals ("m" is metres, "M" is not).
+units = ["kg", "g", "mg", "m", "cm", "mm", "km", "s", "ms", "min", "h", "N", "J", "kJ", "W", "kW", "V", "A",
+         "Hz", "Pa", "kPa", "K", "°", "°C", "m/s", "m/s²", "m/s2", "km/h", "mol", "Ω"]
+words = ["mass", "energy", "velocity", "force", "speed", "time", "distance", "angle"]

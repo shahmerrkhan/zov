@@ -9,17 +9,31 @@
   any other non-letter (`x_AIza…`, `key=sk-…`);
 - ID-shaped numbers (6–20 characters, mostly digits) ONLY on a line with an ID label from the
   identity category of the word list, or on the line below one; a lone number is left alone;
-- secret file names (`.env`, `id_rsa`, `.kdbx`, `credentials.json`, …).
+- secret file names (`.env`, `id_rsa`, `.kdbx`, `credentials.json`, …);
+- the other number formats of `number_rules.toml` (social security and insurance numbers, gift card
+  codes, account, routing and PIN numbers near their words). Any other number is left alone.
 
-`find` says where each one is (so the gate can hide it); `hide` replaces cards, IBANs, keys and ID
-numbers with "[hidden]". Pure text: no screen, no network.
+The same file says when a number looks like money, a measurement, or neither (`money_number`,
+`long_number`). When it can't be read, every text is a hit (fail closed).
+
+`find` says where each one is (so the gate can hide it); `hide` replaces everything but secret file
+names with "[hidden]". Pure text: no screen, no network.
 """
 
 from __future__ import annotations
 
+import logging
 import re
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+RULES_FILE = Path(__file__).resolve().parent / "number_rules.toml"
+UNREADABLE = "unreadable"
 
 HIDDEN = "[hidden]"
 CARD, IBAN, KEY, ID_NUMBER, SECRET_FILE = "card", "iban", "key", "id number", "secret file"
@@ -169,18 +183,129 @@ def secret_files(text: str) -> list[Found]:
     return [Found(SECRET_FILE, m.start(), m.end()) for m in _SECRET_FILE.finditer(text)]
 
 
+# ---------- the formats and money / measurement words of number_rules.toml
+@dataclass(frozen=True)
+class _Format:
+    name: str
+    regex: re.Pattern
+    near: re.Pattern | None
+    near_exact: re.Pattern | None
+    luhn: bool
+    needs_digit: bool
+
+
+@dataclass(frozen=True)
+class _Rules:
+    formats: tuple[_Format, ...]
+    sign_before: re.Pattern
+    sign_after: re.Pattern
+    unit_after: re.Pattern
+    context: re.Pattern
+
+
+def _any_of(items: list[str]) -> str:
+    return "(?:" + "|".join(re.escape(i) for i in sorted(items, key=len, reverse=True)) + ")"
+
+
+def _near(words: list[str], flags: int = 0) -> re.Pattern | None:
+    if not words:
+        return None
+    return re.compile(r"(?<![^\W\d_])" + _any_of(words) + r"(?![^\W\d_])", flags)
+
+
+@lru_cache(maxsize=4)
+def _load(path: Path) -> _Rules | None:
+    """The rules, or None when the file is missing, broken or holds an empty list."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        formats = tuple(
+            _Format(f["name"], re.compile(r"(?<![0-9A-Za-z])(?:" + f["regex"] + r")(?![0-9A-Za-z])"),
+                    _near(f.get("near", []), re.IGNORECASE), _near(f.get("near_exact", [])),
+                    bool(f.get("luhn")), bool(f.get("needs_digit")))
+            for f in data["format"])
+        signs, codes = data["money"]["signs"], data["money"]["codes"]
+        units, context = data["measurement"]["units"], data["measurement"]["words"]
+        if not (formats and signs and codes and units and context):
+            return None
+        money = "(?:" + _any_of(signs) + "|(?<![A-Za-z])" + _any_of(codes) + "(?![A-Za-z]))"
+        return _Rules(formats, re.compile(money + r"[ \u00a0]?[-+(]?$"),
+                      re.compile(r"^[ \u00a0]?" + "(?:" + _any_of(signs) + "|" + _any_of(codes) + r"(?![A-Za-z]))"),
+                      re.compile(r"^[ \u00a0]?" + _any_of(units) + r"(?![A-Za-z0-9])"),
+                      _near(context, re.IGNORECASE))
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError, re.error):
+        logger.error("couldn't read %s: every text counts as private", path)
+        return None
+
+
+def rules_readable() -> bool:
+    return _load(RULES_FILE) is not None
+
+
+def listed(text: str) -> list[Found]:
+    """The numbers and codes matching a format of the rules file (near its words where it asks)."""
+    rules = _load(RULES_FILE)
+    if rules is None:
+        return [Found(UNREADABLE, 0, len(text))]
+    lines = text.splitlines(keepends=True)
+    found, offset = [], 0
+    for i, line in enumerate(lines):
+        around = "".join(lines[max(0, i - 1):i + 2])
+        for f in rules.formats:
+            if (f.near or f.near_exact) and not ((f.near and f.near.search(around))
+                                                 or (f.near_exact and f.near_exact.search(around))):
+                continue
+            for m in f.regex.finditer(line):
+                digits = re.sub(r"\D", "", m.group())
+                if (f.needs_digit and not digits) or (f.luhn and not luhn(digits)):
+                    continue
+                found.append(Found(f.name, offset + m.start(), offset + m.end()))
+        offset += len(line)
+    return found
+
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_MONEY_SHAPE = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d{1,3}(?:\.\d{3})+,\d{2}|\d+[.,]\d{2}")
+
+
+def _measured(rules: _Rules, line: str, end: int) -> bool:
+    return bool(rules.unit_after.match(line[end:]) or rules.context.search(line))
+
+
+def money_number(line: str) -> bool:
+    """Does this line hold a number that looks like money? True when the rules can't be read."""
+    rules = _load(RULES_FILE)
+    if rules is None:
+        return True
+    for m in _NUMBER.finditer(line):
+        if rules.sign_before.search(line[:m.start()]) or rules.sign_after.match(line[m.end():]):
+            return True
+        if not _measured(rules, line, m.end()) and _MONEY_SHAPE.fullmatch(m.group()):
+            return True
+    return False
+
+
+_LONG = re.compile(r"\d(?:[ -]?\d){3,}")  # 4 or more digits in a row, spaces and dashes allowed
+
+
+def long_number(line: str) -> bool:
+    """4+ digits in a row that aren't a measurement. True for any long number when the rules can't be read."""
+    rules = _load(RULES_FILE)
+    return any(rules is None or not _measured(rules, line, m.end()) for m in _LONG.finditer(line))
+
+
 # ---------- all of them
 def find(text: str, is_label: Callable[[str], bool] = _has_label) -> list[Found]:
     """Every pattern hit in the text, in text order."""
     if not text:
         return []
-    found = cards(text) + ibans(text) + keys(text) + id_numbers(text, is_label) + secret_files(text)
+    found = (cards(text) + ibans(text) + keys(text) + id_numbers(text, is_label) + secret_files(text)
+             + listed(text))
     return sorted(found, key=lambda f: (f.start, -f.end))
 
 
 def hide(text: str, is_label: Callable[[str], bool] = _has_label) -> str:
-    """The text with every card number, IBAN, API key and labelled ID number replaced by "[hidden]"
-    (overlapping hits merged). Secret file names stay: they flag a window, they aren't secrets."""
+    """The text with every card number, IBAN, API key, labelled ID number and listed format replaced by
+    "[hidden]" (overlapping hits merged). Secret file names stay: they flag a window, they aren't secrets."""
     spans = sorted((f.start, f.end) for f in find(text, is_label) if f.kind != SECRET_FILE)
     out, at = [], 0
     for start, end in spans:

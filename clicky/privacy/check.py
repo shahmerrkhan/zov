@@ -66,6 +66,8 @@ class Look:
     verdicts: tuple[Verdict, ...] = ()  # bottom of the stack first
     all_black: bool = False
     notes: tuple[str, ...] = field(default_factory=tuple)
+    origin: tuple[int, int] = (0, 0)  # the image's top-left on the desktop (for the OCR check)
+    deadline: float | None = None  # time.monotonic() by which the OCR check must be done
 
 
 # ---------------------------------------------------------------------------------------------------

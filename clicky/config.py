@@ -99,6 +99,17 @@ class Settings(BaseSettings):
         description="Output token cap per answer. Includes Gemini's thinking tokens.",
     )
 
+    # --- Local OCR check (tesseract, before any screenshot leaves) ----------------
+    ocr_timeout_s: float = Field(
+        default=6.0, gt=0,
+        description="Seconds one tesseract run may take. Past it, no screenshot is sent.",
+    )
+    ocr_memory_cap_mb: int = Field(
+        default=400, gt=0,
+        description="Hard memory cap for one tesseract run, in MB. Past it the run is killed.",
+    )
+    ocr_threads: int = Field(default=1, gt=0, description="Threads each tesseract run may use.")
+
     # --- Voice (push-to-talk) ---------------------------------------------------
     voice_enabled: bool = Field(
         default=True,

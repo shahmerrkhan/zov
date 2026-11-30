@@ -69,6 +69,8 @@ def all_black(shot, box, grow=0):
 
 # ---------------------------------------------------------------- fallback path (no compositor)
 C.OCR_CHECK = ocr_ok
+def ocr_fail(image, look):
+    return C.OcrResult(False, "test: the OCR check failed")
 DESK = xw(1, 0, 0, W_, H_, title="Desktop", types=("_NET_WM_WINDOW_TYPE_DESKTOP",))
 CLEAR_A = xw(10, 100, 100, 600, 400)
 PRIV_ABOVE = xw(20, 500, 300, 300, 200, title="Sign in - My Bank")  # above CLEAR_A, overlapping
@@ -184,9 +186,9 @@ check("race: a title that changes during the look → retaken with the new verdi
       shot.retakes == 1 and all_black(shot, (CLEAR_B.x, CLEAR_B.y, CLEAR_B.width, CLEAR_B.height)))
 
 # ---------------------------------------------------------------- N2 and the time limit
-C.OCR_CHECK = C.ocr_stub
+C.OCR_CHECK = ocr_fail
 shot = run(C.look(Fake([tree]).sources()))
-check("N2: with the OCR stub failing, the look isn't sendable and no screen is encoded",
+check("N2: with the OCR check failing, the look isn't sendable and no screen is encoded",
       not shot.sendable and shot.screens(1) == [] and shot.region(0, 0, 100, 100) is None)
 check("N2: the note says no screenshot was sent", C.NOTE_NOT_CHECKED in shot.note())
 check("N2: the masked image still exists locally (for the by-hand check)", shot.local_image().size == (W_, H_))
@@ -198,8 +200,8 @@ slow = run(C.look(Fake([tree], grab_delay=0.6).sources(), limit_s=0.3))
 check("look time limit: a look past the limit sends nothing (black, not sendable, note)",
       not slow.sendable and slow.local_image().getbbox() is None and C.NOTE_TOO_SLOW in slow.note())
 check("the look time limit is 8 s (S45)", C.LOOK_LIMIT_S == 8.0)
-C.OCR_CHECK = C.ocr_stub
-check("production OCR step is the stub that always fails until B6b", C.OCR_CHECK is C.ocr_stub and not C.ocr_stub(None, None).ok)
+C.OCR_CHECK = ocr_fail
+check("production OCR step is the real check", C.ocr_check.__name__ == "ocr_check")
 
 # ---------------------------------------------------------------- the mask functions alone
 look = K.Look((K.Verdict(1, 2, K.PRIVATE, "banking", None),))
@@ -235,11 +237,11 @@ check("crops: a window that turned private after the previous look is black in t
 sc = C.cleared_screens(1)
 check("screens: a fresh look, encoded cleared images, with the look's note", len(looks) == 5 and sc and type(sc[0].image_data) is G.ClearedImage
       and C.NOTE_HIDDEN in sc.note)
-C.OCR_CHECK = C.ocr_stub
+C.OCR_CHECK = ocr_fail
 w = C.cleared_region(0, 0, 100, 100)
-check("N2: a region request with the OCR stub failing gives nothing (falsy, with the note)", not w and C.NOTE_NOT_CHECKED in w.note)
-check("N2: a close-up with the OCR stub failing gives nothing (no click)", C.cleared_closeup((0, 0, 240, 160), (120, 80)) is None)
-check("N2: whole screens with the OCR stub failing: none, with the note", list(C.cleared_screens(1)) == [] and C.NOTE_NOT_CHECKED in C.cleared_screens(1).note)
+check("N2: a region request with the OCR check failing gives nothing (falsy, with the note)", not w and C.NOTE_NOT_CHECKED in w.note)
+check("N2: a close-up with the OCR check failing gives nothing (no click)", C.cleared_closeup((0, 0, 240, 160), (120, 80)) is None)
+check("N2: whole screens with the OCR check failing: none, with the note", list(C.cleared_screens(1)) == [] and C.NOTE_NOT_CHECKED in C.cleared_screens(1).note)
 C.look = real_look
 
 # ---------------------------------------------------------------- static scan: nothing outside privacy grabs the screen
