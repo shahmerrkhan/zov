@@ -302,6 +302,41 @@ def _pid_of(tree: Sequence[win.XWindow] | None, active: int | None) -> int | Non
     return next((w.pid for w in tree if w.client_id == active), None)
 
 
+def _own_boxes(*trees: Sequence[win.XWindow] | None) -> list[tuple[int, int, int, int]]:
+    """Where Clicky's own windows were in these window lists: one box per window, the union of its places
+    (so a window that moved between two reads is covered along the way too). Never raises."""
+    me = os.getpid()
+    found: dict[int, tuple[int, int, int, int]] = {}
+    for tree in trees:
+        for w in tree or ():
+            if w.pid != me or None in (w.x, w.y, w.width, w.height) or w.width <= 0 or w.height <= 0:
+                continue
+            old = found.get(w.frame_id)
+            left, top, right, bottom = w.x, w.y, w.x + w.width, w.y + w.height
+            if old is not None:
+                left, top = min(left, old[0]), min(top, old[1])
+                right, bottom = max(right, old[0] + old[2]), max(bottom, old[1] + old[3])
+            found[w.frame_id] = (left, top, right - left, bottom - top)
+    return list(found.values())
+
+
+def _own_active(read: _Read) -> bool:
+    """True when the active window of this read is one of Clicky's own (the input bar takes the keyboard)."""
+    if read.tree is None or read.active is None:
+        return False
+    me = os.getpid()
+    return any(w.client_id == read.active and w.pid == me for w in read.tree)
+
+
+def _same_screen(before: _Read, after: _Read) -> bool:
+    """The race check: did anything but Clicky's own windows change between two reads? Clicky's own windows
+    (the dot, the bar, the bubble, the pill) moving, appearing or taking the keyboard never count; they are
+    still masked, because the masks use the full list."""
+    if fingerprint(_without_own(before.tree)) != fingerprint(_without_own(after.tree)):
+        return False
+    return before.active == after.active or _own_active(before) or _own_active(after)
+
+
 def _paint(src: Sources, disp, before: _Read, helper: object, monitors: list[tuple[int, int, int, int]],
            origin: tuple[int, int], size: tuple[int, int]) -> tuple[check.Look, Image.Image, str, _Read, bool, bytes]:
     """(the look, the masked image, the path, the read after the pixels, opaque proven, the raw
@@ -323,7 +358,10 @@ def _paint(src: Sources, disp, before: _Read, helper: object, monitors: list[tup
     after = _read_x(src, disp)
     proven = before.owner_known and after.owner_known and before.owner is None and after.owner is None
     look = check.check(tree, monitors, before.active, helper, opaque_proven=proven)
-    return look, mask.fallback(grabbed, origin, look), check.FALLBACK, after, proven, raw_digest(grabbed)
+    # Clicky's own windows are really in the grab, and the change check no longer retakes when they
+    # move: so each one is also covered where it was after the grab, and everywhere between the two.
+    return (look, mask.fallback(grabbed, origin, look, _own_boxes(before.tree, after.tree)), check.FALLBACK,
+            after, proven, raw_digest(grabbed))
 
 
 NOTE_TOO_SLOW = "Looking at the screen took too long, so no screenshot was sent."
@@ -460,7 +498,7 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
             progress.go("pixels")
             the_look, image, path, after, proven, digest = await _off_loop(
                 _paint, src, disp, before, helper, boxes, origin, size)
-            if fingerprint(before.tree) == fingerprint(after.tree) and before.active == after.active:
+            if _same_screen(before, after):
                 break
             if retakes >= 1:
                 logger.info("privacy: the windows changed twice during the look: all black")

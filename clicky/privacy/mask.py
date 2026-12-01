@@ -26,7 +26,7 @@ sends anything or logs what a window shows. The output always starts black:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from PIL import Image, ImageDraw
 
@@ -85,8 +85,10 @@ def _control_rects(v: check.Verdict, origin: tuple[int, int]) -> list[tuple[int,
     return out
 
 
-def fallback(grab: Image.Image, origin: tuple[int, int], look: check.Look) -> Image.Image:
-    """The screen grab masked by the subtraction rule (any stacking)."""
+def fallback(grab: Image.Image, origin: tuple[int, int], look: check.Look,
+             extra_black: Sequence[tuple[int, int, int, int]] = ()) -> Image.Image:
+    """The screen grab masked by the subtraction rule (any stacking). `extra_black`: more boxes
+    (x, y, w, h in desktop pixels) that are always black, e.g. where Clicky's own windows moved to."""
     out = Image.new("RGB", grab.size, BLACK)
     if look.all_black:
         return out
@@ -100,6 +102,8 @@ def fallback(grab: Image.Image, origin: tuple[int, int], look: check.Look) -> Im
     for v in painted(look):
         for rect in _control_rects(v, origin):
             _fill(draw, rect, 0)
+    for box in extra_black:
+        _fill(draw, _rect(box, origin), 0)
     out.paste(grab.convert("RGB"), (0, 0), mask)
     return out
 
