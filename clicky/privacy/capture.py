@@ -60,6 +60,7 @@ class OcrResult:
     image: Image.Image | None = None  # with the check's blackouts (None: unchanged)
     private: dict[int, str] = field(default_factory=dict)  # frame id → why it turned out private
     unseen: frozenset[int] = frozenset()  # unread-inside windows with nothing visible to check
+    spots: int = 0  # blackout boxes the OCR check painted (for the log line only)
 
 
 def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
@@ -69,7 +70,7 @@ def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
         logger.warning("privacy: the OCR check failed: %s", exc)
         return OcrResult(False, str(exc))
     return OcrResult(True, image=found.image if found.blacked else None, private=found.private,
-                     unseen=found.unseen)
+                     unseen=found.unseen, spots=found.spots)
 
 
 # The OCR step and its stop. Module constants that only tests replace (like S56): production always uses
@@ -77,6 +78,8 @@ def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
 # off: it kills the tesseract (S29), returns at once and never raises.
 OCR_CHECK: Callable[[Image.Image, check.Look], OcrResult] = ocr_check
 OCR_STOP: Callable[[], None] = ocr.stop
+BLACK_GREY_MAX = 8  # a pixel this dark (grey 0-8) counts as black in the log's share
+BLACK_MAP_STEP = 8  # the log's black map is this many times smaller than the image
 OCR_SPARE_S = 0.5  # OCR ends this long before the look's limit, leaving time to black what it didn't reach
 
 
@@ -132,6 +135,8 @@ class Shot:
     raw_digest: bytes | None = field(default=None, repr=False)  # of the raw pixels masked (SP9 seam)
     boxes: tuple | None = field(default=None, repr=False)  # the target window's box list (record_boxes)
     unseen: frozenset[int] = frozenset()  # unread-inside windows the OCR check had no pixel of
+    black_map: tuple[bytes, int, int] | None = field(default=None, repr=False)  # 1/8-size black map; log only
+    box_counts: tuple[int, int, int] = (0, 0, 0)  # blackout boxes: (windows, controls, OCR); log only
 
     @property
     def sendable(self) -> bool:
@@ -160,6 +165,28 @@ class Shot:
     def crop(self, box: tuple[int, int, int, int]) -> gate.ClearedPixels:
         return gate.crop(self.pixels, box)
 
+    def _log_sent(self, box: tuple[int, int, int, int], data: gate.ClearedImage) -> None:
+        """One log line per image that leaves: the share of near-black pixels, the number of blackout boxes
+        (windows, controls, OCR spots) and the sent size. Numbers only: no image data, no screen text,
+        nothing saved. Any error is swallowed: this can never stop a send."""
+        try:
+            if self.black_map is None:
+                return
+            x, y, w, h = (int(v) for v in box)
+            ox, oy = self.pixels.origin
+            f = BLACK_MAP_STEP
+            raw, mw, mh = self.black_map
+            left, top = (x - ox) // f, (y - oy) // f
+            part = Image.frombytes("L", (mw, mh), raw).crop(
+                (left, top, (x - ox + max(1, w)) // f + 1, (y - oy + max(1, h)) // f + 1))
+            share = 100.0 * sum(part.getdata()) / (255.0 * max(1, part.width * part.height))
+            windows, controls, spots = self.box_counts
+            logger.info("privacy: sent image: black %.1f%%, %d box(es) (%d window, %d control, %d OCR), "
+                        "%dx%d", share, windows + controls + spots, windows, controls, spots,
+                        data.width, data.height)
+        except Exception as exc:  # noqa: BLE001 - a diagnostic never stops a send
+            logger.debug("privacy: the sent-image log line failed: %s", type(exc).__name__)
+
     def screens(self, primary_index: int | None = None, jpeg_quality: int = 75,
                 max_long_side: int = 1600) -> list[CapturedScreen]:
         """Every monitor as an encoded cleared image, or [] when this look may not be sent."""
@@ -169,6 +196,7 @@ class Shot:
                                jpeg_quality, max_long_side)
             if data is None:
                 return []
+            self._log_sent((monitor.x, monitor.y, monitor.width, monitor.height), data)
             out.append(CapturedScreen(monitor, data, data.width, data.height, monitor.index == primary_index))
         return out
 
@@ -179,6 +207,7 @@ class Shot:
         data = gate.encode(self.crop((int(x), int(y), width, height)), jpeg_quality, max_long_side)
         if data is None:
             return None
+        self._log_sent((int(x), int(y), width, height), data)
         return CapturedScreen(MonitorInfo(1, int(x), int(y), width, height), data, data.width, data.height,
                               is_primary_focus=True, is_user_region=True)
 
@@ -423,6 +452,16 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     progress.stage = "after ocr"
     if read.image is not None:
         image = read.image
+    try:  # the log's black-or-not map (255 = black): no screen content in it, and never stops a send
+        step = BLACK_MAP_STEP
+        small = image.convert("L").resize((max(1, image.width // step), max(1, image.height // step)),
+                                          Image.Resampling.NEAREST)
+        flat = small.point([255 if v <= BLACK_GREY_MAX else 0 for v in range(256)])
+        black_map = (flat.tobytes(), flat.width, flat.height)
+    except Exception:  # noqa: BLE001 - the log only
+        black_map = None
+    counts = (sum(1 for v in the_look.verdicts if mask.blacked(v)),  # for the log line only
+              sum(len(v.hidden_boxes) for v in the_look.verdicts), read.spots)
     if read.private:  # private only ever tightens
         the_look = replace(the_look, verdicts=tuple(
             replace(v, verdict=check.PRIVATE, category=read.private[v.frame_id]) if v.frame_id in read.private
@@ -442,7 +481,8 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     logger.info("privacy: look: %d window(s), path %s, %d retake(s), %s, %.2f s", len(the_look.verdicts), path,
                 retakes, "sendable" if read.ok else "not sendable", seconds)
     return Shot(gate.from_mask(image, origin, read.ok), list(monitors), the_look, path, tuple(notes), hidden,
-                seconds, read.why, retakes, proven, digest, unseen=read.unseen)
+                seconds, read.why, retakes, proven, digest, unseen=read.unseen, black_map=black_map,
+                box_counts=counts)
 
 
 # ---------------------------------------------------------------------------------------------------

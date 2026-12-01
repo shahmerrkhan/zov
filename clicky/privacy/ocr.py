@@ -721,6 +721,7 @@ class Screen:
     private: dict[int, str]  # frame id → why that window turned out private
     unseen: frozenset[int]  # unread-inside windows with no visible pixel: nothing was checked for them
     blacked: bool  # something was blacked here
+    spots: int = 0  # how many blackout boxes this check painted (a whole window counts as one); for the log
 
 
 def _visible(look: check.Look, index: int, size: tuple[int, int]) -> Image.Image:
@@ -748,7 +749,7 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
     out = image.convert("RGB").copy()
     private: dict[int, str] = {}
     unseen: set[int] = set()
-    done, late, blacked = 0, False, False
+    done, late, blacked, painted_spots = 0, False, False, 0
     for index in reversed(range(len(look.verdicts))):
         v = look.verdicts[index]
         if look.all_black or v not in mask.painted(look):
@@ -779,8 +780,9 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
             if box[2] > box[0] and box[3] > box[1]:
                 out.paste(mask.BLACK, (area[0] + box[0], area[1] + box[1]), part.crop(box).convert("1"))
                 blacked = True
+                painted_spots += 1
         if why:
             private[v.frame_id] = why
     if late and not done:
         raise OutOfTime("no window was read in time")
-    return Screen(out, private, frozenset(unseen), blacked)
+    return Screen(out, private, frozenset(unseen), blacked, painted_spots)
