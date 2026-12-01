@@ -453,3 +453,107 @@ def _draw(latex: str, px: float, color: str, scale: float) -> Picture | None:
         data = io.BytesIO()
         fig.savefig(data, format="png", dpi=dpi, transparent=True)
     return Picture(data.getvalue(), round(wide / scale), round(high / scale), scale)
+
+
+# --- breaking a wide equation over several lines ---------------------------------------------------------
+
+# a command that is itself an operator or relation: a "-" or "+" right after it is a sign, not a minus
+_OPERATOR_COMMANDS = frozenset(
+    ("times", "cdot", "pm", "mp", "approx", "div", "leq", "geq", "le", "ge", "neq", "ne", "to",
+     "rightarrow", "leftarrow", "equiv", "sim", "propto", "ast", "star")
+)
+_OPEN_GROUPS = {"(": ")", "[": "]"}
+
+
+def _break_points(latex: str) -> tuple[list[int], list[int]]:
+    """(equals, signs): where `latex` may be cut, as indexes of the "=" / "+" / "-" itself. Only at the top
+    level: never inside braces, brackets or parentheses, a \\left...\\right pair, or right after ^ or _, and
+    never at a sign that is a sign (start of the equation, after another operator, after an opening bracket)."""
+    equals: list[int] = []
+    signs: list[int] = []
+    depth = 0
+    last = ""  # the last significant thing before this point: a character, or a command's name
+    i, n = 0, len(latex)
+    while i < n:
+        c = latex[i]
+        if c == "\\":
+            j = i + 1
+            while j < n and latex[j].isalpha():
+                j += 1
+            name = latex[i + 1 : j] if j > i + 1 else latex[i + 1 : i + 2]
+            if j == i + 1:
+                j = min(n, i + 2)
+            if name == "left":
+                depth += 1
+            elif name == "right":
+                depth = max(0, depth - 1)
+            last = name if name in _OPERATOR_COMMANDS else "\\"
+            i = j
+            if name in ("left", "right") and i < n and latex[i] not in "\\ ":
+                i += 1  # the delimiter that follows
+            continue
+        if c.isspace():
+            i += 1
+            continue
+        if c in "{([":
+            depth += 1
+        elif c in "})]":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if c == "=" and last and last not in "=!<>:":
+                equals.append(i)
+            elif c in "+-" and last and last not in _OPERATOR_COMMANDS and last not in "=+-*/^_({[,&<>:|":
+                signs.append(i)
+        last = c
+        i += 1
+    return equals, signs
+
+
+def split_latex(latex: str, width_of, max_w: float) -> list[str]:
+    """The equation cut into lines that each draw at most `max_w` px wide, at an "=" first and then, for a
+    line still too wide, at a "+" or "-". A cut line after the first starts with the sign it was cut at.
+    `width_of(piece)` is the drawn width in px (None: it can't be drawn). A piece with no place to cut that
+    is still too wide is returned whole (the caller scales it down). One piece when it all fits."""
+    latex = str(latex).strip()
+
+    def too_wide(piece: str) -> bool:
+        w = width_of(piece)
+        return w is not None and w > max_w
+
+    if not too_wide(latex):
+        return [latex]
+
+    def cut(piece: str, points: list[int]) -> list[str]:
+        out, start = [], 0
+        for p in points:
+            out.append(piece[start:p].strip())
+            start = p
+        out.append(piece[start:].strip())
+        return [s for s in out if s]
+
+    def pack(segments: list[str]) -> list[str]:
+        lines: list[str] = []
+        for seg in segments:
+            if lines and not too_wide(lines[-1] + " " + seg):
+                lines[-1] = lines[-1] + " " + seg
+            else:
+                lines.append(seg)
+        return lines
+
+    equals, _ = _break_points(latex)
+    lines = pack(cut(latex, equals)) if equals else [latex]
+    result: list[str] = []
+    for line in lines:
+        if not too_wide(line):
+            result.append(line)
+            continue
+        _, signs = _break_points(line)
+        if not signs:
+            result.append(line)
+            continue
+        parts = pack(cut(line, signs))
+        if result and not too_wide(result[-1] + " " + parts[0]):
+            result[-1] = result[-1] + " " + parts.pop(0)  # a short left side stays with the first piece
+        # a line that begins with a sign gets an empty left side, so the sign is spaced as an operator
+        result.extend(("{}" + p if p[0] in "+-" else p) for p in parts)
+    return result

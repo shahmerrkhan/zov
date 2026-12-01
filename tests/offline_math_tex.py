@@ -1,6 +1,6 @@
 """Typeset math (Vision): a solution, a fix or any answer with $...$ math is drawn as equation pictures in the bubble;
 the voice, the memory and the follow-up context get readable plain text; unparseable math falls back to text;
-wide equations scroll sideways and tall answers up and down; short answers and chat are unchanged; the switch
+wide equations break over several lines (no sideways scroll) and tall answers scroll up and down; short answers and chat are unchanged; the switch
 turns it off. Fake model only: no screen grabs, no network, nothing typed."""
 import asyncio
 import logging
@@ -257,14 +257,12 @@ check("d. ...and no wrapped prose line is wider than the answer area", b._label.
       and all(metrics.horizontalAdvance(re.sub(r"<[^>]*>", "", l).replace("&nbsp;", " ")) <= RB.WRAP_WIDTH for l in lines),
       [metrics.horizontalAdvance(re.sub(r"<[^>]*>", "", l)) for l in lines])
 
-# e. a wide equation scrolls sideways
+# e. a wide equation breaks over several lines (no sideways scroll)
 wide = "$E = " + " + ".join([r"\frac{1}{2} m v^2"] * 14) + "$"
 b = fresh(); b.set_text(f"energy:\n{wide}\nthe end"); settle(b)
 hb = b._scroll.horizontalScrollBar()
-check("e. a wide equation keeps its full width (the label is wider than the answer area)", b._label.width() > b._scroll.viewport().width() + 100, (b._label.width(), b._scroll.viewport().width()))
-check("e. ...the sideways bar is there and can reach the right end", hb.isVisible() and hb.maximum() >= b._label.width() - b._scroll.viewport().width() - 2, (hb.isVisible(), hb.maximum()))
-hb.setValue(hb.maximum()); settle(b)
-check("e. scrolled right, the end of the equation is in view (nothing cut off)", hb.value() + b._scroll.viewport().width() >= b._label.width() - 2, (hb.value(), b._label.width()))
+check("e. a wide equation never makes the label wider than the answer area", b._label.width() <= b._scroll.viewport().width(), (b._label.width(), b._scroll.viewport().width()))
+check("e. ...it is broken into several pictures and there is no sideways bar", b._label.text().count("<img") >= 3 and not hb.isVisible() and hb.maximum() == 0, (b._label.text().count("<img"), hb.isVisible()))
 check("e. the card itself stays 600 px wide", b._card.width() == 600, b._card.width())
 check("e. prose next to a wide equation still wraps at the normal width", all(metrics.horizontalAdvance(re.sub(r"<[^>]*>", "", l)) <= RB.WRAP_WIDTH for l in b._label.text().split("<br>") if "<img" not in l))
 check("e. text() is readable with no pictures or dollars", clean(b.text()) and "1/2" in b.text(), b.text()[:60])
@@ -288,7 +286,7 @@ settings.bubble_max_width = 760; settings.bubble_max_height = old[0]
 b = fresh(); b.set_text("sure."); settle(b)
 check("e. config: a wider max width gives a wider card and text area", b._card.width() == 760 and b._label.width() == 760 - 26 - 14, (b._card.width(), b._label.width()))
 b.set_text(f"energy: {wide}"); settle(b)
-check("e. config: the wide equation needs less scrolling in the wider card", b._scroll.horizontalScrollBar().maximum() < 700 and b._label.width() > b._scroll.viewport().width(), b._scroll.horizontalScrollBar().maximum())
+check("e. config: the wide equation breaks to the wider card, still no sideways bar", b._label.width() <= b._scroll.viewport().width() and b._scroll.horizontalScrollBar().maximum() == 0, b._label.width())
 settings.bubble_max_height, settings.bubble_max_width = old
 
 # b. unparseable in the bubble

@@ -55,6 +55,57 @@ def wrap_width() -> int:
     return text_area_width() - SCROLLBAR_ALLOWANCE
 
 
+def _cut_to_width(word: str, metrics, width: int) -> list[str]:
+    """A word wider than `width` cut into pieces that each fit (characters, so combining marks stay put)."""
+    pieces: list[str] = []
+    current = ""
+    for ch in word:
+        if current and metrics.horizontalAdvance(current + ch) > width:
+            pieces.append(current)
+            current = ""
+        current += ch
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _word_items(word: str, metrics, width: int) -> list[tuple]:
+    """Layout items for one unbroken word: itself, or (when wider than the card) line-sized pieces."""
+    w = metrics.horizontalAdvance(word)
+    if w <= width:
+        return [("word", word, w)]
+    items: list[tuple] = []
+    for number, piece in enumerate(_cut_to_width(word, metrics, width)):
+        if number:
+            items.append(("nl",))
+        items.append(("word", piece, metrics.horizontalAdvance(piece)))
+    return items
+
+
+def break_long_words(text: str, metrics, width: int) -> str:
+    """The text with a zero-width space inside every unbroken run wider than `width`, so a label wraps it
+    there. Text that has no such run comes back unchanged."""
+    if not text or max((len(w) for w in text.split()), default=0) < 8:
+        return text
+
+    def fix(match) -> str:
+        word = match.group(0)
+        if metrics.horizontalAdvance(word) <= width:
+            return word
+        return "\u200b".join(_cut_to_width(word, metrics, width))
+
+    return re.sub(r"\S+", fix, text)
+
+
+def _picture_tag(picture, width: int) -> str:
+    """The <img> for an equation picture, scaled down (same proportions) when wider than `width`."""
+    w, h = picture.width, picture.height
+    if w > width:
+        w, h = width, max(1, round(h * width / w))
+    src = "data:image/png;base64," + base64.b64encode(picture.png).decode("ascii")
+    return f'<img src="{src}" width="{w}" height="{h}" style="vertical-align:middle">'
+
+
 def max_text_height() -> int:
     """The answer area grows to this (BUBBLE_MAX_HEIGHT from config), then scrolls up and down."""
     return int(settings.bubble_max_height)
@@ -340,7 +391,7 @@ class ResponseBubble(QWidget):
         self._scroll.setWidgetResizable(False)  # auto size; switched on after a manual resize
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)  # only a wide equation needs it
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # everything flows downward
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._scroll.setMaximumHeight(max_text_height())
         self._scroll.setMaximumWidth(max_w + 14)
@@ -601,7 +652,8 @@ class ResponseBubble(QWidget):
             self._rich = False
             self._label.setTextFormat(Qt.TextFormat.PlainText)
             self._label.setWordWrap(True)
-        self._label.setText(text)
+        self._plain = text  # what text() gives back; the label may hold break marks inside very long words
+        self._label.setText(break_long_words(text, self._label.fontMetrics(), wrap_width()))
         self._unlock_label()
         if not self._user_sized:
             # Auto size: the text gets the fixed width and the exact height that
@@ -640,22 +692,37 @@ class ResponseBubble(QWidget):
                 picture = math_tex.render(piece.value, px, color, scale)
                 if picture is None:
                     word = math_tex.latex_to_plain(piece.value)
-                    items.append(("word", word, metrics.horizontalAdvance(word)))
+                    items.extend(_word_items(word, metrics, wrap_w))
                     continue
                 drawn += 1
-                src = "data:image/png;base64," + base64.b64encode(picture.png).decode("ascii")
-                tag = (
-                    f'<img src="{src}" width="{picture.width}" height="{picture.height}" '
-                    'style="vertical-align:middle">'
-                )
-                items.append(("img", tag, picture.width))
+                if picture.width > wrap_w:
+                    # wider than the card: one picture per line, cut at an = sign or a + or - sign
+                    def width_of(latex: str) -> int | None:
+                        one = math_tex.render(latex, px, color, scale)
+                        return None if one is None else one.width
+
+                    pictures = []
+                    for line in math_tex.split_latex(piece.value, width_of, wrap_w):
+                        one = math_tex.render(line, px, color, scale)
+                        if one is None:
+                            pictures = [picture]
+                            break
+                        pictures.append(one)
+                else:
+                    pictures = [picture]
+                for number, one in enumerate(pictures):
+                    if number:
+                        items.append(("nl",))
+                    items.append(("img", _picture_tag(one, wrap_w), min(one.width, wrap_w)))
                 continue
             for line_number, line in enumerate(piece.value.split("\n")):
                 if line_number:
                     items.append(("nl",))
                 for token in re.findall(r"\s+|\S+", line):
-                    kind = "space" if token.isspace() else "word"
-                    items.append((kind, token, metrics.horizontalAdvance(token)))
+                    if token.isspace():
+                        items.append(("space", token, metrics.horizontalAdvance(token)))
+                    else:
+                        items.extend(_word_items(token, metrics, wrap_w))
         if not drawn:
             return None
 
@@ -690,7 +757,7 @@ class ResponseBubble(QWidget):
                 at_start = False
         lines.append((parts, width))
         body = "<br>".join("".join(p) or "&nbsp;" for p, _ in lines)
-        return f'<div style="white-space:pre">{body}</div>', math_tex.to_plain(text), max(w for _, w in lines)
+        return f'<div style="white-space:pre">{body}</div>', math_tex.to_plain(text), min(max(w for _, w in lines), wrap_w)
 
     def _show_math(self, markup: str, plain: str, widest: int) -> None:
         self._rich = True
@@ -700,15 +767,13 @@ class ResponseBubble(QWidget):
         self._label.setText(markup)
         self._unlock_label()
         wrap_w = wrap_width()
-        label_w = max(wrap_w, widest)
+        label_w = wrap_w  # never wider than the card: nothing scrolls sideways
         self._label.setFixedSize(label_w, 1)
         label_h = max(self._label.sizeHint().height(), 1)
         self._label.setFixedSize(label_w, label_h)
         if not self._user_sized:
             viewport_w = wrap_w + SCROLLBAR_ALLOWANCE
-            sideways = label_w > viewport_w  # a wide equation: the sideways bar takes room below
-            bar = self._scroll.horizontalScrollBar().sizeHint().height() + 2 if sideways else 0
-            self._set_text_area(viewport_w, min(label_h + 4 + bar, max_text_height()))
+            self._set_text_area(viewport_w, min(label_h + 4, max_text_height()))
             self._refit()
 
     def set_footer(self, html: str) -> None:
@@ -882,7 +947,7 @@ class ResponseBubble(QWidget):
         """The answer text shown (the thinking dots: THINKING_SENTINEL)."""
         if self._stack.currentIndex() == self._thinking_index:
             return THINKING_SENTINEL
-        return self._plain if self._rich else self._label.text()
+        return self._plain
 
     def footer(self) -> str:
         return self._footer.text()
