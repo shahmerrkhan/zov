@@ -61,6 +61,7 @@ from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
 from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
 from .llm.search_query import write_search_query
 from .llm import spoken as speech_text
+from .privacy import capture as privacy_capture
 from .privacy.capture import Screens, Shot, check_target, cleared_closeup, cleared_region, cleared_screens
 from .screen.capture import CapturedScreen, clip_to_desktop
 from .screen.monitors import enumerate_monitors, find_monitor_at_global_point
@@ -159,6 +160,7 @@ VOICE_WORK_DIR = Path.home() / ".cache" / "clicky" / "voice"
 _SAME_ESC_S = 0.5  # the bar's Esc and the keyboard reader's Esc arrive within this of each other
 WARM_AGAIN_S = 30.0  # no second Gemini warm-up within this many seconds
 PLACE_SHOT_LONG_SIDE = 1280  # the where-to-type screenshot's longer side, in pixels (Vision: 1600)
+CHECKING_LINE = "checking the screen…"  # the bubble while a typed Vision question's privacy check runs
 PLACE_SHOT_QUALITY = 75
 HIDE_FOR_LOOK_S = 0.15  # after hiding Clicky's windows for a look: the compositor drops them in this time
 SENDING_KINDS = (EMAIL, CHAT, CODE)  # apps where typed text still has to be sent by the user
@@ -353,6 +355,7 @@ class CompanionStateMachine(QObject):
         # The search query of the next step Zov just offered (a model-written query). It lives for the next
         # question only: a clear "yes" then runs exactly one search; anything else drops it.
         self._offer: gate.GateText | None = None
+        self._bubble_early = False  # the typed Vision bubble already came up when the pixels were taken
         # Background tasks (tasks.py): long drafts written while the user works, typed once they pause.
         self._tasks = BackgroundTasks(
             self._write_background, self._deliver_background, self._foreground_free, self._announce_background,
@@ -1108,6 +1111,7 @@ class CompanionStateMachine(QObject):
         route_note: str | None = None
         screen_note = ""
         length_check: asyncio.Task | None = None
+        route_task: asyncio.Future | None = None
         speech = self._new_spoken_answer() if voice is not None else None
         speak = voice is None and parsed_prompt.speak
         question = parsed_prompt.question
@@ -1144,10 +1148,19 @@ class CompanionStateMachine(QObject):
                 screens = voice.screens
             else:
                 shot_started = time.monotonic()
+                if settings.answer_shapes_on and self._client() is not None:
+                    # The route picker reads the question words only (never the screen), so it runs
+                    # alongside the screen check; the screenshot still waits for that check to pass.
+                    route_task = asyncio.ensure_future(answer_shape.pick_route(
+                        self._client(), settings.gemini_fast_model, _said(question), parsed_prompt.strong))
+                self._bubble_early = False
                 try:
                     screens = await self._capture_without_clicky(region, primary_index)
                 finally:
-                    self._overlay.show_bubble()  # typed: the "…" bubble comes after the screenshot
+                    if self._bubble_early:
+                        show("…")  # the check is over: the bubble stops saying it is checking
+                    else:
+                        self._overlay.show_bubble()  # no early show (timed out, or a fake capture)
                 logger.info("vision: %d screenshot(s), %d KB, taken in %.2f s", len(screens),
                             sum(len(s.image_data) for s in screens) // 1024, time.monotonic() - shot_started)
             screen_note = getattr(screens, "note", "")
@@ -1169,7 +1182,9 @@ class CompanionStateMachine(QObject):
                 length_note = decision.note or None
                 show("…")
             route = answer_shape.Route(strong=parsed_prompt.strong)
-            if settings.answer_shapes_on and self._client() is not None:
+            if route_task is not None:
+                route = await route_task
+            elif settings.answer_shapes_on and self._client() is not None:
                 route = await answer_shape.pick_route(
                     self._client(), settings.gemini_fast_model, _said(question), parsed_prompt.strong
                 )
@@ -1281,6 +1296,8 @@ class CompanionStateMachine(QObject):
         finally:
             if length_check is not None and not length_check.done():
                 length_check.cancel()
+            if route_task is not None and not route_task.done():
+                route_task.cancel()
 
     # --- writing pipeline -----------------------------------------------------
 
@@ -1917,22 +1934,43 @@ class CompanionStateMachine(QObject):
         answer bubble or the Unhide pill in it. Usually neither is on screen (the bubble is shown
         after the shot), so it's taken at once; otherwise they're hidden first and come back after."""
 
-        async def shot() -> list[CapturedScreen]:
-            if region is not None and not region.isEmpty():
-                screen = await asyncio.to_thread(
-                    cleared_region, region.x(), region.y(), region.width(), region.height()
-                )
-                return _noted([screen] if screen else [], screen.note)
-            return await asyncio.to_thread(cleared_screens, primary_index)
+        loop = asyncio.get_running_loop()
+        live = [True]
+
+        def checking(bring_back: bool) -> None:
+            """The final pixels are taken (the look calls this from its own thread, so it comes by the
+            loop): the bubble says it is checking the screen while the privacy check runs. Nothing reads
+            the screen after this, so the bubble is never in the picture."""
+            if not live[0]:
+                return
+            self._overlay.update_bubble_text(CHECKING_LINE)
+            if bring_back:
+                self._overlay.restore_bubble()
+            else:
+                self._overlay.show_bubble()
+            self._bubble_early = True
+
+        async def shot(bring_back: bool) -> list[CapturedScreen]:
+            token = privacy_capture.PIXELS_TAKEN.set(lambda: loop.call_soon_threadsafe(checking, bring_back))
+            try:
+                if region is not None and not region.isEmpty():
+                    screen = await asyncio.to_thread(
+                        cleared_region, region.x(), region.y(), region.width(), region.height()
+                    )
+                    return _noted([screen] if screen else [], screen.note)
+                return await asyncio.to_thread(cleared_screens, primary_index)
+            finally:
+                live[0] = False
+                privacy_capture.PIXELS_TAKEN.reset(token)
 
         if not self._overlay.answer_on_screen():
             # The input bar just closed (Enter): let the compositor drop it first.
             await asyncio.sleep(self._overlay.wait_before_shot_s())
-            return await shot()
+            return await shot(False)
         self._overlay.hide_bubble()
         try:
             await asyncio.sleep(0.15)  # let the compositor drop Clicky's windows
-            return await shot()
+            return await shot(True)
         finally:
             self._overlay.restore_bubble()
 

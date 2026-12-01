@@ -27,6 +27,7 @@ encoded, stored, logged or sent. Nothing here logs titles or screen text.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import threading
@@ -366,6 +367,37 @@ def _close_quietly(closer: Callable[[], object]) -> None:
 @dataclass
 class _Progress:
     stage: str = "start"  # local log only: the step a cut-off look was in
+    since: float = field(default_factory=time.monotonic)
+    spent: dict[str, float] = field(default_factory=dict)  # stage -> seconds (a retaken stage adds up)
+
+    def go(self, stage: str) -> None:
+        """Close the current stage's clock and start the next one."""
+        now = time.monotonic()
+        if self.stage != "start":
+            self.spent[self.stage] = self.spent.get(self.stage, 0.0) + now - self.since
+        self.stage, self.since = stage, now
+
+    def line(self) -> str:
+        """Seconds per stage, for the log: stage names and numbers only."""
+        return ", ".join(f"{name} {secs:.2f} s" for name, secs in self.spent.items()) or "no stage finished"
+
+
+# The one thing that may happen the moment the final pixels are taken (the OCR check still to run): the
+# state machine shows its "checking the screen…" bubble then. A ContextVar so the capture calls keep their
+# signatures; it is read once by the look it was set for. It runs after the last pixel read (a retake is
+# over by then), so what it shows can never be in the image. Its failure never stops a look.
+PIXELS_TAKEN: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "clicky_pixels_taken", default=None)
+
+
+def _pixels_taken() -> None:
+    hook = PIXELS_TAKEN.get()
+    if hook is None:
+        return
+    try:
+        hook()
+    except Exception:  # noqa: BLE001 - the hook is cosmetic: the look goes on
+        logger.debug("privacy: the pixels-taken hook failed")
 
 
 async def look(sources: Sources | None = None, limit_s: float | None = None) -> Shot:
@@ -379,7 +411,7 @@ async def look(sources: Sources | None = None, limit_s: float | None = None) -> 
     progress = _Progress()
     try:
         async with asyncio.timeout(limit):
-            progress.stage = "monitors"
+            progress.go("monitors")
             monitors = list(await _off_loop(src.monitors) or ())
             if not monitors:
                 raise RuntimeError("no monitors")
@@ -390,7 +422,10 @@ async def look(sources: Sources | None = None, limit_s: float | None = None) -> 
                 OCR_STOP()
             except Exception:  # noqa: BLE001 - the look still ends, sending nothing
                 logger.warning("privacy: stopping the OCR check failed")
-        logger.warning("privacy: the look ran past %.1f s (%s): nothing is sent", limit, progress.stage)
+        stage = progress.stage
+        progress.go("end")
+        logger.warning("privacy: the look ran past %.1f s (%s): nothing is sent", limit, stage)
+        logger.info("privacy: look stages: %s", progress.line())
         box = _desktop_box(monitors) if monitors else (0, 0, 1, 1)
         black = Image.new("RGB", (box[2], box[3]), mask.BLACK)
         return Shot(gate.from_mask(black, (box[0], box[1]), False), monitors, check.Look(all_black=True),
@@ -402,23 +437,23 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     box = _desktop_box(monitors)
     origin, size = (box[0], box[1]), (box[2], box[3])
     boxes = [(m.x, m.y, m.width, m.height) for m in monitors]
-    progress.stage = "display"
+    progress.go("display")
     disp = await _off_loop(src.open_display)
     retakes, notes = 0, []
     cut_off = False
     try:
         while True:
-            progress.stage = "windows"
+            progress.go("windows")
             before = await _off_loop(_read_x, src, disp)
             helper: object = None
             pid = _pid_of(before.tree, before.active)
             if pid is not None:
-                progress.stage = "accessibility"
+                progress.go("accessibility")
                 try:
                     helper = await asyncio.wait_for(src.helper(pid), HELPER_LIMIT_S)
                 except Exception:  # noqa: BLE001 - not read: the active window stays inside_unread
                     helper = None
-            progress.stage = "pixels"
+            progress.go("pixels")
             the_look, image, path, after, proven, digest = await _off_loop(
                 _paint, src, disp, before, helper, boxes, origin, size)
             if fingerprint(before.tree) == fingerprint(after.tree) and before.active == after.active:
@@ -444,12 +479,13 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     if the_look.all_black and before.tree is None:
         notes.append(NOTE_NO_TREE)
     the_look = replace(the_look, origin=origin, deadline=started + limit - OCR_SPARE_S)
-    progress.stage = "ocr"
+    _pixels_taken()  # the final pixels are in: nothing reads the screen again for this look
+    progress.go("ocr")
     try:
         read = await _off_loop(OCR_CHECK, image, the_look)
     except Exception:  # noqa: BLE001 - an OCR failure: no screenshot leaves (N2)
         read = OcrResult(False, "the OCR check raised")
-    progress.stage = "after ocr"
+    progress.go("after ocr")
     if read.image is not None:
         image = read.image
     try:  # the log's black-or-not map (255 = black): no screen content in it, and never stops a send
@@ -469,7 +505,9 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     hidden = read.image is not None or mask.anything_hidden(the_look)
     if hidden and NOTE_RACE not in notes and NOTE_NO_TREE not in notes:
         notes.append(NOTE_HIDDEN)
+    progress.go("end")
     seconds = time.monotonic() - started
+    logger.info("privacy: look stages: %s, total %.2f s", progress.line(), seconds)
     if seconds > limit:  # finished, but late: the same as cut off (whatever OCR said)
         raise TimeoutError
     if not read.ok:

@@ -694,21 +694,22 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser: bool) -> Region:
-    """`check_region`, or the window's last answer when its size and every pixel are the same."""
+def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser: bool) -> tuple[Region, bool]:
+    """(`check_region`, or the window's last answer when its size and every pixel are the same; and
+    whether it came from the cache)."""
     key = (pixels.size, browser, hashlib.blake2b(pixels.tobytes()).digest())
     with _cache_lock:
         kept = _cache.get(frame_id)
         if kept is not None and kept[0] == key:
             _cache.move_to_end(frame_id)
-            return kept[1]
+            return kept[1], True
     found = check_region(pixels, deadline, browser)  # a failure raises and keeps nothing
     with _cache_lock:
         _cache[frame_id] = (key, found)
         _cache.move_to_end(frame_id)
         while len(_cache) > CACHE_WINDOWS:
             _cache.popitem(last=False)
-    return found
+    return found, False
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -749,6 +750,28 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
     out = image.convert("RGB").copy()
     private: dict[int, str] = {}
     unseen: set[int] = set()
+    started = time.monotonic()
+    times: list[tuple[int, int, int, float, str]] = []  # (frame id, width, height, seconds, how): numbers only
+    try:
+        return _check_windows(image, look, deadline, out, private, unseen, times)
+    finally:
+        _log_windows(times, time.monotonic() - started)
+
+
+def _log_windows(times: list[tuple[int, int, int, float, str]], total: float) -> None:
+    """The timing lines of one OCR check: numbers and a how-word only, never screen text."""
+    for frame_id, width, height, seconds, how in times:
+        logger.info("privacy: ocr window: id %d, %dx%d px, %.2f s, %s", frame_id, width, height, seconds, how)
+    if times:
+        frame_id, width, height, seconds, how = max(times, key=lambda t: t[3])
+        logger.info("privacy: ocr timing: %d window(s), slowest id %d (%dx%d px, %.2f s, %s), total %.2f s",
+                    len(times), frame_id, width, height, seconds, how, total)
+    else:
+        logger.info("privacy: ocr timing: no window to read, total %.2f s", total)
+
+
+def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: Image.Image,
+                   private: dict[int, str], unseen: set[int], times: list) -> Screen:
     done, late, blacked, painted_spots = 0, False, False, 0
     for index in reversed(range(len(look.verdicts))):
         v = look.verdicts[index]
@@ -764,13 +787,17 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
         pixels = Image.new("RGB", part.size, "white")
         pixels.paste(image.crop(area), (0, 0), part)
         unread = v.verdict == check.INSIDE_UNREAD
+        began = time.monotonic()
         try:  # an unchanged window is answered from the cache, even once time has run out
-            found = _cached_region(v.frame_id, pixels, 0.0 if late else deadline,
-                                   v.app_class.lower() in BROWSER_CLASSES)
+            found, cached = _cached_region(v.frame_id, pixels, 0.0 if late else deadline,
+                                           v.app_class.lower() in BROWSER_CLASSES)
             done += 1
+            how = "cached" if cached else "read"
         except OutOfTime:
             late = True
+            how = "out of time"
             found = Region(((0, 0, *part.size),), "not read in time" if unread else "")
+        times.append((v.frame_id, part.width, part.height, time.monotonic() - began, how))
         why = found.strong
         if found.rules and not why:
             logger.info("privacy: ocr: parts of a window blacked: %s", ", ".join(found.rules))
