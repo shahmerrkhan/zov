@@ -245,7 +245,7 @@ def typed(text, router=None, gem=None, search=None, speak=False, memory_clear=Tr
 r = typed(PHYS_Q)
 sysp = r.calls[0][1]
 check("a. the system prompt asks for the shapes, with the worked-solution recipe",
-      "answer shapes." in sysp and "given values with their units" in sysp and "each step with the numbers put in" in sysp and "final answer" in sysp)
+      "answer shapes." in sysp and "step by step" in sysp and "what we're doing and why" in sysp and "then the math for that step" in sysp and "final answer" in sysp and "no slang" in sysp)
 final = shown[-1]
 check("a. the bubble shows the full worked solution (plain math with no $ stays as written)", all(p in final for p in ("m = 2 kg", "F = m a", "a = ", "= 3 m/s2", "v = 9 m/s")), final[:120])
 check("a. no tag is ever visible (final or streaming)", not any(tag in t for t in shown for tag in ("[SHAPE", "[OFFER", "[POINT", "[SHA", "[OFF", "[POI")))
