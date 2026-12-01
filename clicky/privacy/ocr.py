@@ -106,6 +106,7 @@ class Job:
         self.read = 0  # windows this job read with tesseract (for the log)
         self.cached = 0  # windows it found already answered
         self.ok = False  # the OCR step ended well (set by the early look)
+        self.began = time.monotonic()
 
     def cancel(self) -> None:
         global _stopped
@@ -120,6 +121,8 @@ class Job:
             logger.warning("privacy: the early job's tesseract couldn't be stopped")
 
     def finish(self) -> None:
+        if not self.finishing.is_set():
+            logger.info("privacy: early: finish asked, %.2f s after it started", time.monotonic() - self.began)
         self.finishing.set()
 
     def end(self, ok: bool) -> None:
@@ -192,7 +195,10 @@ def _wait_for_early(deadline: float) -> None:
     if job is None or job.done.is_set():
         return
     job.finish()
-    job.done.wait(max(0.0, deadline - time.monotonic()))
+    waited = time.monotonic()
+    finished = job.done.wait(max(0.0, deadline - waited))
+    logger.info("privacy: early: the look waited %.2f s for it, %s", time.monotonic() - waited,
+                "it finished" if finished else "it did not finish")
 
 
 def _scope_env() -> dict[str, str]:
@@ -255,8 +261,11 @@ def run(image: Image.Image, lang: str, psm: int, deadline: float, tsv: bool = Tr
     if scoped:
         argv = _scope_prefix(cap_mb) + argv
         env.update(_scope_env())
+    began = time.monotonic()
     if not _one_at_a_time.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        _log_pass(job, lang, psm, image, time.monotonic() - began, 0.0, "slot busy")
         raise OutOfTime("another read held the slot too long")
+    got, how = time.monotonic(), "failed"
     try:
         ends = min(deadline, time.monotonic() + settings.ocr_timeout_s)
         if time.monotonic() >= ends:
@@ -285,9 +294,21 @@ def run(image: Image.Image, lang: str, psm: int, deadline: float, tsv: bool = Tr
             raise OcrError("stopped")
         if proc.returncode < 0:  # killed from outside: in a scope, the memory cap
             raise OcrError(f"tesseract was killed (signal {-proc.returncode})")
+        how = "ok"
         return proc.returncode, out.decode("utf-8", errors="replace")
+    except OutOfTime:
+        how = "out of time"
+        raise
     finally:
         _one_at_a_time.release()
+        _log_pass(job, lang, psm, image, got - began, time.monotonic() - got, how)
+
+
+def _log_pass(job: Job | None, lang: str, psm: int, image: Image.Image, waited: float, ran: float,
+              how: str) -> None:
+    """One line per tesseract pass: numbers and a how-word only, never screen text."""
+    logger.info("privacy: ocr pass (%s): %s psm %d, %dx%d px, waited %.2f s, ran %.2f s, %s",
+                "early" if job is not None else "look", lang, psm, image.width, image.height, waited, ran, how)
 
 
 def _watch(proc, data: bytes, ends: float, cap_mb: int | None) -> tuple[bytes, str]:
