@@ -80,6 +80,7 @@ loop = qasync.QEventLoop(app); asyncio.set_event_loop(loop)
 from google.genai import types
 from clicky import state as st
 import gate_fakes; gate_fakes.install(st)  # B3: the working window checked clear (fake)
+st.CompanionStateMachine.EARLY_CHECK_ON = False  # the early privacy check must not try a real look here
 st.CompanionStateMachine._warm_up = lambda self: None  # no network here; the warm-up is tested in offline_speed
 from clicky.llm import spoken as S
 from clicky.llm.claude_code import ClaudeCodeError, ClaudeCodeOutcome, _StreamParser

@@ -48,6 +48,16 @@ _WRAPPERS = {"mathrm", "text", "mathbf", "mathit", "textbf", "textit", "operator
 _SIMPLE = re.compile(r"^[\w.]+$")
 _PARTIAL = re.compile(r"[\\^_{]")
 
+# bare LaTeX (the model forgot the dollars): a run starts only at a known backslash command or at ^{ / _{
+_AMBIGUOUS = {"in", "to", "ne", "le", "ge", "ll", "gg", "bm", "sim", "dot", "div", "degree", "mbox"}
+_TRIGGERS = (set(_SYMBOLS) | _WRAPPERS | {"frac", "dfrac", "tfrac", "sqrt", "sin", "cos", "tan", "ln", "log",
+                                          "exp", "hat", "vec", "bar", "overline", "underline", "lim"}) - _AMBIGUOUS
+_QUICK = re.compile(r"\\[A-Za-z]|[\^_]\{")
+_COMMAND = re.compile(r"\\([A-Za-z]+)")
+_SNAKE = re.compile(r"[A-Za-z]{2,}(?:_[A-Za-z]{2,})+")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?%?")
+_LONE_OP = re.compile(r"[-−+*/=<>×·±]")
+
 
 # --- reading the text: prose and $...$ pieces ----------------------------------------------------------
 
@@ -84,7 +94,10 @@ def pieces(text: str) -> list[Piece]:
     keep = _keep_prefixes()
     out: list[Piece] = []
     for number, line in enumerate(str(text).split("\n")):
-        found = [Piece(TEXT, line)] if line.strip().lower().startswith(keep) else _line_pieces(line)
+        if line.strip().lower().startswith(keep):
+            found = [Piece(TEXT, line)]
+        else:
+            found = [q for p in _line_pieces(line) for q in _bare_pieces(p)]
         if number:
             found = [Piece(TEXT, "\n")] + found
         for piece in found:
@@ -139,14 +152,105 @@ def _line_pieces(text: str) -> list[Piece]:
     return out
 
 
+def _has_trigger(token: str) -> bool:
+    if re.search(r"[\^_]\{", token):
+        return True
+    for m in _COMMAND.finditer(token):
+        before = token[m.start() - 1] if m.start() else ""
+        if m.group(1) in _TRIGGERS and before not in (":", "/", "\\"):
+            return True
+    return False
+
+
+def _tokens(s: str) -> list[tuple[int, int]]:
+    """Space-separated tokens as (start, end); a {...} group never splits."""
+    out, i, n = [], 0, len(s)
+    while i < n:
+        while i < n and s[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        a, depth = i, 0
+        while i < n and (depth > 0 or not s[i].isspace()):
+            depth = max(0, depth + (s[i] == "{") - (s[i] == "}"))
+            i += 1
+        out.append((a, i))
+    return out
+
+
+def _kind(token: str) -> str:
+    """trig (starts bare math) / strong (clearly math) / weak (a number, a lone letter or sign) / word."""
+    if _has_trigger(token):
+        return "trig"
+    core = token.strip("()").rstrip(".,;:!?")
+    if not core:
+        return "word"
+    if _NUMBER.fullmatch(core) or re.fullmatch(r"[A-Za-z]", core) or _LONE_OP.fullmatch(core):
+        return "weak"
+    if _SNAKE.fullmatch(core):
+        return "word"
+    return "strong" if re.search(r"[\\^_{}=+*<>]", core) else "word"
+
+
+def _bare_pieces(piece: Piece) -> list[Piece]:
+    """Prose with bare LaTeX in it (no dollars) split into prose and MATH pieces. A run starts at a known
+    backslash command or at ^{ / _{ and takes the touching math (K_i, v_i^2, numbers, signs); a word ends it.
+    Prose without those triggers (snake_case, C:\\Users, "$5 and $6") comes back untouched."""
+    text = piece.value
+    if piece.kind != TEXT or piece.partial or not _QUICK.search(text):
+        return [piece]
+    spans = _tokens(text)
+    kinds = [_kind(text[a:b]) for a, b in spans]
+    if "trig" not in kinds:
+        return [piece]
+    runs: list[tuple[int, int]] = []
+    for idx, kind in enumerate(kinds):
+        if kind != "trig":
+            continue
+        lo, hi = idx, idx
+        while lo > 0 and kinds[lo - 1] in ("weak", "strong") and not text[spans[lo - 1][0] : spans[lo - 1][1]].endswith((".", ";", "!", "?")):
+            lo -= 1
+        while hi + 1 < len(kinds) and kinds[hi + 1] in ("weak", "strong", "trig") and not text[spans[hi][0] : spans[hi][1]].endswith((".", ";", "!", "?")):
+            hi += 1
+        if runs and lo <= runs[-1][1]:
+            lo = runs[-1][0]
+            runs.pop()
+        runs.append((lo, hi))
+    out: list[Piece] = []
+    pos = 0
+    for lo, hi in runs:
+        while lo < hi and kinds[lo] == "weak" and not _NUMBER.fullmatch(text[spans[lo][0] : spans[lo][1]].strip("()")):
+            lo += 1
+        while hi > lo and kinds[hi] == "weak" and not _NUMBER.fullmatch(text[spans[hi][0] : spans[hi][1]].rstrip(".,;:!?").strip("()")):
+            hi -= 1
+        start, end = spans[lo][0], spans[hi][1]
+        while end > start and text[end - 1] in ".,;:!?":
+            end -= 1
+        run = text[start:end]
+        while run.endswith(")") and run.count(")") > run.count("("):
+            run, end = run[:-1], end - 1
+        while run.startswith("(") and run.count("(") > run.count(")"):
+            run, start = run[1:], start + 1
+        if not run.strip() or start < pos:
+            continue
+        if start > pos:
+            out.append(Piece(TEXT, text[pos:start]))
+        out.append(Piece(MATH, run.strip()))
+        pos = end
+    if pos < len(text):
+        out.append(Piece(TEXT, text[pos:]))
+    return out
+
+
 def has_math(text: str) -> bool:
-    return "$" in str(text) and any(p.kind == MATH for p in pieces(text))
+    text = str(text)
+    return ("$" in text or bool(_QUICK.search(text))) and any(p.kind == MATH for p in pieces(text))
 
 
 def to_plain(text: str) -> str:
     """The text with every equation as readable plain text; text without math comes back unchanged."""
     text = str(text)
-    if "$" not in text:
+    if "$" not in text and not _QUICK.search(text):
         return text
     return "".join(latex_to_plain(p.value) if p.kind == MATH else p.value for p in pieces(text))
 
@@ -155,7 +259,7 @@ def stream_plain(text: str) -> str:
     """Readable text for the voice while an answer is still streaming: math that isn't finished yet
     (its closing dollar hasn't arrived) is held back until it is."""
     text = str(text)
-    if "$" not in text:
+    if "$" not in text and not _QUICK.search(text):
         return text
     made = pieces(text)
     last = made[-1] if made else None

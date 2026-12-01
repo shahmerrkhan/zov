@@ -575,7 +575,7 @@ class ResponseBubble(QWidget):
         was_following = sb.value() >= sb.maximum() - AUTO_FOLLOW_SLACK_PX
 
         text = str(text)
-        math_on = self._math and "$" in text
+        math_on = self._math and ("$" in text or math_tex.has_math(text))
         if math_on and not settings.math_tex_on:
             text, math_on = math_tex.to_plain(text), False  # the switch is off: readable text, no pictures
         laid = self._layout_math(text) if math_on else None
