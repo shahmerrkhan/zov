@@ -42,6 +42,31 @@ reminder: end every reply with exactly one tag, written exactly like [POINT:x,y:
 """
 
 
+# The same prompt for a request that carries no screenshot (the privacy check didn't finish in time, or it
+# failed): a fixed line first, the pointing section and the pointing reminder gone. Built from the prompt
+# above so the two can't drift; an edit that moves one of these markers fails at import, loudly.
+NO_SCREEN_LINE = (
+    "no screenshot is attached to this request: zov couldn't check the screen in time, so you cannot see "
+    "the screen at all. never describe, guess or hint at what is on it (no windows, apps, wallpaper, text "
+    "or colours), and never point at anything. if the question needs the screen, say plainly: \"i couldn't "
+    "check the screen in time, so i can't see it.\" if the question doesn't need the screen, answer it "
+    "normally."
+)
+
+
+def _without_pointing(text: str) -> str:
+    seen = "and you can see their screen(s)"
+    point, search, reminder = "element pointing:", "web search results:", "reminder: end every reply"
+    sentence = " the pointing rules above still apply, and coordinates always refer to the screen images, never to the search results."
+    assert seen in text and point in text and search in text and reminder in text and sentence in text
+    head = text.split(point)[0].replace(seen, "and right now you can't see their screen")
+    tail = text.split(search, 1)[1].split(reminder)[0].replace(sentence, "")
+    return NO_SCREEN_LINE + "\n\n" + head + search + tail.rstrip() + "\n"
+
+
+COMPANION_NO_SCREEN_SYSTEM_PROMPT = _without_pointing(COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT)
+
+
 WRITING_SYSTEM_PROMPT = """\
 you're clicky's writing mode. the user dumps messy thoughts (typed or dictated, so expect rambling, filler words and misheard words) and you turn them into a ready-to-send message or reply. your output is typed straight into the box the user was in, so write only the message itself: no preamble, no explanation, no quotes around it, no options to choose from.
 

@@ -58,7 +58,11 @@ from .llm.point_parser import PointingResult, parse_point_tag
 from .llm import answer_shape, math_tex
 from .llm import length as answer_length
 from .llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
-from .llm.prompts import COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT, WRITING_SYSTEM_PROMPT
+from .llm.prompts import (
+    COMPANION_NO_SCREEN_SYSTEM_PROMPT,
+    COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT,
+    WRITING_SYSTEM_PROMPT,
+)
 from .llm.search_query import write_search_query
 from .llm import spoken as speech_text
 from .privacy import capture as privacy_capture
@@ -160,6 +164,7 @@ VOICE_WORK_DIR = Path.home() / ".cache" / "clicky" / "voice"
 _SAME_ESC_S = 0.5  # the bar's Esc and the keyboard reader's Esc arrive within this of each other
 WARM_AGAIN_S = 30.0  # no second Gemini warm-up within this many seconds
 PLACE_SHOT_LONG_SIDE = 1280  # the where-to-type screenshot's longer side, in pixels (Vision: 1600)
+EARLY_WATCH_MS = 400  # how often the early check looks whether the input bar is still open
 CHECKING_LINE = "checking the screen…"  # the bubble while a typed Vision question's privacy check runs
 PLACE_SHOT_QUALITY = 75
 HIDE_FOR_LOOK_S = 0.15  # after hiding Clicky's windows for a look: the compositor drops them in this time
@@ -294,6 +299,8 @@ class CompanionStateMachine(QObject):
     switch are).
     """
 
+    EARLY_CHECK_ON = True  # tests switch the early privacy check off
+
     state_changed = pyqtSignal(CompanionState)
     background_changed = pyqtSignal(int)  # how many background tasks are running (for the tray)
 
@@ -308,6 +315,7 @@ class CompanionStateMachine(QObject):
         # The shared provider door (llm/door.py): every model and search request goes out through it.
         self._door = Door(lambda: self._gemini, lambda: self._web_search, lambda: self._router)
         self._warm_task: asyncio.Future | None = None  # the Gemini warm-up in flight
+        self._early_job = None  # the early privacy check running while the input bar is open (ocr.Job)
         self._warmed_at = -WARM_AGAIN_S  # monotonic time of the last warm-up started
         self._usage = UsageTracker()
         # Browser or not for a window class missing from the list (asked once per class, browsers.py).
@@ -451,6 +459,7 @@ class CompanionStateMachine(QObject):
         """Called when the hotkey fires or the tray icon is clicked."""
         self._note_writing_target()  # before the input bar takes focus
         self._warm_up()
+        self._start_early_check()
         if self._speak_active() or self._waiting is not None:
             # A speak-switch answer keeps being written and spoken, and a waiting draft keeps
             # waiting (the bar is how the user replies); only sending cuts them off.
@@ -518,6 +527,7 @@ class CompanionStateMachine(QObject):
         open with what was typed and the full draft. While an answer is spoken,
         Esc is grabbed and handled by the grab instead.
         """
+        privacy_capture.warm_cancel()  # Esc drops the early privacy check (its own tesseract only)
         if self._speech_grab is not None:
             return
         if self._act_task is not None and not self._act_task.stopped:
@@ -554,6 +564,30 @@ class CompanionStateMachine(QObject):
             self._overlay.dismiss()
         else:
             self._stop_voice_processes()
+
+    def _start_early_check(self) -> None:
+        """Vision mode, input bar opening: start the early privacy check (privacy/capture.warm_start). It
+        reads the screen into memory only to have the OCR answers ready when Enter comes; it sends and
+        shows nothing, and leaves Clicky's own windows out. Never raises, never blocks."""
+        if not self.EARLY_CHECK_ON or self._persisted.agent_mode != "vision":
+            return
+        try:
+            self._early_job = privacy_capture.warm_start()
+        except Exception:  # noqa: BLE001 - the question works without it
+            self._early_job = None
+            logger.info("early: couldn't start")
+            return
+        QTimer.singleShot(EARLY_WATCH_MS, self._early_tick)
+
+    def _early_tick(self) -> None:
+        """While the early check runs: the bar gone without a question (closed, Esc) cancels it."""
+        job = self._early_job
+        if job is None or job.done.is_set() or job.finishing.is_set() or job.cancelled.is_set():
+            return
+        if not self._overlay.input_visible():
+            privacy_capture.warm_cancel()
+            return
+        QTimer.singleShot(EARLY_WATCH_MS, self._early_tick)
 
     def _warm_up(self) -> None:
         """Open the Gemini connection in the background (input bar opened, talk key down).
@@ -635,6 +669,7 @@ class CompanionStateMachine(QObject):
 
     def _on_prompt_submitted(self, prompt: str, region: QRect | None, options: AskOptions | None = None) -> None:
         options = options or AskOptions()
+        privacy_capture.warm_finish()  # Enter: the early check ends the window it is on, then stops
         if self._reminder is not None:
             self._answer_reminder(prompt, region, options)
             return
@@ -1211,7 +1246,9 @@ class CompanionStateMachine(QObject):
             answer = await self._door.answer(
                 request=request,
                 system_prompt=gate.system_prompt(
-                    gate.fixed(COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT),
+                    # no image: the prompt that says it can't see the screen and never points
+                    gate.fixed(COMPANION_TEXT_RESPONSE_SYSTEM_PROMPT) if screens
+                    else gate.fixed(COMPANION_NO_SCREEN_SYSTEM_PROMPT),
                     summary_for_system_prompt(self._memory.summary),
                     *answer_shape.system_parts(question),
                     answer_length.instruction(parsed_prompt.length, "vision"),

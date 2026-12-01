@@ -32,6 +32,7 @@ import time
 import tomllib
 import unicodedata
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -54,6 +55,7 @@ WATCH_S = 0.05  # how often the run is looked at (time limit, stop, RSS without 
 _one_at_a_time = threading.Lock()
 _state = threading.Lock()  # guards _running and _scope
 _running = None  # the tesseract process running now
+_running_job = None  # the early job the running tesseract belongs to (None: a real look's own)
 _stopped = None  # the one stop() killed
 _scope: bool | None = None  # may a run get its own systemd scope? asked once
 
@@ -75,15 +77,122 @@ class Word:
 
 
 def stop() -> None:
-    """Kill the tesseract running now, if any (the look time limit's hook, S29). Never raises."""
+    """Kill the tesseract a real look is running now, if any (the look time limit's hook, S29). Never
+    raises. A tesseract that belongs to an early job is never killed here: only `Job.cancel` does that."""
     global _stopped
     try:
         with _state:
-            if _running is not None:
+            if _running is not None and _running_job is None:
                 _stopped = _running
                 _running.kill()
     except Exception:  # noqa: BLE001 - the look still ends, sending nothing
         logger.warning("privacy: tesseract couldn't be stopped")
+
+
+# ---------------------------------------------------------------------------------------------------
+# The early job (the warm-up while the input bar is open). It reads the same windows a real look would,
+# into its own staging dict; the real look never sees a staged answer until the job ended well.
+
+
+class Job:
+    """One early check. `cancel()` (Esc, the bar closed) kills only this job's own tesseract and drops
+    what it staged; `finish()` (Enter) lets it end the window it is on and start no new one."""
+
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+        self.finishing = threading.Event()
+        self.done = threading.Event()
+        self.staged: dict[int, tuple[tuple, Region]] = {}  # frame id → (key, answer), merged only by end(True)
+        self.read = 0  # windows this job read with tesseract (for the log)
+        self.cached = 0  # windows it found already answered
+        self.ok = False  # the OCR step ended well (set by the early look)
+
+    def cancel(self) -> None:
+        global _stopped
+        self.cancelled.set()
+        self.staged.clear()
+        try:
+            with _state:
+                if _running is not None and _running_job is self:
+                    _stopped = _running
+                    _running.kill()
+        except Exception:  # noqa: BLE001 - the job ends by its flag anyway
+            logger.warning("privacy: the early job's tesseract couldn't be stopped")
+
+    def finish(self) -> None:
+        self.finishing.set()
+
+    def end(self, ok: bool) -> None:
+        """The job is over. Only a job that ended well (not cancelled, not failed) hands its answers on."""
+        global _early
+        if ok and not self.cancelled.is_set():
+            with _cache_lock:
+                for frame_id, (key, found) in self.staged.items():
+                    _store(frame_id, key, found)
+        self.staged.clear()
+        with _early_lock:
+            if _early is self:
+                _early = None
+        self.done.set()
+
+
+_local = threading.local()  # the job the calling thread works for
+_early: Job | None = None  # the one early job (a new one cancels the old)
+_early_lock = threading.Lock()
+
+
+def start_job() -> Job:
+    """A new early job, cancelling the one before it (one warm-up at a time)."""
+    global _early
+    job = Job()
+    with _early_lock:
+        old, _early = _early, job
+    if old is not None:
+        old.cancel()
+    return job
+
+
+def current_job() -> Job | None:
+    return getattr(_local, "job", None)
+
+
+@contextmanager
+def working_for(job: Job):
+    """Inside this block the calling thread's reads belong to `job`."""
+    _local.job = job
+    try:
+        yield
+    finally:
+        _local.job = None
+
+
+def cancel_early() -> bool:
+    """Esc / the bar closed: the early job (if any) is over. True when there was one."""
+    with _early_lock:
+        job = _early
+    if job is None:
+        return False
+    job.cancel()
+    return True
+
+
+def finish_early() -> None:
+    """Enter: the early job ends the window it is on, then stops."""
+    with _early_lock:
+        job = _early
+    if job is not None:
+        job.finish()
+
+
+def _wait_for_early(deadline: float) -> None:
+    """A real look that missed the cache while an early job runs: say "finish", wait for it (never past
+    `deadline`), so the answer it is working on is not read a second time."""
+    with _early_lock:
+        job = _early
+    if job is None or job.done.is_set():
+        return
+    job.finish()
+    job.done.wait(max(0.0, deadline - time.monotonic()))
 
 
 def _scope_env() -> dict[str, str]:
@@ -134,7 +243,10 @@ def run(image: Image.Image, lang: str, psm: int, deadline: float, tsv: bool = Tr
     """One tesseract process over this image: (its exit code, its stdout). It ends by the run's own time
     limit and by `deadline` (time.monotonic), whichever is first. Raises OcrError when it couldn't run,
     ran too long, passed the memory cap or was stopped."""
-    global _running
+    global _running, _running_job, _stopped
+    job = current_job()
+    if job is not None and job.cancelled.is_set():
+        raise OcrError("cancelled")
     data = _encode(image)
     cap_mb = settings.ocr_memory_cap_mb
     scoped = _scope_works()
@@ -149,18 +261,23 @@ def run(image: Image.Image, lang: str, psm: int, deadline: float, tsv: bool = Tr
         ends = min(deadline, time.monotonic() + settings.ocr_timeout_s)
         if time.monotonic() >= ends:
             raise OutOfTime("out of time")
+        if job is not None and job.cancelled.is_set():
+            raise OcrError("cancelled")
         try:
             proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, env=env)
         except OSError as exc:
             raise OcrError(f"tesseract couldn't start ({type(exc).__name__})") from None
         with _state:
-            _running = proc
+            _running, _running_job = proc, job
+            if job is not None and job.cancelled.is_set():  # cancelled between the check and now
+                _stopped = proc
+                proc.kill()
         try:
             out, why = _watch(proc, data, ends, None if scoped else cap_mb)
         finally:
             with _state:
-                _running = None
+                _running, _running_job = None, None
         if why:
             late = why.endswith("time limit") and time.monotonic() >= deadline
             raise (OutOfTime if late else OcrError)(why)
@@ -694,21 +811,46 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser: bool) -> tuple[Region, bool]:
-    """(`check_region`, or the window's last answer when its size and every pixel are the same; and
-    whether it came from the cache)."""
-    key = (pixels.size, browser, hashlib.blake2b(pixels.tobytes()).digest())
+def _store(frame_id: int, key: tuple, found: Region) -> None:
+    """Keep a window's answer (the caller holds `_cache_lock`)."""
+    _cache[frame_id] = (key, found)
+    _cache.move_to_end(frame_id)
+    while len(_cache) > CACHE_WINDOWS:
+        _cache.popitem(last=False)
+
+
+def _kept(frame_id: int, key: tuple) -> Region | None:
     with _cache_lock:
         kept = _cache.get(frame_id)
         if kept is not None and kept[0] == key:
             _cache.move_to_end(frame_id)
-            return kept[1], True
+            return kept[1]
+    return None
+
+
+def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser: bool) -> tuple[Region, bool]:
+    """(`check_region`, or the window's last answer when its size and every pixel are the same; and
+    whether it came from the cache). An early job stages what it reads; a real look that misses while an
+    early job runs waits for it (up to `deadline`) before reading the window itself."""
+    key = (pixels.size, browser, hashlib.blake2b(pixels.tobytes()).digest())
+    job = current_job()
+    found = _kept(frame_id, key)
+    if found is None and job is None:
+        _wait_for_early(deadline)
+        found = _kept(frame_id, key)
+    if found is not None:
+        if job is not None:
+            job.cached += 1
+        return found, True
     found = check_region(pixels, deadline, browser)  # a failure raises and keeps nothing
-    with _cache_lock:
-        _cache[frame_id] = (key, found)
-        _cache.move_to_end(frame_id)
-        while len(_cache) > CACHE_WINDOWS:
-            _cache.popitem(last=False)
+    if job is not None:
+        if job.cancelled.is_set():
+            raise OcrError("cancelled")
+        job.staged[frame_id] = (key, found)
+        job.read += 1
+    else:
+        with _cache_lock:
+            _store(frame_id, key, found)
     return found, False
 
 
@@ -759,21 +901,33 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
 
 
 def _log_windows(times: list[tuple[int, int, int, float, str]], total: float) -> None:
-    """The timing lines of one OCR check: numbers and a how-word only, never screen text."""
+    """The timing lines of one OCR check: numbers and a how-word only, never screen text. An early job
+    logs the same lines with an "early" mark; a real look adds the one `early: N cached, M re-read` line."""
+    early = current_job() is not None
+    mark = "early " if early else ""
     for frame_id, width, height, seconds, how in times:
-        logger.info("privacy: ocr window: id %d, %dx%d px, %.2f s, %s", frame_id, width, height, seconds, how)
+        logger.info("privacy: %socr window: id %d, %dx%d px, %.2f s, %s", mark, frame_id, width, height, seconds, how)
     if times:
         frame_id, width, height, seconds, how = max(times, key=lambda t: t[3])
-        logger.info("privacy: ocr timing: %d window(s), slowest id %d (%dx%d px, %.2f s, %s), total %.2f s",
-                    len(times), frame_id, width, height, seconds, how, total)
+        logger.info("privacy: %socr timing: %d window(s), slowest id %d (%dx%d px, %.2f s, %s), total %.2f s",
+                    mark, len(times), frame_id, width, height, seconds, how, total)
     else:
-        logger.info("privacy: ocr timing: no window to read, total %.2f s", total)
+        logger.info("privacy: %socr timing: no window to read, total %.2f s", mark, total)
+    if not early:
+        cached = sum(1 for t in times if t[4] == "cached")
+        logger.info("privacy: early: %d cached, %d re-read", cached, len(times) - cached)
 
 
 def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: Image.Image,
                    private: dict[int, str], unseen: set[int], times: list) -> Screen:
     done, late, blacked, painted_spots = 0, False, False, 0
+    job = current_job()
     for index in reversed(range(len(look.verdicts))):
+        if job is not None:
+            if job.cancelled.is_set():
+                raise OcrError("cancelled")
+            if job.finishing.is_set():  # Enter was pressed: the window before this one was the last
+                break
         v = look.verdicts[index]
         if look.all_black or v not in mask.painted(look):
             continue

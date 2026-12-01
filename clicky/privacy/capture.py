@@ -30,6 +30,7 @@ import asyncio
 import contextvars
 import hashlib
 import logging
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -409,6 +410,7 @@ async def look(sources: Sources | None = None, limit_s: float | None = None) -> 
     started = time.monotonic()
     monitors: list[MonitorInfo] = []
     progress = _Progress()
+    ocr.finish_early()  # a question is on its way: the early check ends the window it is on
     try:
         async with asyncio.timeout(limit):
             progress.go("monitors")
@@ -433,7 +435,9 @@ async def look(sources: Sources | None = None, limit_s: float | None = None) -> 
 
 
 async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit: float,
-                progress: _Progress) -> Shot:
+                progress: _Progress, early: ocr.Job | None = None) -> Shot | None:
+    """One look. `early` (the warm-up while the input bar is open) makes it a read-only rehearsal: it
+    returns None, never calls the pixels-taken hook, and its OCR works for that job."""
     box = _desktop_box(monitors)
     origin, size = (box[0], box[1]), (box[2], box[3])
     boxes = [(m.x, m.y, m.width, m.height) for m in monitors]
@@ -479,12 +483,25 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     if the_look.all_black and before.tree is None:
         notes.append(NOTE_NO_TREE)
     the_look = replace(the_look, origin=origin, deadline=started + limit - OCR_SPARE_S)
-    _pixels_taken()  # the final pixels are in: nothing reads the screen again for this look
+    if early is not None:
+        if path != check.OWN_PIXELS:  # a screen grab would hold Clicky's own bar: it could never match
+            logger.info("privacy: early: skipped (the look would use the screen grab)")
+            return None
+        if early.cancelled.is_set():
+            return None
+    else:
+        _pixels_taken()  # the final pixels are in: nothing reads the screen again for this look
     progress.go("ocr")
     try:
-        read = await _off_loop(OCR_CHECK, image, the_look)
+        if early is not None:
+            read = await _off_loop(_in_job, early, OCR_CHECK, image, the_look)
+        else:
+            read = await _off_loop(OCR_CHECK, image, the_look)
     except Exception:  # noqa: BLE001 - an OCR failure: no screenshot leaves (N2)
         read = OcrResult(False, "the OCR check raised")
+    if early is not None:
+        early.ok = read.ok
+        return None
     progress.go("after ocr")
     if read.image is not None:
         image = read.image
@@ -521,6 +538,78 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     return Shot(gate.from_mask(image, origin, read.ok), list(monitors), the_look, path, tuple(notes), hidden,
                 seconds, read.why, retakes, proven, digest, unseen=read.unseen, black_map=black_map,
                 box_counts=counts)
+
+
+# ---------------------------------------------------------------------------------------------------
+# The early check (the warm-up). While the input bar is open the same look runs once in the background,
+# only to have the OCR answers ready: it never builds a Shot, never sends or shows anything, never calls
+# the pixels-taken hook, and never includes Clicky's own windows. What it learns is kept only as the OCR
+# cache's pixel-keyed answers, and only when it ended well (a cancelled or failed one keeps nothing).
+
+WARM_LIMIT_S = 30.0  # the whole early job
+
+
+def _in_job(job: ocr.Job, fn: Callable, *args):
+    with ocr.working_for(job):
+        return fn(*args)
+
+
+def _without_own(tree):
+    """The window list without Clicky's own windows (the bar, the bubble): they are not in the pixels."""
+    if tree is None:
+        return None
+    me = os.getpid()
+    return [w for w in tree if w.pid != me]
+
+
+async def _warm_look(job: ocr.Job, src: Sources, limit: float) -> None:
+    started = time.monotonic()
+    progress = _Progress()
+    try:
+        async with asyncio.timeout(limit):
+            progress.go("monitors")
+            monitors = list(await _off_loop(src.monitors) or ())
+            if monitors:
+                await _look(src, monitors, started, limit, progress, early=job)
+    except TimeoutError:
+        job.cancel()  # kills this job's own tesseract, never a real look's
+        logger.info("privacy: early: ran past %.0f s, dropped", limit)
+
+
+def _warm_run(job: ocr.Job, src: Sources, limit: float) -> None:
+    began = time.monotonic()
+    ok = False
+    try:
+        logger.info("privacy: early: started")
+        asyncio.run(_warm_look(job, src, limit))
+        ok = job.ok and not job.cancelled.is_set()
+    except Exception as exc:  # noqa: BLE001 - a warm-up never matters to the question
+        logger.info("privacy: early: failed (%s), nothing kept", type(exc).__name__)
+    finally:
+        read, cached, cancelled = job.read, job.cached, job.cancelled.is_set()
+        job.end(ok)
+        if cancelled:
+            logger.info("privacy: early: cancelled, nothing kept")
+        elif ok:
+            logger.info("privacy: early: done in %.2f s, %d window(s) read, %d already known, kept",
+                        time.monotonic() - began, read, cached)
+        else:
+            logger.info("privacy: early: ended without a result, nothing kept")
+
+
+def warm_start(sources: Sources | None = None, limit_s: float | None = None) -> ocr.Job:
+    """Start the early check on its own thread and return at once. A job already running is cancelled
+    first (one at a time). Never raises."""
+    job = ocr.start_job()
+    base = sources or Sources()
+    src = replace(base, tree=lambda disp: _without_own(base.tree(disp)))
+    limit = WARM_LIMIT_S if limit_s is None else limit_s
+    threading.Thread(target=_warm_run, args=(job, src, limit), name="clicky-early", daemon=True).start()
+    return job
+
+
+warm_cancel = ocr.cancel_early  # Esc, or the bar closed without a question
+warm_finish = ocr.finish_early  # Enter: end the window it is on, start no new one
 
 
 # ---------------------------------------------------------------------------------------------------
