@@ -44,6 +44,8 @@ class Usage:
     month: str = ""  # local calendar month, "YYYY-MM"
     search_credits: int = 0
     search_credits_exhausted: bool = False
+    # provider chain cooldowns (llm/providers/cooldown.py): name -> {"kind": str, "until": epoch seconds}
+    provider_cooldowns: dict[str, dict] = field(default_factory=dict)
 
 
 def _store_path() -> Path:
@@ -72,6 +74,18 @@ def next_credits_reset() -> date:
     return date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)
 
 
+def _clean_cooldowns(raw: object) -> dict[str, dict]:
+    """Keeps only well-formed saved cooldowns; an older file without them gives {}."""
+    out: dict[str, dict] = {}
+    if isinstance(raw, dict):
+        for name, entry in raw.items():
+            try:
+                out[str(name)] = {"kind": str(entry["kind"]), "until": float(entry["until"])}
+            except (KeyError, TypeError, ValueError):
+                continue
+    return out
+
+
 class UsageTracker:
     def __init__(self) -> None:
         self._usage = self._load()
@@ -97,6 +111,14 @@ class UsageTracker:
         if model not in self._usage.daily_limited_models:
             self._usage.daily_limited_models.append(model)
             self._save()
+
+    def provider_cooldowns(self) -> dict[str, dict]:
+        """The saved provider cooldowns (a copy). Not reset at the day change: each has its own end time."""
+        return {name: dict(entry) for name, entry in self._usage.provider_cooldowns.items()}
+
+    def set_provider_cooldowns(self, cooldowns: dict[str, dict]) -> None:
+        self._usage.provider_cooldowns = {name: dict(entry) for name, entry in cooldowns.items()}
+        self._save()
 
     def record_search_credits(self, credits: int) -> None:
         self._roll_over()
@@ -135,6 +157,7 @@ class UsageTracker:
                     month=str(data.get("month", "")),
                     search_credits=int(data.get("search_credits", 0)),
                     search_credits_exhausted=bool(data.get("search_credits_exhausted", False)),
+                    provider_cooldowns=_clean_cooldowns(data.get("provider_cooldowns")),
                 )
             except (OSError, ValueError, TypeError, AttributeError):
                 logger.warning("usage file unreadable; starting fresh", exc_info=True)

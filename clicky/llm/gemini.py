@@ -23,6 +23,8 @@ import httpx
 from google import genai
 from google.genai import errors, types
 
+from .providers.errors import Failure, FailureKind
+
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +128,24 @@ def classify_error(exc: BaseException) -> GeminiErrorKind:
     if code == 404:
         return GeminiErrorKind.MODEL_NOT_FOUND
     return GeminiErrorKind.OTHER
+
+
+_SHARED_KIND = {
+    GeminiErrorKind.BUSY: FailureKind.BUSY,
+    GeminiErrorKind.RATE_LIMITED: FailureKind.RATE,
+    GeminiErrorKind.DAILY_QUOTA: FailureKind.DAILY,
+    GeminiErrorKind.BAD_KEY: FailureKind.BAD_KEY,
+    GeminiErrorKind.MODEL_NOT_FOUND: FailureKind.BAD_REQUEST,
+    GeminiErrorKind.OTHER: FailureKind.OTHER,
+}
+
+
+def shared_failure(exc: BaseException) -> Failure:
+    """The provider chain's failure kind for a Gemini error (plan-providers step 3). A timeout is its own
+    kind (`classify_error` calls every transport problem busy); everything else follows `classify_error`."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return Failure(FailureKind.TIMEOUT)
+    return Failure(_SHARED_KIND[classify_error(exc)])
 
 
 def short_error_message(exc: BaseException) -> str:
