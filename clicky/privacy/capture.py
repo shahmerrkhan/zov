@@ -13,7 +13,9 @@ made here, from one fresh look taken for that request:
 5. the OCR check on the full-size masked image (`OCR_CHECK`, privacy/ocr.py): it blacks what it finds
    and turns a window private; when it fails, nothing may be sent (N2).
 
-The whole look, OCR included, holds `LOOK_LIMIT_S` (S45, B3R R4): every blocking step runs on its own
+The whole look, OCR included, holds `LOOK_LIMIT_S`, the backstop (S45, B3R R4). The OCR ends half a second
+before it and blacks only the cells it didn't finish; the rest is sent. This limit itself only fires when a
+step other than the OCR is stuck: every blocking step runs on its own
 daemon thread, so the limit fires while any step runs, and a step it cuts off is left behind (it never
 holds up the look's end, nor `asyncio.run`'s exit). A look past its limit, cut off or finishing late,
 sends nothing: the result is black, not sendable, with the too-slow note. When the limit cuts the OCR
@@ -39,6 +41,7 @@ from dataclasses import dataclass, field, replace
 from PIL import Image
 
 from ..acting import windows as win
+from ..config import settings
 from ..screen.capture import CapturedScreen, raw_grab
 from ..screen.monitors import MonitorInfo, enumerate_monitors
 from . import check, gate, mask, ocr
@@ -46,7 +49,7 @@ from . import pixels as window_pixels
 
 logger = logging.getLogger(__name__)
 
-LOOK_LIMIT_S = 8.0  # one whole look (S45)
+LOOK_LIMIT_S = settings.ocr_backstop_s  # one whole look: the backstop (config.ocr_backstop_s, 15 s)
 HELPER_LIMIT_S = 3.0  # the accessibility read of the active window (its own walk stops at 2.5 s)
 
 NOTE_HIDDEN = "Part of the screen was hidden (private)."
@@ -527,6 +530,7 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     if early is not None:
         if path != check.OWN_PIXELS:  # a screen grab would hold Clicky's own bar: it could never match
             logger.info("privacy: early: skipped (the look would use the screen grab)")
+            early.skipped = True
             return None
         if early.cancelled.is_set():
             return None
@@ -610,18 +614,36 @@ def _without_own(tree):
     return [w for w in tree if w.pid != me]
 
 
+WARM_TOTAL_S = 120.0  # the early job keeps looking for changed pieces for at most this long
+
+
 async def _warm_look(job: ocr.Job, src: Sources, limit: float) -> None:
-    started = time.monotonic()
+    """The first look reads every piece of the screen; then, until Enter, Esc or WARM_TOTAL_S, a new look
+    every `ocr_reread_s` reads only the pieces whose pixels changed. Each look is held to `limit` (a look
+    past it drops the whole job)."""
+    began = time.monotonic()
     progress = _Progress()
+    ever_ok = False
     try:
-        async with asyncio.timeout(limit):
-            progress.go("monitors")
-            monitors = list(await _off_loop(src.monitors) or ())
-            if monitors:
+        while True:
+            started = time.monotonic()
+            async with asyncio.timeout(limit):
+                progress.go("monitors")
+                monitors = list(await _off_loop(src.monitors) or ())
+                if not monitors:
+                    break
                 await _look(src, monitors, started, limit, progress, early=job)
+            ever_ok = ever_ok or job.ok
+            if (job.skipped or job.cancelled.is_set() or job.finishing.is_set() or not job.ok
+                    or time.monotonic() - began >= WARM_TOTAL_S):
+                break
+            await _off_loop(job.wake.wait, settings.ocr_reread_s)
+            if job.cancelled.is_set() or job.finishing.is_set():
+                break
     except TimeoutError:
         job.cancel()  # kills this job's own tesseract, never a real look's
         logger.info("privacy: early: ran past %.0f s, dropped", limit)
+    job.ok = ever_ok  # a later look that failed doesn't undo what an earlier one read well
 
 
 def _warm_run(job: ocr.Job, src: Sources, limit: float) -> None:

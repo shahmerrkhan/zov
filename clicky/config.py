@@ -104,6 +104,20 @@ class Settings(BaseSettings):
         default=6.0, gt=0,
         description="Seconds one tesseract run may take. Past it, no screenshot is sent.",
     )
+    ocr_backstop_s: float = Field(
+        default=15.0, gt=0,
+        description="The most a screen look may take, in seconds. Past it, the part still being read is blacked "
+        "and the rest is sent (nothing unchecked is ever sent).",
+    )
+    ocr_band_cache_max: int = Field(
+        default=400, gt=0,
+        description="Most screen pieces (bands) whose read is kept in memory for the next look. Memory only: "
+        "never saved, gone when Clicky quits.",
+    )
+    ocr_reread_s: float = Field(
+        default=2.0, gt=0,
+        description="While the input bar is open, how often the early check looks again for changed pieces.",
+    )
     ocr_memory_cap_mb: int = Field(
         default=400, gt=0,
         description="Hard memory cap for one tesseract run, in MB. Past it the run is killed.",

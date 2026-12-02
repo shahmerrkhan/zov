@@ -113,6 +113,9 @@ class Job:
         self.cancelled = threading.Event()
         self.finishing = threading.Event()
         self.done = threading.Event()
+        self.wake = threading.Event()  # set by finish() and cancel(): ends the early job's wait between looks
+        self.bands: set[bytes] = set()  # the cache keys this job added (Esc drops exactly these)
+        self.skipped = False  # the look would have used the screen grab: nothing to warm up
         self.staged: dict[int, tuple[tuple, Region]] = {}  # frame id → (key, answer), merged only by end(True)
         self.read = 0  # windows this job read with tesseract (for the log)
         self.cached = 0  # windows it found already answered
@@ -122,7 +125,9 @@ class Job:
     def cancel(self) -> None:
         global _stopped
         self.cancelled.set()
+        self.wake.set()
         self.staged.clear()
+        _drop_bands(self.bands)  # Esc drops everything this job read (bands added after this are refused)
         try:
             with _state:
                 if _running is not None and _running_job is self:
@@ -135,6 +140,7 @@ class Job:
         if not self.finishing.is_set():
             logger.info("privacy: early: finish asked, %.2f s after it started", time.monotonic() - self.began)
         self.finishing.set()
+        self.wake.set()
 
     def end(self, ok: bool) -> None:
         """The job is over. Only a job that ended well (not cancelled, not failed) hands its answers on."""
@@ -143,6 +149,8 @@ class Job:
             with _cache_lock:
                 for frame_id, (key, found) in self.staged.items():
                     _store(frame_id, key, found)
+        else:
+            _drop_bands(self.bands)
         self.staged.clear()
         with _early_lock:
             if _early is self:
@@ -405,7 +413,9 @@ SCRIPT_SHARE = 0.6  # of a pack's letters in its own alphabet, for its read to b
 OSD_CONF = 2.0  # script detection's confidence, to believe the script it names
 GAP_PX = 30  # white space between cut-out lines stacked into one image
 MAIN_PSM = 11  # sparse text: finds a lone word or clock that the page layout read (3) drops
-MIN_GAP_PX = 24  # a window is cut into bands where this many rows in a row are perfectly one colour
+MIN_GAP_PX = 24  # a window is cut into rows of cells where this many rows in a row are perfectly one colour
+MIN_COL_GAP_PX = 24  # ... and into columns where this many columns in a row are perfectly one colour
+MAX_CELLS = 300  # a window is cut into at most this many cells (the rest of a piece stays one cell)
 BAND_GAP_PX = 16  # white space between bands stacked in one sheet
 BAND_PAD_PX = 3  # rows of that gap kept above and below each band
 CHUNK_PX = 1200  # a group of bands is closed once it is this tall (one tesseract run each)
@@ -628,104 +638,234 @@ def _flat_rows(image: Image.Image) -> list[bool]:
     return [v == 0.0 for v in column.getdata()]
 
 
-def _bands(image: Image.Image) -> list[tuple[int, int]]:
-    """The window's rows that may hold text, as (top, bottom) bands. A cut is made only where at least
-    `MIN_GAP_PX` rows in a row are perfectly flat (never through a line), and those flat rows aren't read."""
-    flat = _flat_rows(image)
-    height = len(flat)
-    bands: list[tuple[int, int]] = []
+def _runs(flat: list[bool], min_gap: int) -> list[tuple[int, int]]:
+    """The stretches (start, end) of lines that hold ink, cut wherever at least `min_gap` flat lines in a row
+    sit between them. Flat lines at either edge are dropped. (Flat lines hold no ink: skipping them can never
+    skip text.)"""
+    runs: list[tuple[int, int]] = []
     start, gap = None, 0
-    for y, is_flat in enumerate(flat):
+    for i, is_flat in enumerate(flat):
         if is_flat:
             if start is not None:
                 gap += 1
-                if gap >= MIN_GAP_PX:
-                    bands.append((start, y - gap + 1))
+                if gap >= min_gap:
+                    runs.append((start, i - gap + 1))
                     start, gap = None, 0
         else:
             if start is None:
-                start = y
+                start = i
             gap = 0
     if start is not None:
-        bands.append((start, height - gap))
-    return [(max(0, top - BAND_PAD_PX), min(height, bottom + BAND_PAD_PX)) for top, bottom in bands]
+        runs.append((start, len(flat) - gap))
+    return runs
 
 
-def _chunks(bands: list[tuple[int, int]]) -> list[list[tuple[int, int]]]:
-    """The bands in groups; each group is stacked into one sheet and read in one run."""
-    groups: list[list[tuple[int, int]]] = []
+def _bands(image: Image.Image) -> list[tuple[int, int]]:
+    """The window's rows that may hold text, as (top, bottom) bands. A cut is made only where at least
+    `MIN_GAP_PX` rows in a row are perfectly flat (never through a line), and those flat rows aren't read."""
+    height = image.height
+    return [(max(0, top - BAND_PAD_PX), min(height, bottom + BAND_PAD_PX)) for top, bottom in
+            _runs(_flat_rows(image), MIN_GAP_PX)]
+
+
+Cell = tuple[int, int, int, int]  # left, top, right, bottom in the window's pixels
+
+
+def _cells(image: Image.Image) -> list[Cell]:
+    """The window cut into cells the way a page is cut: along rows that are perfectly flat for at least
+    `MIN_GAP_PX`, and along columns that are flat for at least `MIN_COL_GAP_PX`, again and again inside each
+    piece, until nothing more can be cut. No rule for any app: only flat colour. Every cell holds ink
+    (all-flat space is never read), and a cut never goes through a line of text."""
+    rgb = image.convert("RGB")
+    out: list[Cell] = []
+
+    def split(box: Cell) -> None:
+        if len(out) >= MAX_CELLS:
+            out.append(box)
+            return
+        left, top, right, bottom = box
+        rows = _runs(_flat_rows(rgb.crop(box)), MIN_GAP_PX)
+        if not rows:
+            return
+        if len(rows) > 1:
+            for a, b in rows:
+                split((left, top + a, right, top + b))
+            return
+        top, bottom = top + rows[0][0], top + rows[0][1]
+        cols = _runs(_flat_rows(rgb.crop((left, top, right, bottom)).transpose(Image.Transpose.TRANSPOSE)),
+                     MIN_COL_GAP_PX)
+        if len(cols) > 1:
+            for a, b in cols:
+                split((left + a, top, left + b, bottom))
+        elif cols:
+            out.append((left + cols[0][0], top, left + cols[0][1], bottom))
+
+    if rgb.width and rgb.height:
+        split((0, 0, rgb.width, rgb.height))
+    return [(max(0, left - BAND_PAD_PX), max(0, top - BAND_PAD_PX), min(rgb.width, right + BAND_PAD_PX),
+             min(rgb.height, bottom + BAND_PAD_PX)) for left, top, right, bottom in out]
+
+
+def _cell_groups(cells: list[Cell], which: list[int]) -> list[list[int]]:
+    """The cells (by index) in groups; each group is stacked into one sheet and read in one run."""
+    groups: list[list[int]] = []
     used = 0
-    for top, bottom in bands:
+    for i in which:
         if not groups or used >= CHUNK_PX:
             groups.append([])
             used = 0
-        groups[-1].append((top, bottom))
-        used += bottom - top + BAND_GAP_PX
+        groups[-1].append(i)
+        used += cells[i][3] - cells[i][1] + BAND_GAP_PX
     return groups
 
 
-def _band_sheet(image: Image.Image, group: list[tuple[int, int]]) -> tuple[Image.Image, list[tuple[int, int, int]]]:
-    """These bands stacked on white, a dark band turned light: (the sheet, each band's (top in the sheet,
-    top in the window, height))."""
-    sheet = Image.new("L", (image.width + 2 * SIDE_PX, sum(b - t for t, b in group) + BAND_GAP_PX * (len(group) + 1)), 255)
+def _cell_sheet(image: Image.Image, boxes: list[Cell]) -> tuple[Image.Image, list[tuple[int, int]]]:
+    """These cells stacked on white, a dark cell turned light: (the sheet, each cell's (top in the sheet,
+    height))."""
+    width = max(r - left for left, _, r, _ in boxes) + 2 * SIDE_PX
+    sheet = Image.new("L", (width, sum(b - t for _, t, _, b in boxes) + BAND_GAP_PX * (len(boxes) + 1)), 255)
     where, top = [], BAND_GAP_PX
-    for band_top, band_bottom in group:
-        cut = image.crop((0, band_top, image.width, band_bottom)).convert("L")
+    for box in boxes:
+        cut = image.crop(box).convert("L")
         if statistics.median(cut.resize((32, 8)).getdata()) < 128:
             cut = ImageOps.invert(cut)
         sheet.paste(cut, (SIDE_PX, top))
-        where.append((top, band_top, band_bottom - band_top))
-        top += band_bottom - band_top + BAND_GAP_PX
+        where.append((top, box[3] - box[1]))
+        top += box[3] - box[1] + BAND_GAP_PX
     return sheet, where
 
 
-def _log_bands(image: Image.Image, cuts: list[tuple[int, int]]) -> None:
-    """One numbers-only line: how many bands the window was cut into, their heights and a short hash of
-    each band's pixels (so an early look's bands can be compared with the real look's). No screen text."""
+# ---------------------------------------------------------------------------------------------------
+# The band cache: the main read of each cell, kept in memory by the cell's exact pixels. It holds the
+# words of a cell (so screen text), only in memory: never saved, never sent, gone when Clicky quits. Only a
+# read that ended well is kept, and only the read: what the words mean is judged fresh at every look.
+
+_band_store: OrderedDict[bytes, tuple[tuple[Word, ...], bool]] = OrderedDict()  # key → (words in the cell, early?)
+_stats_local = threading.local()  # the counts of the check this thread is running (for the log)
+
+
+class EarlyStop(Exception):
+    """Enter was pressed: the early job stops before its next read (what it finished is kept)."""
+
+
+def _count(name: str, n: int = 1) -> None:
+    stats = getattr(_stats_local, "stats", None)
+    if stats is not None:
+        stats[name] = stats.get(name, 0) + n
+
+
+def _pixel_key(image: Image.Image, tag: bytes = b"") -> bytes:
+    """What a piece of screen is, exactly: its size, its mode and every pixel."""
+    digest = hashlib.blake2b(digest_size=16)
+    digest.update(tag + f"{image.mode} {image.width}x{image.height}".encode())
+    digest.update(image.tobytes())
+    return digest.digest()
+
+
+def _band_get(key: bytes) -> tuple[tuple[Word, ...], bool] | None:
+    with _cache_lock:
+        kept = _band_store.get(key)
+        if kept is not None:
+            _band_store.move_to_end(key)
+        return kept
+
+
+def _band_put(key: bytes, words: tuple[Word, ...], job: Job | None) -> None:
+    """Keep one cell's read. A cancelled job keeps nothing; a job notes what it added, so Esc can drop it."""
+    with _cache_lock:
+        if job is not None and job.cancelled.is_set():
+            return
+        if key not in _band_store:
+            _band_store[key] = (words, job is not None)
+            if job is not None:
+                job.bands.add(key)
+        _band_store.move_to_end(key)
+        while len(_band_store) > settings.ocr_band_cache_max:
+            _band_store.popitem(last=False)
+
+
+def _drop_bands(keys: set[bytes]) -> None:
+    with _cache_lock:
+        for key in keys:
+            _band_store.pop(key, None)
+    keys.clear()
+
+
+def _log_bands(image: Image.Image, cells: list[Cell], keys: list[bytes]) -> None:
+    """One numbers-only line: how many cells the window was cut into, their sizes and a short hash of each
+    one's pixels (the cache's key, so an early look's cells can be compared with the real look's). No screen
+    text."""
     try:
-        shown = cuts[:40]
-        hashes = [hashlib.blake2b(image.crop((0, t, image.width, b)).tobytes(), digest_size=4).hexdigest()
-                  for t, b in shown]
-        logger.info("privacy: %sband cut: %d in a %dx%d px window, heights %s, hashes %s%s",
-                    "early " if current_job() is not None else "", len(cuts), image.width, image.height,
-                    [b - t for t, b in shown], " ".join(hashes), " (first 40)" if len(cuts) > len(shown) else "")
+        shown = range(min(len(cells), 40))
+        logger.info("privacy: %sband cut: %d in a %dx%d px window, sizes %s, hashes %s%s",
+                    "early " if current_job() is not None else "", len(cells), image.width, image.height,
+                    [f"{cells[i][2] - cells[i][0]}x{cells[i][3] - cells[i][1]}" for i in shown],
+                    " ".join(keys[i][:4].hex() for i in shown), " (first 40)" if len(cells) > 40 else "")
     except Exception:  # noqa: BLE001 - the log only
         logger.debug("privacy: the band log failed")
 
 
+def _slow(exc: Exception | None) -> bool:
+    return isinstance(exc, OutOfTime) or (exc is not None and "time limit" in str(exc))
+
+
 def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[tuple[int, int, int, int]]]:
-    """The window's lines from one main read (the Latin pack) of each group of bands, in the window's own
-    pixels; and the boxes of bands whose read failed (they are blacked, never sent unchecked). Only when no
-    group could be read at all does this raise, so no screenshot is sent."""
-    words: list[Word] = []
+    """The window's lines from one main read (the Latin pack) of its cells, in the window's own pixels. A cell
+    whose pixels were read before (by an early job or an earlier look) is not read again; the others are read
+    in groups. Cells whose read failed or ran out of time are returned as boxes (blacked, never sent
+    unchecked). Only when no cell could be read at all does this raise, so no screenshot is sent."""
+    rgb = image.convert("RGB")
+    cells = _cells(rgb)
+    keys = [_pixel_key(rgb.crop(c), b"cell ") for c in cells]
+    _log_bands(rgb, cells, keys)
+    _count("total", len(cells))
+    job = current_job()
+    have: dict[int, tuple[Word, ...]] = {}
+    missed: list[int] = []
+    for i, key in enumerate(keys):
+        kept = _band_get(key)
+        if kept is None:
+            missed.append(i)
+        else:
+            have[i] = kept[0]
+            _count("reused")
+            _count("reused_early", kept[1])
     failed: list[tuple[int, int, int, int]] = []
-    cuts = _bands(image)
-    _log_bands(image, cuts)
-    groups = _chunks(cuts)
     last: OcrError | None = None
-    for number, group in enumerate(groups):
-        sheet, where = _band_sheet(image, group)
+    for group in _cell_groups(cells, missed):
+        if job is not None and job.finishing.is_set():
+            raise EarlyStop  # Enter: what is read stays kept; the look reads the rest itself
+        sheet, where = _cell_sheet(rgb, [cells[i] for i in group])
         try:
             found = read(sheet, "Latin", MAIN_PSM, deadline)
         except OcrError as exc:
-            job = current_job()
             if str(exc) in ("cancelled", "stopped") or (job is not None and job.cancelled.is_set()):
                 raise
             last = exc
-            failed.extend((0, top, image.width, bottom - top) for top, bottom in group)
+            _count("backstop" if _slow(exc) else "failed", len(group))
+            failed.extend((c[0], c[1], c[2] - c[0], c[3] - c[1]) for c in (cells[i] for i in group))
             continue
+        per: dict[int, list[Word]] = {i: [] for i in group}
         for word in found:
             middle = word.box[1] + word.box[3] / 2
-            for sheet_top, band_top, band_height in where:
-                if sheet_top - BAND_GAP_PX / 2 <= middle < sheet_top + band_height + BAND_GAP_PX / 2:
+            for i, (sheet_top, height) in zip(group, where):
+                if sheet_top - BAND_GAP_PX / 2 <= middle < sheet_top + height + BAND_GAP_PX / 2:
                     x, y, w, h = word.box
-                    block, par, line = word.line
-                    words.append(replace(word, box=(x - SIDE_PX, y - sheet_top + band_top, w, h),
-                                         line=(block + number * 100000, par, line)))
+                    per[i].append(replace(word, box=(x - SIDE_PX, y - sheet_top, w, h)))
                     break
-    slow = isinstance(last, OutOfTime) or (last is not None and "time limit" in str(last))
-    if groups and len(failed) == sum(len(g) for g in groups) and last is not None and not slow:
+        for i in group:
+            have[i] = tuple(per[i])
+            _band_put(keys[i], have[i], job)
+            _count("read")
+    if cells and not have and last is not None and not _slow(last):
         raise last  # tesseract itself can't run: nothing was checked, so nothing is sent
+    words: list[Word] = []
+    for i, cell_words in sorted(have.items()):
+        left, top = cells[i][0], cells[i][1]
+        for word in cell_words:
+            x, y, w, h = word.box
+            block, par, line = word.line
+            words.append(replace(word, box=(x + left, y + top, w, h), line=(block + i * 1_000_000, par, line)))
     return [li for li in _lines(words) if li.text], failed
 
 
@@ -740,7 +880,18 @@ def _risky(line: _Line) -> bool:
 def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
     """Why the page's own address (in the browser's top strip) makes the window private, or ""."""
     strip = image.crop((0, 0, image.width, min(rules.strip_px, image.height)))
-    for word in read(strip, "Latin", 6, deadline):
+    key = _pixel_key(strip.convert("RGB"), b"strip ")
+    kept = _band_get(key)
+    _count("total")
+    if kept is not None:
+        _count("reused")
+        _count("reused_early", kept[1])
+        found = kept[0]
+    else:
+        found = tuple(read(strip, "Latin", 6, deadline))
+        _band_put(key, found, current_job())
+        _count("read")
+    for word in found:
         if not (_HOST.search(word.text) or "/" in word.text):
             continue
         category = check.address_category(word.text)
@@ -1008,6 +1159,7 @@ _cache_lock = threading.Lock()
 def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
+        _band_store.clear()
 
 
 def _store(frame_id: int, key: tuple, found: Region) -> None:
@@ -1042,6 +1194,8 @@ def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser:
             job.cached += 1
         return found, True
     found = check_region(pixels, deadline, browser)  # a failure raises and keeps nothing
+    if "band not read" in found.rules:  # some cells were blacked unread (stuck or out of time): not kept whole,
+        return found, False  # so the next look reads just those cells (the others are in the band cache)
     if job is not None:
         if job.cancelled.is_set():
             raise OcrError("cancelled")
@@ -1096,16 +1250,20 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
     started = time.monotonic()
     times: list[tuple[int, int, int, float, str]] = []  # (frame id, width, height, seconds, how): numbers only
     stopped = False
+    stats: dict[str, int] = {}
+    _stats_local.stats = stats
     try:
         return _check_windows(image, look, deadline, out, private, unseen, times)
     except BaseException:
         stopped = True  # an error ended the check (the caller sends nothing)
         raise
     finally:
-        _log_windows(times, time.monotonic() - started, stopped)
+        _stats_local.stats = None
+        _log_windows(times, time.monotonic() - started, stopped, stats)
 
 
-def _log_windows(times: list[tuple[int, int, int, float, str]], total: float, stopped: bool = False) -> None:
+def _log_windows(times: list[tuple[int, int, int, float, str]], total: float, stopped: bool = False,
+                 stats: dict[str, int] | None = None) -> None:
     """The timing lines of one OCR check: numbers and a how-word only, never screen text. An early job
     logs the same lines with an "early" mark; a real look adds the one `early: N cached, M re-read` line."""
     early = current_job() is not None
@@ -1120,6 +1278,18 @@ def _log_windows(times: list[tuple[int, int, int, float, str]], total: float, st
         logger.info("privacy: %socr timing: stopped before the first window finished, total %.2f s", mark, total)
     else:
         logger.info("privacy: %socr timing: no window to read, total %.2f s", mark, total)
+    if stats and stats.get("total"):
+        reused, from_early = stats.get("reused", 0), stats.get("reused_early", 0)
+        odd = (f", {stats['failed']} not read" if stats.get("failed") else "")
+        if early:
+            logger.info("privacy: early bands: %d total, %d already known, %d read, %d blacked by backstop%s",
+                        stats["total"], reused, stats.get("read", 0), stats.get("backstop", 0), odd)
+        else:
+            logger.info("privacy: bands: %d total, %d reused from early, %d re-read, %d blacked by backstop%s%s",
+                        stats["total"], from_early, stats.get("read", 0), stats.get("backstop", 0),
+                        f", {reused - from_early} reused from earlier looks" if reused > from_early else "", odd)
+    elif not early and times:
+        logger.info("privacy: bands: none cut (every window was answered whole from the cache)")
     if not early:
         cached = sum(1 for t in times if t[4] == "cached")
         logger.info("privacy: early: %d cached, %d re-read", cached, len(times) - cached)
@@ -1155,6 +1325,8 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
                                            v.app_class.lower() in BROWSER_CLASSES)
             done += 1
             how = "cached" if cached else "read"
+        except EarlyStop:
+            break  # Enter: the bands this job finished are kept; this window is left to the look
         except OutOfTime:
             late = True
             how = "out of time"
