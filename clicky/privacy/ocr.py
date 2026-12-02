@@ -32,6 +32,7 @@ import subprocess
 import threading
 import time
 import tomllib
+import traceback
 import unicodedata
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -60,6 +61,14 @@ _running = None  # the tesseract process running now
 _running_job = None  # the early job the running tesseract belongs to (None: a real look's own)
 _stopped = None  # the one stop() killed
 _scope: bool | None = None  # may a run get its own systemd scope? asked once
+
+
+def describe_crash(exc: BaseException) -> str:
+    """For the log: an unexpected error's type and where it happened (function, file and line of the last
+    few steps). Never its message: that could hold text from the screen."""
+    steps = traceback.extract_tb(exc.__traceback__)[-4:]
+    where = " <- ".join(f"{f.name} ({Path(f.filename).name}:{f.lineno})" for f in reversed(steps))
+    return f"{type(exc).__name__} in {where}" if where else type(exc).__name__
 
 
 class OcrError(Exception):
@@ -402,7 +411,7 @@ BAND_PAD_PX = 3  # rows of that gap kept above and below each band
 CHUNK_PX = 1200  # a group of bands is closed once it is this tall (one tesseract run each)
 SIDE_PX = 12  # white space left and right of a band in the sheet
 DIGIT_RUN = re.compile(r"\d{4,}")  # a run of this many digits makes a doubtful line risky
-UNCLEAR_RULES = frozenset({"unreadable spot", "unclear text", "unclear number", "band not read"})
+UNCLEAR_RULES = frozenset({"unreadable spot", "unclear text", "unclear number", "band not read", "window check crashed"})
 
 # Pack → the start of its letters' Unicode names.
 _ALPHABETS = {"Cyrillic": ("CYRILLIC",), "Greek": ("GREEK",), "Arabic": ("ARABIC",), "Hebrew": ("HEBREW",),
@@ -486,6 +495,14 @@ class Region:
     text_px: int = 0  # area of all the lines found, and of bands that weren't read
 
 
+def _clamped(box: tuple[int, int, int, int], size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """A crop box (left, top, right, bottom) pulled inside an image of this size: never reversed, maybe empty.
+    Whatever the OCR reports (past an edge, wider than the image, negative), a crop with it can't raise."""
+    left = min(max(box[0], 0), size[0])
+    top = min(max(box[1], 0), size[1])
+    return (left, top, min(max(box[2], left), size[0]), min(max(box[3], top), size[1]))
+
+
 def _union(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
     left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
     return (left, top, max(b[0] + b[2] for b in boxes) - left, max(b[1] + b[3] for b in boxes) - top)
@@ -522,11 +539,15 @@ def _rows(lines: list[_Line]) -> list[list[_Line]]:
 def _sheet(image: Image.Image, lines: list[_Line], black_white: bool) -> tuple[Image.Image, list[tuple[int, int]]]:
     """Each line cut out with a margin, enlarged, dark ones turned light, stacked on white: (the image,
     each line's (top, bottom) in it)."""
+    if not lines:
+        return Image.new("L", (2 * GAP_PX, GAP_PX), 255), []
     cuts = []
     for line in lines:
         x, y, w, h = line.box
-        cut = image.crop((max(0, x - MARGIN_PX), max(0, y - MARGIN_PX), min(image.width, x + w + MARGIN_PX),
-                          min(image.height, y + h + MARGIN_PX))).convert("L")
+        box = _clamped((x - MARGIN_PX, y - MARGIN_PX, x + w + MARGIN_PX, y + h + MARGIN_PX), image.size)
+        cut = image.crop(box).convert("L")
+        if cut.width < 1 or cut.height < 1:  # a line off the image: a blank scrap keeps the lines in step
+            cut = Image.new("L", (1, 1), 255)
         cut = cut.resize((cut.width * ZOOM, cut.height * ZOOM), Image.LANCZOS)
         if statistics.median(cut.resize((32, 8)).getdata()) < 128:
             cut = ImageOps.invert(cut)
@@ -779,9 +800,10 @@ def _dot_row(image: Image.Image, line: _Line, rules: _Rules) -> bool:
     below, width, _, _, _ = rules.dot_geometry
     x, y, w, h = line.box
     right = x + width
-    return any(_dots_in(image.crop(box), rules) for box in (
-        (max(0, x - MARGIN_PX), y + h + 2, min(image.width, right), min(image.height, y + h + below)),
-        (min(image.width, x + w + 2), max(0, y - MARGIN_PX), min(image.width, right), min(image.height, y + h + MARGIN_PX))))
+    boxes = (
+        (x - MARGIN_PX, y + h + 2, right, y + h + below),
+        (x + w + 2, y - MARGIN_PX, right, y + h + MARGIN_PX))
+    return any(_dots_in(image.crop(box), rules) for box in (_clamped(b, image.size) for b in boxes))
 
 
 def _dots_in(area: Image.Image, rules: _Rules) -> bool:
@@ -1035,13 +1057,17 @@ def check_screen(image: Image.Image, look: check.Look) -> Screen:
     unseen: set[int] = set()
     started = time.monotonic()
     times: list[tuple[int, int, int, float, str]] = []  # (frame id, width, height, seconds, how): numbers only
+    stopped = False
     try:
         return _check_windows(image, look, deadline, out, private, unseen, times)
+    except BaseException:
+        stopped = True  # an error ended the check (the caller sends nothing)
+        raise
     finally:
-        _log_windows(times, time.monotonic() - started)
+        _log_windows(times, time.monotonic() - started, stopped)
 
 
-def _log_windows(times: list[tuple[int, int, int, float, str]], total: float) -> None:
+def _log_windows(times: list[tuple[int, int, int, float, str]], total: float, stopped: bool = False) -> None:
     """The timing lines of one OCR check: numbers and a how-word only, never screen text. An early job
     logs the same lines with an "early" mark; a real look adds the one `early: N cached, M re-read` line."""
     early = current_job() is not None
@@ -1052,6 +1078,8 @@ def _log_windows(times: list[tuple[int, int, int, float, str]], total: float) ->
         frame_id, width, height, seconds, how = max(times, key=lambda t: t[3])
         logger.info("privacy: %socr timing: %d window(s), slowest id %d (%dx%d px, %.2f s, %s), total %.2f s",
                     mark, len(times), frame_id, width, height, seconds, how, total)
+    elif stopped:
+        logger.info("privacy: %socr timing: stopped before the first window finished, total %.2f s", mark, total)
     else:
         logger.info("privacy: %socr timing: no window to read, total %.2f s", mark, total)
     if not early:
@@ -1093,6 +1121,13 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
             late = True
             how = "out of time"
             found = Region(((0, 0, *part.size),), "not read in time" if unread else "")
+        except OcrError:
+            raise  # the check couldn't run: nothing is sent
+        except Exception as exc:  # noqa: BLE001 - a bug in the rules: only this window is blacked, whole
+            how = "crashed"
+            logger.error("privacy: a window's check crashed, the whole window is blacked: %s", describe_crash(exc))
+            area_px = part.width * part.height
+            found = Region(((0, 0, *part.size),), "", ("window check crashed",), 0, 1, area_px, area_px)
         times.append((v.frame_id, part.width, part.height, time.monotonic() - began, how))
         why = found.strong
         seen["lines"] += found.lines

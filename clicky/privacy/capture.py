@@ -533,13 +533,7 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     else:
         _pixels_taken()  # the final pixels are in: nothing reads the screen again for this look
     progress.go("ocr")
-    try:
-        if early is not None:
-            read = await _off_loop(_in_job, early, OCR_CHECK, image, the_look)
-        else:
-            read = await _off_loop(OCR_CHECK, image, the_look)
-    except Exception:  # noqa: BLE001 - an OCR failure: no screenshot leaves (N2)
-        read = OcrResult(False, "the OCR check raised")
+    read = await _off_loop(_ocr_step, early, image, the_look)
     if early is not None:
         early.ok = read.ok
         return None
@@ -591,6 +585,16 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
 # cache's pixel-keyed answers, and only when it ended well (a cancelled or failed one keeps nothing).
 
 WARM_LIMIT_S = 30.0  # the whole early job
+
+
+def _ocr_step(job: ocr.Job | None, image: Image.Image, the_look: check.Look) -> OcrResult:
+    """The OCR check of one look (for an early job, as that job's work). Anything it raises means no
+    screenshot leaves (N2); the log gets the error's type and where, never its message."""
+    try:
+        return _in_job(job, OCR_CHECK, image, the_look) if job is not None else OCR_CHECK(image, the_look)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("privacy: the OCR check raised: %s", ocr.describe_crash(exc))
+        return OcrResult(False, "the OCR check raised")
 
 
 def _in_job(job: ocr.Job, fn: Callable, *args):
