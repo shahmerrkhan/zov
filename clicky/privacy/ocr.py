@@ -679,13 +679,29 @@ def _band_sheet(image: Image.Image, group: list[tuple[int, int]]) -> tuple[Image
     return sheet, where
 
 
+def _log_bands(image: Image.Image, cuts: list[tuple[int, int]]) -> None:
+    """One numbers-only line: how many bands the window was cut into, their heights and a short hash of
+    each band's pixels (so an early look's bands can be compared with the real look's). No screen text."""
+    try:
+        shown = cuts[:40]
+        hashes = [hashlib.blake2b(image.crop((0, t, image.width, b)).tobytes(), digest_size=4).hexdigest()
+                  for t, b in shown]
+        logger.info("privacy: %sband cut: %d in a %dx%d px window, heights %s, hashes %s%s",
+                    "early " if current_job() is not None else "", len(cuts), image.width, image.height,
+                    [b - t for t, b in shown], " ".join(hashes), " (first 40)" if len(cuts) > len(shown) else "")
+    except Exception:  # noqa: BLE001 - the log only
+        logger.debug("privacy: the band log failed")
+
+
 def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[tuple[int, int, int, int]]]:
     """The window's lines from one main read (the Latin pack) of each group of bands, in the window's own
     pixels; and the boxes of bands whose read failed (they are blacked, never sent unchecked). Only when no
     group could be read at all does this raise, so no screenshot is sent."""
     words: list[Word] = []
     failed: list[tuple[int, int, int, int]] = []
-    groups = _chunks(_bands(image))
+    cuts = _bands(image)
+    _log_bands(image, cuts)
+    groups = _chunks(cuts)
     last: OcrError | None = None
     for number, group in enumerate(groups):
         sheet, where = _band_sheet(image, group)
@@ -852,6 +868,14 @@ def _lowered(lines: list[_Line], rules: _Rules) -> bool:
     return sum(f" {marker} " in text for marker in rules.markers) >= rules.needed
 
 
+def _log_rules(by_rule: dict[str, list[int]], text_px: int = 0) -> None:
+    """One numbers-only line: for each rule that blacked something, how many spots and how many pixels
+    (and the text area they are measured against). It says which rule moved the hidden share."""
+    if by_rule:
+        logger.info("privacy: %sblacked by rule: %s; text area %d px", "early " if current_job() is not None else "",
+                    ", ".join(f"{rule} {n} spot(s) {px} px" for rule, (n, px) in sorted(by_rule.items())), text_px)
+
+
 def check_region(image: Image.Image, deadline: float, browser: bool = False) -> Region:
     """Read one window's pixels and say what to black and whether the whole window is private. `browser`:
     its top strip is read for the address. Raises OcrError when any read fails (nothing is sent)."""
@@ -863,10 +887,20 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
     boxes: list[tuple[int, int, int, int]] = list(failed)
     used: set[str] = {"band not read"} if failed else set()
     lost_px = sum(w * h for _, _, w, h in failed)
+    by_rule: dict[str, list[int]] = {}  # rule → [how many spots, their area]: for the log, numbers only
+
+    def tally(rule: str, box: tuple[int, int, int, int]) -> None:
+        entry = by_rule.setdefault(rule, [0, 0])
+        entry[0] += 1
+        entry[1] += max(0, box[2]) * max(0, box[3])
+
+    if failed:
+        by_rule["band not read"] = [len(failed), lost_px]
     for line in lines:  # the main read is all there is: a line it isn't sure of is blacked, alone
         if _chars(line.text) >= MIN_CHARS and line.conf < CONF_OK:
             line.unread = True
     if not lines:
+        _log_rules(by_rule)
         return Region(tuple(boxes), address, tuple(sorted(used)), 0, 0, lost_px, lost_px)
     rows = _rows(lines)
     strong: list[str] = [address] if address else []
@@ -876,6 +910,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
     def black_block(line: _Line, rule: str) -> None:
         boxes.append(_union([li.box for li in lines if li.block == line.block]))
         used.add(rule)
+        tally(rule, boxes[-1])
 
     def around(i: int, far: int = 1) -> list[_Line]:
         return [li for row in rows[max(0, i - far):i + far + 1] for li in row]
@@ -894,6 +929,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
         x, y, w, h = line.box
         boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
         used.add(rule)
+        tally(rule, boxes[-1])
 
     unsure: list[_Line] = [li for li in lines if li.unread]
     for line in lines:
@@ -919,6 +955,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
                 x, y, w, h = line.box
                 boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
                 used.add("unreadable spot")
+                tally("unreadable spot", boxes[-1])
                 continue
             if id(line) not in reads:
                 continue
@@ -955,6 +992,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
             for line in where:
                 black_block(line, "listed number")
     area = sum(li.box[2] * li.box[3] for li in lines)
+    _log_rules(by_rule, area)
     return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)), len(lines),
                   len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px)
 
