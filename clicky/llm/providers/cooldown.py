@@ -32,7 +32,11 @@ MAX_COOLDOWN_S = 600.0  # a server's retry-after is never believed past 10 minut
 _UNTIL_RESTART = float("inf")
 
 
-def _seconds_for(failure: Failure, now: float) -> float | None:
+# A daily limit ends at the provider's own reset: midnight Pacific unless listed here (OpenRouter: midnight UTC).
+_DAILY_RESET = {"openrouter": usage_store.next_utc_reset}
+
+
+def _seconds_for(failure: Failure, now: float, name: str = "") -> float | None:
     """How long to skip the provider: seconds, inf (until restart), or None for no cooldown."""
     kind = failure.kind
     if kind in (FailureKind.BAD_KEY, FailureKind.BAD_REQUEST):
@@ -40,7 +44,8 @@ def _seconds_for(failure: Failure, now: float) -> float | None:
     if kind is FailureKind.TOO_LARGE:
         return None
     if kind is FailureKind.DAILY:
-        return max(0.0, usage_store.next_reset().timestamp() - now)
+        reset = _DAILY_RESET.get(name, usage_store.next_reset)
+        return max(0.0, reset().timestamp() - now)
     if kind in (FailureKind.BUSY, FailureKind.RATE) and failure.retry_after is not None:
         return min(max(failure.retry_after, 0.0), MAX_COOLDOWN_S)
     return DEFAULT_COOLDOWN_S
@@ -81,7 +86,7 @@ class Cooldowns:
         """Remember that `name` failed. Returns the seconds it will be skipped (inf = until restart), or None
         when this kind sets no cooldown. A longer cooldown already running is kept, never shortened."""
         now = self._clock()
-        seconds = _seconds_for(failure, now)
+        seconds = _seconds_for(failure, now, name)
         if seconds is None:
             logger.info("provider %s failed (%s): no cooldown", name, failure.kind.value)
             return None

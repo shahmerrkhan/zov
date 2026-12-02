@@ -61,6 +61,14 @@ class Settings(BaseSettings):
         default="low",
         description="Reasoning effort for GROQ_FAST_MODEL (low, so the first word arrives inside the 3 s cap).",
     )
+    openrouter_api_key: str = Field(
+        default="",
+        description="OpenRouter API key. Empty = OpenRouter is skipped in the provider chain.",
+    )
+    openrouter_model: str = Field(
+        default="google/gemma-4-31b-it:free",
+        description="The one pinned OpenRouter model id (swap it here; the id is used for fast and strong).",
+    )
     fast_first_word_timeout_s: float = Field(
         default=10.0,
         description="Seconds the fast model (attempt + busy retry) gets to produce its first word.",
