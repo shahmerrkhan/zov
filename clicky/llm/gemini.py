@@ -185,6 +185,7 @@ def _build_contents(request: GeminiRequest) -> list[types.Content]:
 
 class GeminiClient:
     CHECKS_SEAL = True  # it refuses any request the door didn't seal (_require_sealed); the door checks this
+    TAKES_IMAGES = True  # screenshots may go to Gemini (llm/providers/base.py)
 
     def __init__(self, api_key: str, max_tokens: int = 8192) -> None:
         self._max_tokens = max_tokens
