@@ -526,7 +526,8 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
                 await closing
     if the_look.all_black and before.tree is None:
         notes.append(NOTE_NO_TREE)
-    the_look = replace(the_look, origin=origin, deadline=started + limit - OCR_SPARE_S)
+    the_look = replace(the_look, origin=origin, deadline=started + limit - OCR_SPARE_S,
+                       own_boxes=tuple(_own_boxes(before.tree, after.tree)))
     if early is not None:
         if path != check.OWN_PIXELS:  # a screen grab would hold Clicky's own bar: it could never match
             logger.info("privacy: early: skipped (the look would use the screen grab)")

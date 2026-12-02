@@ -117,6 +117,7 @@ class Job:
         self.bands: set[bytes] = set()  # the cache keys this job added (Esc drops exactly these)
         self.skipped = False  # the look would have used the screen grab: nothing to warm up
         self.staged: dict[int, tuple[tuple, Region]] = {}  # frame id → (key, answer), merged only by end(True)
+        self.staged_tiles: dict[int, tuple] = {}  # frame id → tile map (hashes only), merged by end(True)
         self.read = 0  # windows this job read with tesseract (for the log)
         self.cached = 0  # windows it found already answered
         self.ok = False  # the OCR step ended well (set by the early look)
@@ -127,6 +128,7 @@ class Job:
         self.cancelled.set()
         self.wake.set()
         self.staged.clear()
+        self.staged_tiles.clear()
         _drop_bands(self.bands)  # Esc drops everything this job read (bands added after this are refused)
         try:
             with _state:
@@ -149,9 +151,15 @@ class Job:
             with _cache_lock:
                 for frame_id, (key, found) in self.staged.items():
                     _store(frame_id, key, found)
+                for frame_id, tiles in self.staged_tiles.items():
+                    _early_tiles[frame_id] = tiles
+                    _early_tiles.move_to_end(frame_id)
+                while len(_early_tiles) > CACHE_WINDOWS:
+                    _early_tiles.popitem(last=False)
         else:
             _drop_bands(self.bands)
         self.staged.clear()
+        self.staged_tiles.clear()
         with _early_lock:
             if _early is self:
                 _early = None
@@ -1160,6 +1168,7 @@ def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
         _band_store.clear()
+        _early_tiles.clear()
 
 
 def _store(frame_id: int, key: tuple, found: Region) -> None:
@@ -1179,7 +1188,71 @@ def _kept(frame_id: int, key: tuple) -> Region | None:
     return None
 
 
-def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser: bool) -> tuple[Region, bool]:
+# ---------------------------------------------------------------------------------------------------
+# Why a look re-reads what the early read finished (a log only; it changes nothing). The early job keeps,
+# per window, one short hash per tile of the screen image (never a pixel); a real look that misses the
+# cache compares its own tiles with them and logs how much changed and where. Numbers and yes/no only.
+
+TILE_PX = 16
+_early_tiles: OrderedDict[int, tuple] = OrderedDict()  # frame id → (area, {tile: (digest, width, height)})
+
+
+def _tile_map(pixels: Image.Image, area: tuple[int, int, int, int]) -> tuple:
+    """(the window's area on the image, a hash of every TILE_PX tile of the image grid inside it)."""
+    left, top, right, bottom = area
+    tiles: dict[tuple[int, int], tuple[bytes, int, int]] = {}
+    for ty in range(top // TILE_PX, (bottom - 1) // TILE_PX + 1):
+        for tx in range(left // TILE_PX, (right - 1) // TILE_PX + 1):
+            x0, y0 = max(left, tx * TILE_PX), max(top, ty * TILE_PX)
+            x1, y1 = min(right, (tx + 1) * TILE_PX), min(bottom, (ty + 1) * TILE_PX)
+            cut = pixels.crop((x0 - left, y0 - top, x1 - left, y1 - top))
+            tiles[(tx, ty)] = (hashlib.blake2b(cut.tobytes(), digest_size=8).digest(), x1 - x0, y1 - y0)
+    return area, tiles
+
+
+def _log_changed(frame_id: int, pixels: Image.Image, area: tuple[int, int, int, int],
+                 own: tuple[tuple[int, int, int, int], ...]) -> None:
+    """One numbers-only line when this window's pixels differ from what the early job read: the share of the
+    window's pixels that changed (in whole tiles), the box of the changed tiles on the screen image, and
+    whether that box overlaps one of Clicky's own windows. Never raises, never keeps a pixel."""
+    try:
+        with _cache_lock:
+            before = _early_tiles.pop(frame_id, None)  # used once: a later look compares with its own early
+        if before is None:
+            return
+        old_area, old = before
+        _, new = _tile_map(pixels, area)
+        changed, total = 0, 0
+        box: list[int] | None = None
+        for tile in old.keys() | new.keys():
+            a, b = old.get(tile), new.get(tile)
+            total += max(a[1] * a[2] if a else 0, b[1] * b[2] if b else 0)
+            if a == b:
+                continue
+            changed += max(a[1] * a[2] if a else 0, b[1] * b[2] if b else 0)
+            x0, y0 = tile[0] * TILE_PX, tile[1] * TILE_PX
+            if box is None:
+                box = [x0, y0, x0 + TILE_PX, y0 + TILE_PX]
+            else:
+                box = [min(box[0], x0), min(box[1], y0), max(box[2], x0 + TILE_PX), max(box[3], y0 + TILE_PX)]
+        if box is None:
+            logger.info("privacy: window %d: the early read's tiles match but the window's key differs", frame_id)
+            return
+        hull = (min(old_area[0], area[0]), min(old_area[1], area[1]), max(old_area[2], area[2]),
+                max(old_area[3], area[3]))
+        box = [max(box[0], hull[0]), max(box[1], hull[1]), min(box[2], hull[2]), min(box[3], hull[3])]
+        hits = any(x < box[2] and box[0] < x + w and y < box[3] and box[1] < y + h for x, y, w, h in own)
+        logger.info("privacy: window %d changed since the early read: %.1f%% of its pixels, box %d,%d %dx%d "
+                    "(16 px tiles), overlaps a Zov window: %s", frame_id, 100.0 * changed / max(1, total),
+                    box[0], box[1], box[2] - box[0], box[3] - box[1], "yes" if hits else "no")
+    except Exception:  # noqa: BLE001 - the log only
+        logger.debug("privacy: the changed-pixels log failed")
+
+
+
+def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser: bool,
+                   area: tuple[int, int, int, int] | None = None,
+                   own: tuple[tuple[int, int, int, int], ...] = ()) -> tuple[Region, bool]:
     """(`check_region`, or the window's last answer when its size and every pixel are the same; and
     whether it came from the cache). An early job stages what it reads; a real look that misses while an
     early job runs waits for it (up to `deadline`) before reading the window itself."""
@@ -1193,6 +1266,8 @@ def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser:
         if job is not None:
             job.cached += 1
         return found, True
+    if job is None and area is not None:
+        _log_changed(frame_id, pixels, area, own)  # a real look that must read: why? (log only)
     found = check_region(pixels, deadline, browser)  # a failure raises and keeps nothing
     if "band not read" in found.rules:  # some cells were blacked unread (stuck or out of time): not kept whole,
         return found, False  # so the next look reads just those cells (the others are in the band cache)
@@ -1200,6 +1275,11 @@ def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser:
         if job.cancelled.is_set():
             raise OcrError("cancelled")
         job.staged[frame_id] = (key, found)
+        if area is not None:
+            try:
+                job.staged_tiles[frame_id] = _tile_map(pixels, area)
+            except Exception:  # noqa: BLE001 - the log's data only
+                logger.debug("privacy: the tile map failed")
         job.read += 1
     else:
         with _cache_lock:
@@ -1300,6 +1380,7 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
     done, late, blacked, painted_spots = 0, False, False, 0
     seen = {"lines": 0, "unsure": 0, "hidden": 0, "text": 0, "unclear": False, "other": False}
     job = current_job()
+    own = tuple((x - look.origin[0], y - look.origin[1], w, h) for x, y, w, h in look.own_boxes)  # image coords
     for index in reversed(range(len(look.verdicts))):
         if job is not None:
             if job.cancelled.is_set():
@@ -1322,7 +1403,7 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
         began = time.monotonic()
         try:  # an unchanged window is answered from the cache, even once time has run out
             found, cached = _cached_region(v.frame_id, pixels, 0.0 if late else deadline,
-                                           v.app_class.lower() in BROWSER_CLASSES)
+                                           v.app_class.lower() in BROWSER_CLASSES, area, own)
             done += 1
             how = "cached" if cached else "read"
         except EarlyStop:
