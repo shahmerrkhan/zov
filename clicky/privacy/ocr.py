@@ -5,13 +5,15 @@ a hard memory cap (its own systemd scope, else a watcher on its RSS), one thread
 environment, the image on stdin and the result on stdout. Nothing is written to disk. Any failure raises
 `OcrError`, and the caller sends no screenshot (N2). Never logs text read from the screen.
 
-The recheck (`check_region`): one read of a window's pixels with the Latin pack; every unreadable line is
-cut out, enlarged and read again; doubtful lines are tried with the Cyrillic and Greek packs (and, when
-script detection names one, another pack); every suspicious line (a list phrase or a near-miss, a web
-address, a weak word, a long number) is read a second time in black and white; a browser's toolbar strip
-is read for its address. Cut-out lines are stacked into one image, so each of these is one run, not one
-per line. What comes back is only where to black and why. How much evidence hides a block or a whole
-window is set in window_rules.toml.
+The recheck (`check_region`): a window's pixels are cut into bands at rows that are perfectly one colour
+(those rows hold no ink and aren't read), stacked into sheets (a dark band turned light) and read once
+each with the Latin pack. Nothing is read twice in the look: a line the read isn't sure of is blacked
+by itself (under confidence 60; or 60 to 75 when it holds a listed word, four digits in a row, a web or
+email address or looks like another alphabet; or a long digit run no number rule listed), and a group of
+bands whose read fails is blacked as it stands. Only when tesseract can't run at all does the check
+fail. A browser's toolbar strip is read for its address. What comes back is only where to black and why.
+How much evidence hides a block or a whole window is set in window_rules.toml. The zoom, other-pack and
+script-detection helpers below are kept for the later background re-reads.
 
 The cache: a window whose pixels haven't changed isn't read again. It holds a hash of the pixels and the
 answer (positions and reasons, never text or pixels), in memory only, and ends with the program.
@@ -33,11 +35,11 @@ import tomllib
 import unicodedata
 from collections import OrderedDict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from ..acting import words as word_lists
 from ..config import settings
@@ -393,6 +395,14 @@ DOUBTFUL_CONF = 75.0  # below this the Latin read may be Cyrillic or Greek read 
 SCRIPT_SHARE = 0.6  # of a pack's letters in its own alphabet, for its read to be believed
 OSD_CONF = 2.0  # script detection's confidence, to believe the script it names
 GAP_PX = 30  # white space between cut-out lines stacked into one image
+MAIN_PSM = 11  # sparse text: finds a lone word or clock that the page layout read (3) drops
+MIN_GAP_PX = 24  # a window is cut into bands where this many rows in a row are perfectly one colour
+BAND_GAP_PX = 16  # white space between bands stacked in one sheet
+BAND_PAD_PX = 3  # rows of that gap kept above and below each band
+CHUNK_PX = 1200  # a group of bands is closed once it is this tall (one tesseract run each)
+SIDE_PX = 12  # white space left and right of a band in the sheet
+DIGIT_RUN = re.compile(r"\d{4,}")  # a run of this many digits makes a doubtful line risky
+UNCLEAR_RULES = frozenset({"unreadable spot", "unclear text", "unclear number", "band not read"})
 
 # Pack → the start of its letters' Unicode names.
 _ALPHABETS = {"Cyrillic": ("CYRILLIC",), "Greek": ("GREEK",), "Arabic": ("ARABIC",), "Hebrew": ("HEBREW",),
@@ -403,6 +413,7 @@ _OSD_PACKS = {"Arabic": ("Arabic",), "Hebrew": ("Hebrew",), "Devanagari": ("Deva
               "Han": ("HanS", "HanT"), "Japanese": ("Japanese",), "Korean": ("Hangul",), "Hangul": ("Hangul",)}
 
 _HOST = re.compile(r"[A-Za-z0-9-]+\.[A-Za-z]{2,}")  # looks like a web address, not a tab's cut-off title
+_EMAIL = re.compile(r"\S+@\S+\.[A-Za-z]{2,}")
 _URL = re.compile(r"\S*(?:://|www\.|[A-Za-z0-9-]\.[A-Za-z]{2,}/)\S*")
 
 
@@ -469,6 +480,10 @@ class Region:
     boxes: tuple[tuple[int, int, int, int], ...] = ()  # to black, in the region's pixels
     strong: str = ""  # why the whole window is private
     rules: tuple[str, ...] = ()  # which rules blacked something (for the log)
+    lines: int = 0  # lines the main read found (for the log)
+    unsure: int = 0  # lines blacked alone because they weren't clear enough
+    hidden_px: int = 0  # area of what was blacked alone for that reason, and of bands that weren't read
+    text_px: int = 0  # area of all the lines found, and of bands that weren't read
 
 
 def _union(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
@@ -578,29 +593,111 @@ def _named_script(image: Image.Image, lines: list[_Line], deadline: float) -> st
     return found.get("Script", "").strip() if sure else ""
 
 
-def _read_lines(image: Image.Image, deadline: float) -> list[_Line]:
-    """The region's lines. Order for a doubtful one: zoomed Latin read, then the other packs, and only
-    then does it stay unreadable."""
-    lines = [li for li in _lines(read(image, "Latin", 3, deadline)) if li.text]
-    low = [li for li in lines if li.conf < CONF_OK and _chars(li.text) >= MIN_CHARS]
-    for line, (text, conf) in zip(low, _zoom_all(image, low, False, deadline)):
-        if text and conf >= CONF_OK:
-            line.text, line.conf = text, conf
+def _flat_rows(image: Image.Image) -> list[bool]:
+    """For each row: is every pixel in it exactly the same colour? (A row is flat only when it holds no
+    ink at all, so skipping it can never skip text.)"""
+    rgb = image.convert("RGB")
+    width, height = rgb.size
+    if width < 2:
+        return [True] * height
+    diff = ImageChops.difference(rgb.crop((0, 0, width - 1, height)), rgb.crop((1, 0, width, height)))
+    red, green, blue = diff.split()
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 255 if v else 0)
+    column = changed.convert("F").resize((1, height), Image.Resampling.BOX)
+    return [v == 0.0 for v in column.getdata()]
+
+
+def _bands(image: Image.Image) -> list[tuple[int, int]]:
+    """The window's rows that may hold text, as (top, bottom) bands. A cut is made only where at least
+    `MIN_GAP_PX` rows in a row are perfectly flat (never through a line), and those flat rows aren't read."""
+    flat = _flat_rows(image)
+    height = len(flat)
+    bands: list[tuple[int, int]] = []
+    start, gap = None, 0
+    for y, is_flat in enumerate(flat):
+        if is_flat:
+            if start is not None:
+                gap += 1
+                if gap >= MIN_GAP_PX:
+                    bands.append((start, y - gap + 1))
+                    start, gap = None, 0
         else:
-            line.unread = True
-    doubtful = [li for li in lines if _chars(li.text) >= MIN_CHARS
-                and (li.unread or li.conf < DOUBTFUL_CONF or _odd(li.text))]
-    for lang in ("Cyrillic", "Greek"):
-        if doubtful:
-            _try_pack(image, doubtful, lang, deadline)
-            doubtful = [li for li in doubtful if li.lang == "Latin"]
-    left = [li for li in lines if li.unread]
-    if left:
-        for lang in _OSD_PACKS.get(_named_script(image, left, deadline), ()):
-            _try_pack(image, [li for li in left if li.unread], lang, deadline)
-            if not any(li.unread for li in left):
-                break
-    return lines
+            if start is None:
+                start = y
+            gap = 0
+    if start is not None:
+        bands.append((start, height - gap))
+    return [(max(0, top - BAND_PAD_PX), min(height, bottom + BAND_PAD_PX)) for top, bottom in bands]
+
+
+def _chunks(bands: list[tuple[int, int]]) -> list[list[tuple[int, int]]]:
+    """The bands in groups; each group is stacked into one sheet and read in one run."""
+    groups: list[list[tuple[int, int]]] = []
+    used = 0
+    for top, bottom in bands:
+        if not groups or used >= CHUNK_PX:
+            groups.append([])
+            used = 0
+        groups[-1].append((top, bottom))
+        used += bottom - top + BAND_GAP_PX
+    return groups
+
+
+def _band_sheet(image: Image.Image, group: list[tuple[int, int]]) -> tuple[Image.Image, list[tuple[int, int, int]]]:
+    """These bands stacked on white, a dark band turned light: (the sheet, each band's (top in the sheet,
+    top in the window, height))."""
+    sheet = Image.new("L", (image.width + 2 * SIDE_PX, sum(b - t for t, b in group) + BAND_GAP_PX * (len(group) + 1)), 255)
+    where, top = [], BAND_GAP_PX
+    for band_top, band_bottom in group:
+        cut = image.crop((0, band_top, image.width, band_bottom)).convert("L")
+        if statistics.median(cut.resize((32, 8)).getdata()) < 128:
+            cut = ImageOps.invert(cut)
+        sheet.paste(cut, (SIDE_PX, top))
+        where.append((top, band_top, band_bottom - band_top))
+        top += band_bottom - band_top + BAND_GAP_PX
+    return sheet, where
+
+
+def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[tuple[int, int, int, int]]]:
+    """The window's lines from one main read (the Latin pack) of each group of bands, in the window's own
+    pixels; and the boxes of bands whose read failed (they are blacked, never sent unchecked). Only when no
+    group could be read at all does this raise, so no screenshot is sent."""
+    words: list[Word] = []
+    failed: list[tuple[int, int, int, int]] = []
+    groups = _chunks(_bands(image))
+    last: OcrError | None = None
+    for number, group in enumerate(groups):
+        sheet, where = _band_sheet(image, group)
+        try:
+            found = read(sheet, "Latin", MAIN_PSM, deadline)
+        except OcrError as exc:
+            job = current_job()
+            if str(exc) in ("cancelled", "stopped") or (job is not None and job.cancelled.is_set()):
+                raise
+            last = exc
+            failed.extend((0, top, image.width, bottom - top) for top, bottom in group)
+            continue
+        for word in found:
+            middle = word.box[1] + word.box[3] / 2
+            for sheet_top, band_top, band_height in where:
+                if sheet_top - BAND_GAP_PX / 2 <= middle < sheet_top + band_height + BAND_GAP_PX / 2:
+                    x, y, w, h = word.box
+                    block, par, line = word.line
+                    words.append(replace(word, box=(x - SIDE_PX, y - sheet_top + band_top, w, h),
+                                         line=(block + number * 100000, par, line)))
+                    break
+    slow = isinstance(last, OutOfTime) or (last is not None and "time limit" in str(last))
+    if groups and len(failed) == sum(len(g) for g in groups) and last is not None and not slow:
+        raise last  # tesseract itself can't run: nothing was checked, so nothing is sent
+    return [li for li in _lines(words) if li.text], failed
+
+
+def _risky(line: _Line) -> bool:
+    """A line read with middling confidence that could be hiding something private: a listed or near-miss
+    word, four digits in a row, a web or email address, or a look-alike of another alphabet."""
+    text = line.text
+    return bool(word_lists.privacy_hits(text) or word_lists.weak_hits(text) or _URL.search(text)
+                or _EMAIL.search(text) or DIGIT_RUN.search(text) or _near_miss(text) or _odd(text))
 
 
 def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
@@ -740,12 +837,16 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
     if not patterns.rules_readable():
         raise OcrError("the number rules couldn't be read")
     address = _toolbar_address(image, deadline, rules) if browser else ""
-    lines = _read_lines(image, deadline)
+    lines, failed = _read_bands(image, deadline)
+    boxes: list[tuple[int, int, int, int]] = list(failed)
+    used: set[str] = {"band not read"} if failed else set()
+    lost_px = sum(w * h for _, _, w, h in failed)
+    for line in lines:  # the main read is all there is: a line it isn't sure of is blacked, alone
+        if _chars(line.text) >= MIN_CHARS and line.conf < CONF_OK:
+            line.unread = True
     if not lines:
-        return Region(strong=address)
+        return Region(tuple(boxes), address, tuple(sorted(used)), 0, 0, lost_px, lost_px)
     rows = _rows(lines)
-    boxes: list[tuple[int, int, int, int]] = []
-    used: set[str] = set()
     strong: list[str] = [address] if address else []
     lowered = _lowered(lines, rules)
     strip = rules.strip_px if browser else 0
@@ -761,17 +862,32 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
         """May this line count towards hiding the window? Not unreadable, not a tab or a bookmark."""
         return not line.unread and line.box[1] + line.box[3] / 2 >= strip
 
+    listed: set[int] = set()
     for _, where in _patterns_in(rows, {}):
         for line in where:
             black_block(line, "listed number")
+            listed.add(id(line))
+
+    def black_alone(line: _Line, rule: str) -> None:
+        x, y, w, h = line.box
+        boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
+        used.add(rule)
+
+    unsure: list[_Line] = [li for li in lines if li.unread]
+    for line in lines:
+        if line.unread:
+            continue
+        if line.conf < DOUBTFUL_CONF and _risky(line):
+            black_alone(line, "unclear text")  # it stays in the checks below too: a phrase may still hide the window
+            unsure.append(line)
+        elif sum(c.isdigit() for c in line.text) >= CARD_LIKE and id(line) not in listed:
+            black_alone(line, "unclear number")  # a card read with one wrong digit fails its checksum
+            unsure.append(line)
     suspicious = [li for li in lines if not li.unread and (
         word_lists.privacy_hits(li.text) or word_lists.weak_hits(li.text) or _URL.search(li.text)
         or _near_miss(li.text) or sum(c.isdigit() for c in li.text) >= CARD_LIKE)]
-    reads: dict[int, tuple[str, float]] = {}
-    for lang in dict.fromkeys(li.lang for li in suspicious):
-        group = [li for li in suspicious if li.lang == lang]
-        reads.update(zip(map(id, group), _zoom_all(image, group, True, deadline, lang)))
-    second = {key: text for key, (text, _) in reads.items()}
+    reads: dict[int, tuple[str, float]] = {id(li): (li.text, li.conf) for li in suspicious}
+    second: dict[int, str] = {}
     for i, row in enumerate(rows):
         for line in row:
             if rules.dots.search(line.text):
@@ -816,7 +932,9 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
         for _, where in _patterns_in(rows, second):
             for line in where:
                 black_block(line, "listed number")
-    return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)))
+    area = sum(li.box[2] * li.box[3] for li in lines)
+    return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)), len(lines),
+                  len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -886,6 +1004,8 @@ class Screen:
     unseen: frozenset[int]  # unread-inside windows with no visible pixel: nothing was checked for them
     blacked: bool  # something was blacked here
     spots: int = 0  # how many blackout boxes this check painted (a whole window counts as one); for the log
+    unclear: bool = False  # something was blacked because the text wasn't clear enough to be sure
+    other: bool = False  # something was blacked for another reason (a private phrase or number, a window)
 
 
 def _visible(look: check.Look, index: int, size: tuple[int, int]) -> Image.Image:
@@ -942,6 +1062,7 @@ def _log_windows(times: list[tuple[int, int, int, float, str]], total: float) ->
 def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: Image.Image,
                    private: dict[int, str], unseen: set[int], times: list) -> Screen:
     done, late, blacked, painted_spots = 0, False, False, 0
+    seen = {"lines": 0, "unsure": 0, "hidden": 0, "text": 0, "unclear": False, "other": False}
     job = current_job()
     for index in reversed(range(len(look.verdicts))):
         if job is not None:
@@ -974,6 +1095,12 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
             found = Region(((0, 0, *part.size),), "not read in time" if unread else "")
         times.append((v.frame_id, part.width, part.height, time.monotonic() - began, how))
         why = found.strong
+        seen["lines"] += found.lines
+        seen["unsure"] += found.unsure
+        seen["hidden"] += found.hidden_px
+        seen["text"] += found.text_px
+        seen["unclear"] = seen["unclear"] or any(r in UNCLEAR_RULES for r in found.rules)
+        seen["other"] = seen["other"] or bool(why) or any(r not in UNCLEAR_RULES for r in found.rules)
         if found.rules and not why:
             logger.info("privacy: ocr: parts of a window blacked: %s", ", ".join(found.rules))
         spots = [(0, 0, *part.size)] if why else list(found.boxes)
@@ -985,6 +1112,7 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
                 painted_spots += 1
         if why:
             private[v.frame_id] = why
-    if late and not done:
-        raise OutOfTime("no window was read in time")
-    return Screen(out, private, frozenset(unseen), blacked, painted_spots)
+    logger.info("privacy: %socr lines: %d read, %d not sure, %.1f%% of the text area hidden",
+                "early " if job is not None else "", seen["lines"], seen["unsure"],
+                100.0 * seen["hidden"] / seen["text"] if seen["text"] else 0.0)
+    return Screen(out, private, frozenset(unseen), blacked, painted_spots, seen["unclear"], seen["other"])

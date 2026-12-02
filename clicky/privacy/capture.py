@@ -50,6 +50,7 @@ LOOK_LIMIT_S = 8.0  # one whole look (S45)
 HELPER_LIMIT_S = 3.0  # the accessibility read of the active window (its own walk stops at 2.5 s)
 
 NOTE_HIDDEN = "Part of the screen was hidden (private)."
+NOTE_UNCLEAR = "Some small or faint text was hidden while Zov checks it."
 NOTE_NOT_CHECKED = "Zov couldn't check the screen for private text, so no screenshot was sent."
 NOTE_RACE = "The screen kept changing while Zov looked, so it was blacked out."
 NOTE_NO_TREE = "The window list couldn't be read, so the screen was blacked out."
@@ -63,6 +64,8 @@ class OcrResult:
     private: dict[int, str] = field(default_factory=dict)  # frame id → why it turned out private
     unseen: frozenset[int] = frozenset()  # unread-inside windows with nothing visible to check
     spots: int = 0  # blackout boxes the OCR check painted (for the log line only)
+    unclear: bool = False  # something was blacked because the text wasn't clear enough to be sure
+    other_hidden: bool = False  # something was blacked for another reason
 
 
 def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
@@ -72,7 +75,7 @@ def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
         logger.warning("privacy: the OCR check failed: %s", exc)
         return OcrResult(False, str(exc))
     return OcrResult(True, image=found.image if found.blacked else None, private=found.private,
-                     unseen=found.unseen, spots=found.spots)
+                     unseen=found.unseen, spots=found.spots, unclear=found.unclear, other_hidden=found.other)
 
 
 # The OCR step and its stop. Module constants that only tests replace (like S56): production always uses
@@ -559,7 +562,10 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
             else v for v in the_look.verdicts))
     hidden = read.image is not None or mask.anything_hidden(the_look)
     if hidden and NOTE_RACE not in notes and NOTE_NO_TREE not in notes:
-        notes.append(NOTE_HIDDEN)
+        if read.unclear:
+            notes.append(NOTE_UNCLEAR)
+        if read.other_hidden or mask.anything_hidden(the_look) or not read.unclear:
+            notes.append(NOTE_HIDDEN)
     progress.go("end")
     seconds = time.monotonic() - started
     logger.info("privacy: look stages: %s, total %.2f s", progress.line(), seconds)
