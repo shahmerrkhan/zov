@@ -813,6 +813,58 @@ def _log_bands(image: Image.Image, cells: list[Cell], keys: list[bytes]) -> None
         logger.debug("privacy: the band log failed")
 
 
+GAP_LIMITS = (0, 2, 4, 8)  # measuring only: a row or column with at most this many colour changes counts as quiet
+GAP_BUCKETS = ((1, 3), (4, 7), (8, 11), (12, 15), (16, 23), (24, 10**6))  # sizes of a quiet stretch, in px
+
+
+def _changes(image: Image.Image) -> list[int]:
+    """For each row: how many times the colour changes between two pixels side by side (0 = one flat colour).
+    Measuring only: nothing cuts with it yet."""
+    width, height = image.size
+    if width < 2 or height < 1:
+        return [0] * height
+    diff = ImageChops.difference(image.crop((0, 0, width - 1, height)), image.crop((1, 0, width, height)))
+    red, green, blue = diff.split()
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda v: 255 if v else 0)
+    share = changed.convert("F").resize((1, height), Image.Resampling.BOX)
+    return [round(v / 255 * (width - 1)) for v in share.getdata()]
+
+
+def _quiet_sizes(changes: list[int], limit: int) -> list[int]:
+    """The sizes of the quiet stretches (rows with at most `limit` changes) that sit between two rows with
+    more: the gaps a cut could use. Stretches at either edge are not gaps."""
+    sizes, run, seen = [], 0, False
+    for n in changes:
+        if n <= limit:
+            run += 1
+        else:
+            if seen and run:
+                sizes.append(run)
+            seen, run = True, 0
+    return sizes
+
+
+def _gap_shape(changes: list[int]) -> str:
+    out = []
+    for limit in GAP_LIMITS:
+        sizes = _quiet_sizes(changes, limit)
+        out.append(f"<={limit}: " + " ".join(f"{lo}-{hi if hi < 10**6 else ''}:{sum(lo <= n <= hi for n in sizes)}"
+                                             for lo, hi in GAP_BUCKETS))
+    return " | ".join(out)
+
+
+def _log_gaps(image: Image.Image) -> None:
+    """Measuring for the finer cut: one numbers-only line of how many quiet stretches of each size sit between
+    rows (and between columns) that hold ink, at several levels of 'quiet'. No pixels, no text."""
+    try:
+        rgb = image.convert("RGB")
+        logger.info("privacy: %sgap measure in a %dx%d px window, rows [%s], columns [%s]",
+                    "early " if current_job() is not None else "", rgb.width, rgb.height,
+                    _gap_shape(_changes(rgb)), _gap_shape(_changes(rgb.transpose(Image.Transpose.TRANSPOSE))))
+    except Exception:  # noqa: BLE001 - the log only
+        logger.debug("privacy: the gap log failed")
+
+
 def _slow(exc: Exception | None) -> bool:
     return isinstance(exc, OutOfTime) or (exc is not None and "time limit" in str(exc))
 
@@ -826,6 +878,7 @@ def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[
     cells = _cells(rgb)
     keys = [_pixel_key(rgb.crop(c), b"cell ") for c in cells]
     _log_bands(rgb, cells, keys)
+    _log_gaps(rgb)
     _count("total", len(cells))
     job = current_job()
     have: dict[int, tuple[Word, ...]] = {}
