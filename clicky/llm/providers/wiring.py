@@ -25,8 +25,8 @@ from .openrouter import OpenRouterClient
 
 logger = logging.getLogger(__name__)
 
-NO_GEMINI_FOR_SCREENSHOT = ("only gemini can look at screenshots, and its key is missing. "
-                            "add GEMINI_API_KEY to your .env file and restart zov.")
+NO_GEMINI_FOR_SCREENSHOT = ("only gemini can look at screenshots, and it isn't set up. "
+                            "add GEMINI_API_KEY (and keep its model settings) in your .env file and restart zov.")
 NOTHING_SET_UP = "no model is set up: add a key to your .env file and restart zov."
 
 

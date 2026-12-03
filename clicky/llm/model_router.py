@@ -95,6 +95,8 @@ class RoutedAnswer:
     first_failure_reason: str | None = None
     # Set when the connection broke after the answer had started streaming.
     interrupted_error: str | None = None
+    # The provider that answered, set by the chain only ("" from this router: Gemini, worded by role).
+    provider: str = ""
 
 
 class RouterError(Exception):

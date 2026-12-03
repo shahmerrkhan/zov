@@ -128,6 +128,7 @@ class ChainRouter:
                 failures.append((s, exc.failure.kind))
                 continue
             self._cooldowns.record_success(s.name)
+            answer.provider = s.name
             answer.tries = tries
             if failures:
                 first, kind = failures[0]

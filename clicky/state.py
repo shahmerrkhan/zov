@@ -1313,7 +1313,7 @@ class CompanionStateMachine(QObject):
             self._finish_question()
 
         except RouterError as exc:
-            logger.warning("no gemini answer: %s", exc)
+            logger.warning("no model answer: %s", exc)
             show(str(exc))
             self._overlay.update_bubble_footer(
                 self._vision_footer_html(
@@ -1520,7 +1520,7 @@ class CompanionStateMachine(QObject):
             self._run_pending_question()
 
         except RouterError as exc:
-            logger.warning("no gemini draft: %s", exc)
+            logger.warning("no model draft: %s", exc)
             show(str(exc))
             notes = " ".join(n for n in (note, search_note, length_note) if n) or None
             self._overlay.update_bubble_footer(self._vision_footer_html(search, notes, None))
@@ -1855,7 +1855,7 @@ class CompanionStateMachine(QObject):
         reply = answer.reply
         draft = _draft_of(reply.text)
         if not draft or reply.was_blocked or reply.was_cut_off or answer.interrupted_error is not None:
-            raise RuntimeError("Gemini didn't finish the draft")
+            raise RuntimeError(f"{_who(answer).capitalize()} didn't finish the draft")
         self._usage.record_question(used_search=False)
         return draft
 
@@ -3279,12 +3279,18 @@ def _setup_problem() -> str | None:
 
 def _answered_by_line(answer: RoutedAnswer) -> str:
     """e.g. "answered by the strong model (gemini-3.8-flash) after 3 tries — the fast model was busy"."""
-    line = f"answered by the {answer.choice.role} model ({answer.choice.model})"
+    who = answer.provider or f"the {answer.choice.role} model"
+    line = f"answered by {who} ({answer.choice.model})"
     if answer.tries > 1:
         line += f" after {answer.tries} tries"
     if answer.first_failure_reason:
         line += f" — {answer.first_failure_reason}"
     return line + "."
+
+
+def _who(answer: RoutedAnswer) -> str:
+    """The provider's name for a message about its answer."""
+    return answer.provider or "gemini"
 
 
 def _credits_used_up_note() -> str:
@@ -3308,7 +3314,7 @@ def _final_bubble_text(answer: RoutedAnswer, parsed: PointingResult) -> str:
         visible = _trim_partial_point_tag(text)
         return f"{visible}\n\n{notice}" if visible else notice
     if reply.was_blocked:
-        notice = f"gemini blocked this answer (reason: {reply.blocked_reason_label()}). try rephrasing."
+        notice = f"{_who(answer)} blocked this answer (reason: {reply.blocked_reason_label()}). try rephrasing."
         return f"{text}\n\n{notice}" if text else notice
     if reply.was_cut_off:
         notice = (
@@ -3318,7 +3324,7 @@ def _final_bubble_text(answer: RoutedAnswer, parsed: PointingResult) -> str:
         visible = _trim_partial_point_tag(text)
         return f"{visible}\n\n{notice}" if visible else notice
     if not text:
-        return "gemini sent back an empty answer. try asking again."
+        return f"{_who(answer)} sent back an empty answer. try asking again."
     return text
 
 
@@ -3337,13 +3343,13 @@ def _final_draft_text(answer: RoutedAnswer, draft: str) -> str:
         notice = "(the connection dropped before the draft finished.)"
         return f"{draft}\n\n{notice}" if draft else notice
     if reply.was_blocked:
-        notice = f"gemini blocked this draft (reason: {reply.blocked_reason_label()}). try rephrasing."
+        notice = f"{_who(answer)} blocked this draft (reason: {reply.blocked_reason_label()}). try rephrasing."
         return f"{draft}\n\n{notice}" if draft else notice
     if reply.was_cut_off:
         notice = f"(draft cut off — it hit the {settings.max_tokens}-token output limit.)"
         return f"{draft}\n\n{notice}" if draft else notice
     if not draft:
-        return "gemini sent back an empty draft. try asking again."
+        return f"{_who(answer)} sent back an empty draft. try asking again."
     return draft
 
 

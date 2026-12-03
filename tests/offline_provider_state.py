@@ -159,6 +159,24 @@ keys(gemini=GM, groq=GQ); start()
 ask("vision", "what is two plus two")
 check("vision with no screenshot: groq answers", [s[0] for s in SENT] == ["groq"] and not GEM, (len(SENT), GEM))
 
+# --- wording names the provider that answered
+from clicky.llm.model_router import ModelChoice, RoutedAnswer
+def answered(provider, text=""):
+    return RoutedAnswer(reply=GeminiReply(text=text), choice=ModelChoice("fast", "m-1", "low", 1.0), provider=provider)
+check("footer: the chain names its provider", st._answered_by_line(answered("groq")) == "answered by groq (m-1).")
+check("footer: Gemini's router keeps its wording",
+      st._answered_by_line(answered("")) == "answered by the fast model (m-1).")
+check("empty draft: named after the provider, gemini without one",
+      st._final_draft_text(answered("openrouter"), "").startswith("openrouter sent back")
+      and st._final_draft_text(answered(""), "").startswith("gemini sent back"))
+FOOT = []
+real_footer = ov.update_bubble_footer
+ov.update_bubble_footer = lambda html: (FOOT.append(html), real_footer(html))
+SCREENS[:] = []
+keys(gemini=GM, groq=GQ); start()
+ask("vision", "what is two plus two")
+check("a chain answer's footer says groq", any("answered by groq (" in f for f in FOOT), FOOT[-1:])
+
 # --- shutdown
 keys(groq=GQ); start()
 client = sm._text_providers[0][1]
