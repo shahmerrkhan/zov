@@ -42,6 +42,10 @@ def _openrouter_ready(settings: Any) -> bool:
     return _set(settings.openrouter_api_key, settings.openrouter_model)
 
 
+def has_text_provider(settings: Any) -> bool:
+    return _groq_ready(settings) or _openrouter_ready(settings)
+
+
 def text_providers(settings: Any, usage: Any) -> list[tuple[str, Any]]:
     """The set-up providers ahead of Gemini, in chain order, as the door wants them. `usage` keeps
     OpenRouter's daily count."""
@@ -86,10 +90,11 @@ class SwitchRouter:
 
 
 def build_router(settings: Any, door: Any, usage: Any, today: Any,
-                 providers: list[tuple[str, Any]]) -> SwitchRouter:
-    """The router the door asks. `providers` is what `text_providers` gave (the same list the door has)."""
-    chain = None
-    if providers:
-        chain = ChainRouter(chain_slots(settings), door.stream_response, door.names, door.takes_images,
-                            Cooldowns(usage))
+                 providers: list[tuple[str, Any]]) -> Any:
+    """The router the door asks. `providers` is what `text_providers` gave (the same list the door has).
+    With no other provider it is today's router itself, nothing around it."""
+    if not providers:
+        return today if today is not None else SwitchRouter(None, None)
+    chain = ChainRouter(chain_slots(settings), door.stream_response, door.names, door.takes_images,
+                        Cooldowns(usage))
     return SwitchRouter(today, chain)

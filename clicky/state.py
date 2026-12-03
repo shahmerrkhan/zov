@@ -55,6 +55,7 @@ from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
 from .llm.providers.chain import STRONG_CAP_S
+from .llm.providers import wiring
 from .llm.point_parser import PointingResult, parse_point_tag
 from .llm import answer_shape, math_tex
 from .llm import length as answer_length
@@ -311,10 +312,12 @@ class CompanionStateMachine(QObject):
         # Built lazily on the first vision request so a missing key never
         # stops the app (or Code mode) from starting.
         self._gemini: GeminiClient | None = None
-        self._router: ModelRouter | None = None
+        self._router: ModelRouter | wiring.SwitchRouter | None = None  # a switch once Groq / OpenRouter is set up
+        self._text_providers: list = []  # (name, client) ahead of Gemini: Groq, OpenRouter, when set up
         self._web_search: WebSearch | None = None
         # The shared provider door (llm/door.py): every model and search request goes out through it.
-        self._door = Door(lambda: self._gemini, lambda: self._web_search, lambda: self._router)
+        self._door = Door(lambda: self._gemini, lambda: self._web_search, lambda: self._router,
+                          lambda: self._text_providers)
         self._warm_task: asyncio.Future | None = None  # the Gemini warm-up in flight
         self._early_job = None  # the early privacy check running while the input bar is open (ocr.Job)
         self._warmed_at = -WARM_AGAIN_S  # monotonic time of the last warm-up started
@@ -656,7 +659,7 @@ class CompanionStateMachine(QObject):
             await asyncio.gather(*self._voice_cleanups, return_exceptions=True)
         await self._memory.aclose()
         await self._typer.aclose()
-        if self._gemini is not None:
+        if self._gemini is not None or self._text_providers:
             await self._door.aclose()
         if self._web_search is not None:
             await self._web_search.aclose()
@@ -1164,7 +1167,7 @@ class CompanionStateMachine(QObject):
             self._explain("")
             show("…")
         try:
-            setup_problem = _gemini_setup_problem()
+            setup_problem = _setup_problem()
             if setup_problem is not None:
                 if voice is None:
                     self._overlay.show_bubble()
@@ -1372,7 +1375,7 @@ class CompanionStateMachine(QObject):
         show("…")
         question = parsed.question
         try:
-            setup_problem = _gemini_setup_problem()
+            setup_problem = _setup_problem()
             if setup_problem is not None:
                 show(setup_problem)
                 self._end_speech(None, None, error=voice)
@@ -2939,36 +2942,40 @@ class CompanionStateMachine(QObject):
         """The door, for callers that ask the fast model (None while Gemini isn't set up)."""
         return self._door if self._gemini is not None else None
 
-    def _ensure_clients(self) -> ModelRouter:
+    def _ensure_clients(self) -> ModelRouter | wiring.SwitchRouter:
         if self._router is None:
-            gemini = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.max_tokens)
-            self._gemini = gemini
-            self._router = ModelRouter(
-                client=self._door,
-                fast=ModelChoice(
-                    role="fast",
-                    model=settings.gemini_fast_model,
-                    thinking_level=settings.gemini_fast_thinking_level,
-                    first_word_timeout_s=settings.fast_first_word_timeout_s,
-                ),
-                strong=ModelChoice(
-                    role="strong",
-                    model=settings.gemini_model,
-                    thinking_level=settings.gemini_thinking_level,
-                    first_word_timeout_s=settings.strong_takeover_timeout_s,
-                ),
-                strong_on_request_timeout_s=settings.strong_request_timeout_s,
-                limits=self._usage,
-                rounds=settings.fallback_rounds,
-                round_pause_s=settings.round_pause_s,
-                retry_wait_s=settings.retry_wait_s,
-                strong_cap_s=STRONG_CAP_S,
-            )
-            self._memory.set_summary_writer(
-                lambda request, system_prompt: self._door.generate_text(
-                    request, system_prompt, settings.gemini_fast_model, thinking_level="low"
+            today = None  # Gemini's own router: only with a Gemini key and models
+            if _gemini_setup_problem() is None:
+                gemini = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.max_tokens)
+                self._gemini = gemini
+                today = ModelRouter(
+                    client=self._door,
+                    fast=ModelChoice(
+                        role="fast",
+                        model=settings.gemini_fast_model,
+                        thinking_level=settings.gemini_fast_thinking_level,
+                        first_word_timeout_s=settings.fast_first_word_timeout_s,
+                    ),
+                    strong=ModelChoice(
+                        role="strong",
+                        model=settings.gemini_model,
+                        thinking_level=settings.gemini_thinking_level,
+                        first_word_timeout_s=settings.strong_takeover_timeout_s,
+                    ),
+                    strong_on_request_timeout_s=settings.strong_request_timeout_s,
+                    limits=self._usage,
+                    rounds=settings.fallback_rounds,
+                    round_pause_s=settings.round_pause_s,
+                    retry_wait_s=settings.retry_wait_s,
+                    strong_cap_s=STRONG_CAP_S,
                 )
-            )
+                self._memory.set_summary_writer(
+                    lambda request, system_prompt: self._door.generate_text(
+                        request, system_prompt, settings.gemini_fast_model, thinking_level="low"
+                    )
+                )
+            self._text_providers = wiring.text_providers(settings, self._usage)
+            self._router = wiring.build_router(settings, self._door, self._usage, today, self._text_providers)
         if self._web_search is None and settings.tavily_api_key.strip():
             self._web_search = WebSearch(api_key=settings.tavily_api_key.strip())
         return self._router
@@ -3262,6 +3269,12 @@ def _gemini_setup_problem() -> str | None:
             f"{ENV_FILE} (or remove the empty lines to use the defaults) and restart zov."
         )
     return None
+
+
+def _setup_problem() -> str | None:
+    """None when a question can be answered at all: by Gemini, or (text only) by Groq or OpenRouter. A
+    screenshot without Gemini is refused later by the router (llm/providers/wiring.py)."""
+    return None if wiring.has_text_provider(settings) else _gemini_setup_problem()
 
 
 def _answered_by_line(answer: RoutedAnswer) -> str:
