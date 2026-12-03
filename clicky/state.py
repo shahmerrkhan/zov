@@ -54,6 +54,7 @@ from .llm.door import Door
 from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
+from .llm.providers.chain import STRONG_CAP_S
 from .llm.point_parser import PointingResult, parse_point_tag
 from .llm import answer_shape, math_tex
 from .llm import length as answer_length
@@ -2961,6 +2962,7 @@ class CompanionStateMachine(QObject):
                 rounds=settings.fallback_rounds,
                 round_pause_s=settings.round_pause_s,
                 retry_wait_s=settings.retry_wait_s,
+                strong_cap_s=STRONG_CAP_S,
             )
             self._memory.set_summary_writer(
                 lambda request, system_prompt: self._door.generate_text(

@@ -16,6 +16,9 @@ that model for the rest of the question and is remembered (until midnight
 Pacific) so later questions go straight to the other model. A blocked answer
 is shown as-is. Bad key, unknown model, and bad request stop right away.
 
+`strong_cap_s` bounds every strong try's first-word timer (the shorter of its setting and the cap);
+retries, backup, rounds and the fast model's timer don't change. Clicky passes 15 s.
+
 Once the first word arrives the answer streams to the end with no time limit.
 Everything runs inside the caller's asyncio task, so cancelling that task
 (bubble closed, app quitting) cancels any timer, pause, retry, or request.
@@ -125,6 +128,7 @@ class ModelRouter:
         rounds: int = 3,
         round_pause_s: float = 3.0,
         retry_wait_s: float = 2.0,
+        strong_cap_s: float | None = None,
     ) -> None:
         self._client = client
         self._fast = fast
@@ -136,11 +140,25 @@ class ModelRouter:
         self._rounds = max(1, rounds)
         self._round_pause_s = round_pause_s
         self._retry_wait_s = retry_wait_s
+        self._strong_cap_s = strong_cap_s
+
+    def _capped(self, choice: ModelChoice) -> ModelChoice:
+        if self._strong_cap_s is None or choice.role != self._strong.role:
+            return choice
+        return dataclasses.replace(
+            choice, first_word_timeout_s=min(choice.first_word_timeout_s, self._strong_cap_s)
+        )
 
     def _plan(
         self, prefer_strong: bool, strong_timeout_s: float | None = None, fast_tries: int | None = None
     ) -> list[tuple[int, ModelChoice]]:
-        """(round number, model) pairs in the order they're tried."""
+        """(round number, model) pairs in the order they're tried, strong timers capped."""
+        order = self._order(prefer_strong, strong_timeout_s, fast_tries)
+        return [(round_number, self._capped(choice)) for round_number, choice in order]
+
+    def _order(
+        self, prefer_strong: bool, strong_timeout_s: float | None, fast_tries: int | None
+    ) -> list[tuple[int, ModelChoice]]:
         if prefer_strong:
             strong = self._strong_on_request
             if strong_timeout_s is not None:
@@ -168,7 +186,8 @@ class ModelRouter:
 
         `on_status` gets short progress notes ("trying <model>…") while no
         answer has started yet. `strong_timeout_s` replaces the strong
-        model's first-word timer when it goes first (writing uses 30 s; the strong button 90 s).
+        model's first-word timer when it goes first (writing 30 s, the strong button 90 s, both under
+        `strong_cap_s`).
         `fast_tries` (only without `prefer_strong`): the fast model that many times, then the
         strong model once, instead of the alternating rounds (Write drafts use 2).
         """
@@ -189,7 +208,8 @@ class ModelRouter:
                 continue
 
             if tries == 0 and prefer_strong and choice.role == self._strong.role:
-                on_status(f"asking {choice.model} — this can take a minute…")
+                slow = "" if self._strong_cap_s is not None else " — this can take a minute"
+                on_status(f"asking {choice.model}{slow}…")
             elif tries > 0 or choice.role != self._fast.role:
                 on_status(f"trying {choice.model}…")
             if last_round is not None and round_number != last_round:
