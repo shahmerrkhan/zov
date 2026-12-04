@@ -1,9 +1,13 @@
 """Builds the provider chain and picks the path for each request (plan-providers step 7).
 
-- A request with a screenshot goes to today's Gemini router and nowhere else: Groq and OpenRouter are text
-  only. With no Gemini key it gets an error and nothing is sent. The picture is never dropped.
-- A text request goes through the chain (Groq, then OpenRouter, then Gemini with one try) when Groq or
-  OpenRouter is set up, else to today's router.
+- A request with a screenshot goes to today's Gemini router and nowhere else: Groq is text only. With no
+  Gemini key it gets an error and nothing is sent. The picture is never dropped.
+- A text request goes through the chain (Groq, then Gemini with one try) when Groq is set up, else to today's
+  router.
+- OpenRouter is switched off (`OPENROUTER_ON`): its client is never built, so nothing can reach it, whatever
+  the .env holds. The client and its daily counter are kept for a later attachments / large documents
+  feature. Before it is switched on: free hosts may log what they get (NVIDIA's free models do, and use it to
+  improve their products), so the user has to decide that again.
 - A provider with an empty key or an empty model id is left out. No per-app or per-site rules.
 
 The router built here sits behind the door (`llm/door.py`): it gets requests the door has sealed, and the
@@ -30,6 +34,10 @@ NO_GEMINI_FOR_SCREENSHOT = ("only gemini can look at screenshots, and it isn't s
 NOTHING_SET_UP = "no model is set up: add a key to your .env file and restart zov."
 
 
+# A constant on purpose, not an .env setting: a key alone must never turn OpenRouter on.
+OPENROUTER_ON = False
+
+
 def _set(*values: str) -> bool:
     return all(value.strip() for value in values)
 
@@ -39,7 +47,7 @@ def _groq_ready(settings: Any) -> bool:
 
 
 def _openrouter_ready(settings: Any) -> bool:
-    return _set(settings.openrouter_api_key, settings.openrouter_model)
+    return OPENROUTER_ON and _set(settings.openrouter_api_key, settings.openrouter_model)
 
 
 def has_text_provider(settings: Any) -> bool:
@@ -48,7 +56,7 @@ def has_text_provider(settings: Any) -> bool:
 
 def text_providers(settings: Any, usage: Any) -> list[tuple[str, Any]]:
     """The set-up providers ahead of Gemini, in chain order, as the door wants them. `usage` keeps
-    OpenRouter's daily count."""
+    OpenRouter's daily count (unused while it is switched off)."""
     providers: list[tuple[str, Any]] = []
     if _groq_ready(settings):
         providers.append(("groq", GroqClient(settings.groq_api_key)))
@@ -60,14 +68,14 @@ def text_providers(settings: Any, usage: Any) -> list[tuple[str, Any]]:
 
 def chain_slots(settings: Any) -> list[Slot]:
     """The models per provider, in chain order. The door's list decides which of them are tried."""
-    openrouter_model = settings.openrouter_model.strip()
-    return [
-        slot("groq", settings.groq_fast_model.strip(), settings.groq_model.strip(),
-             settings.groq_fast_thinking_level, settings.groq_thinking_level),
-        slot("openrouter", openrouter_model, openrouter_model),
-        slot(GEMINI, settings.gemini_fast_model, settings.gemini_model,
-             settings.gemini_fast_thinking_level, settings.gemini_thinking_level),
-    ]
+    slots = [slot("groq", settings.groq_fast_model.strip(), settings.groq_model.strip(),
+                  settings.groq_fast_thinking_level, settings.groq_thinking_level)]
+    if OPENROUTER_ON:
+        openrouter_model = settings.openrouter_model.strip()
+        slots.append(slot("openrouter", openrouter_model, openrouter_model))
+    slots.append(slot(GEMINI, settings.gemini_fast_model, settings.gemini_model,
+                      settings.gemini_fast_thinking_level, settings.gemini_thinking_level))
+    return slots
 
 
 class SwitchRouter:

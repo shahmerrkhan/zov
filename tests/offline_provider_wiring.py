@@ -3,8 +3,8 @@
 Fake keys, fake providers and a fake HTTP transport: no key, no network, no screen. Shows that
 - only providers with a key and a model are built, in chain order, with the settings' model ids,
 - a screenshot goes to today's router only, never to a text-only provider, even when Gemini is missing,
-- a text request takes the chain when Groq or OpenRouter is set up, else today's router,
-- through the real door and real clients, Groq then OpenRouter are asked, sealed, and no key is logged."""
+- a text request takes the chain when Groq is set up, else today's router (OpenRouter is switched off),
+- through the real door and real client, Groq then Gemini are asked, sealed, and no key is logged."""
 import asyncio, json, logging, os, sys, types as T
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
@@ -43,18 +43,17 @@ def cfg(**over):
 
 def names(**over): return [n for n, _ in W.text_providers(cfg(**over), UsageTracker())]
 
-check("both keys: groq then openrouter", names() == ["groq", "openrouter"])
-check("no groq key: openrouter only", names(groq_api_key="") == ["openrouter"])
-check("a blank openrouter key: groq only", names(openrouter_api_key="  ") == ["groq"])
-check("an empty groq model id leaves groq out", names(groq_model="") == ["openrouter"])
-check("an empty openrouter model id leaves it out", names(openrouter_model=" ") == ["groq"])
+check("both keys: groq only, openrouter is switched off", names() == ["groq"])
+check("no groq key: none", names(groq_api_key="") == [])
+check("a blank groq key: none", names(groq_api_key="  ") == [])
+check("an empty groq model id leaves groq out", names(groq_model="") == [])
 check("no keys: none", names(groq_api_key="", openrouter_api_key="") == [])
 slots = W.chain_slots(cfg())
 check("slots: chain order and the settings' models",
       [(s.name, s.fast.model, s.strong.model) for s in slots] ==
-      [("groq", "g-fast", "g-strong"), ("openrouter", "o-model", "o-model"), ("gemini", "m-fast", "m-strong")])
-check("slots: first-word caps 3 / 5 / 5 s, strong 15 s",
-      [s.fast.first_word_timeout_s for s in slots] == [3.0, 5.0, 5.0]
+      [("groq", "g-fast", "g-strong"), ("gemini", "m-fast", "m-strong")])
+check("slots: first-word caps 3 / 5 s, strong 15 s",
+      [s.fast.first_word_timeout_s for s in slots] == [3.0, 5.0]
       and {s.strong.first_word_timeout_s for s in slots} == {15.0})
 
 SPD = G.plain_system_prompt("you are clicky.")
@@ -126,10 +125,10 @@ check("door: a text question is answered by groq with its fast model",
       out.reply.text == "groq hi" and [s[0] for s in sent] == ["groq"] and sent[0][2]["model"] == "g-fast")
 check("door: the key goes in the header only", sent[0][1] == f"Bearer {GQ}" and GQ not in json.dumps(sent[0][2]))
 sent.clear(); status["groq"] = 503
-out = through(built())
-check("door: a busy groq falls to openrouter, with the deny flag",
-      out.reply.text == "openrouter hi" and [s[0] for s in sent] == ["groq", "openrouter"]
-      and sent[1][2]["provider"] == {"data_collection": "deny"})
+gem = Gem()
+out = through(built(gem=gem))
+check("door: a busy groq falls to gemini with its fast model",
+      out.reply.text == "gemini hi" and [s[0] for s in sent] == ["groq"] and gem.got == ["m-fast"])
 sent.clear(); gem, today = Gem(), Route(T.SimpleNamespace(reply=None))
 through(built(today=today, gem=gem), image=True)
 check("door: a screenshot reaches today's router only; no HTTP call", len(today.got) == 1 and sent == [])

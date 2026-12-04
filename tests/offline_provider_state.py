@@ -112,15 +112,15 @@ def ask(mode, text):
 
 for label, k, want in (("gemini only", dict(gemini=GM), (True, False, [])),
                        ("groq only", dict(groq=GQ), (False, True, ["groq"])),
-                       ("openrouter only", dict(openrouter=OR), (False, True, ["openrouter"])),
-                       ("all three", dict(gemini=GM, groq=GQ, openrouter=OR), (True, True, ["groq", "openrouter"])),
+                       ("openrouter only", dict(openrouter=OR), (False, False, [])),
+                       ("all three", dict(gemini=GM, groq=GQ, openrouter=OR), (True, True, ["groq"])),
                        ("no keys", {}, (False, False, []))):
     keys(**k); router = start()
     plain = isinstance(router, st.ModelRouter)  # no other provider: Gemini's router itself, as before
     got = (plain or router.today is not None, not plain and router.chain is not None,
            [n for n, _ in sm._text_providers])
     check(f"starts with {label}", got == want and (sm._client() is not None) == want[0], got)
-    check(f"{label}: setup message only when nothing is set up", (st._setup_problem() is not None) == (label == "no keys"))
+    check(f"{label}: setup message only when nothing is set up", (st._setup_problem() is not None) == (label in ("no keys", "openrouter only")))
 
 keys(gemini=GM)
 check("gemini only: the app's router is Gemini's own, nothing around it", type(start()) is st.ModelRouter)
