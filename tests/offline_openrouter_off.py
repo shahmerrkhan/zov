@@ -4,7 +4,7 @@ With an OpenRouter key and model set, nothing reaches openrouter.ai. The real st
 (offscreen), the real wiring, door, chain and clients; a fake Gemini client, fake screenshots and a fake
 typer. EVERY real httpx transport is replaced by a recorder, so a request from any client would be seen:
 no key, no network, no real screen, no typing."""
-import ast, asyncio, json, logging, os, pathlib, sys
+import ast, asyncio, json, os, pathlib, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["XDG_STATE_HOME"] = sys.argv[2]
 os.environ["QT_QPA_PLATFORM"] = "offscreen"

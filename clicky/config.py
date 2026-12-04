@@ -57,6 +57,10 @@ class Settings(BaseSettings):
         default="openai/gpt-oss-20b",
         description="Fast Groq model, tried first in the chain.",
     )
+    groq_vision_model: str = Field(
+        default="qwen/qwen3.8-27b",
+        description="Groq model for screenshots (not used yet). Empty = Groq gets no screenshots.",
+    )
     groq_fast_thinking_level: str = Field(
         default="low",
         description="Reasoning effort for GROQ_FAST_MODEL (low, so the first word arrives inside the 3 s cap).",

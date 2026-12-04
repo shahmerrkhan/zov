@@ -7,7 +7,7 @@ httpx.MockTransport only: no key, no network, no screen. Shows that
   role-only chunk, a usage chunk or a reasoning-only delta is not a first word and never shows,
 - every failure (429 with retry-after, per-day, too large, bad key, bad request, 503, timeout, connection
   error, an SSE error event) lands in the shared step 3 kinds,
-- it is text only: an image is refused by the client alone and by the real door, and an unsealed request
+- images are switched off: one is refused by the client alone and by the real door, and an unsealed request
   is refused with nothing sent,
 - the key never appears in a log line, an error message or a repr."""
 import asyncio, json, logging, os, sys
@@ -130,6 +130,7 @@ check("effort: fast gpt-oss at low sends low", effort("openai/gpt-oss-20b", sett
 check("effort: strong gpt-oss passes the level it is given", effort("openai/gpt-oss-120b", "medium") == "medium" and effort("openai/gpt-oss-120b", "high") == "high")
 check("effort: 'minimal' becomes low, an odd value medium", effort("openai/gpt-oss-20b", "minimal") == "low" and effort("openai/gpt-oss-20b", "weird") == "medium")
 check("effort: another model gets none", effort("qwen/some-model", "high") == "absent")
+check("effort: qwen3.8 is told not to think", effort("qwen/qwen3.8-27b", "high") == "none")
 
 # ============ 3. streaming
 net = Net(sse(chunk(None, role="assistant"), chunk("The"), chunk(" answer"), chunk(" is 4", "stop"),
@@ -263,7 +264,7 @@ for status, body, headers in ((401, b"bad key", {}), (429, b"slow", {"retry-afte
 check("key: not in any error message", not any(leak))
 text = "\n".join(grab.lines)
 check("key: not in a log line, and no prompt or answer text", KEY not in text and "what is 2+2" not in text and "The answer" not in text)
-check("log: the image refusal is logged without text", "text only" in text)
+check("log: the image refusal is logged without text", "images are switched off" in text)
 
 print(f"{sum(PASS)}/{len(PASS)} passed")
 sys.exit(0 if all(PASS) else 1)

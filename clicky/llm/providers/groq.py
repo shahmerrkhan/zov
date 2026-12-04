@@ -4,8 +4,10 @@ Groq's chat endpoint is OpenAI-shaped: `POST {BASE_URL}/chat/completions` with a
 `stream: true` the answer comes back as data-only server-sent events ended by `data: [DONE]`.
 
 Like every client behind the door it takes only a request the door has sealed (CHECKS_SEAL), and only the
-door calls it. It is TEXT ONLY for now: `TAKES_IMAGES` stays False until the live image test (plan step 8)
-passes, and the client refuses an image on its own as well, whatever the door does.
+door calls it. Images are SWITCHED OFF: `TAKES_IMAGES` stays False until the live image test (plan step 8)
+passes, and while it is False the client refuses an image on its own as well, whatever the door does. When it
+is on, each sealed (already blacked-out) JPEG goes as a base64 data URL, followed by its label, and the reply
+cap is `IMAGE_MAX_TOKENS`. The model for screenshots is the GROQ_VISION_MODEL setting.
 
 Streaming: each content delta yields a `GeminiReply` whose `text` is the full text so far, so the chain
 router's first-word timer works as it does for Gemini. A chunk with no content (the role-only first chunk, a
@@ -20,6 +22,7 @@ screen or answer text.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -29,7 +32,7 @@ import httpx
 
 from ...privacy import gate
 from ..gemini import GeminiReply, UnsealedRequest, types
-from . import errors
+from . import base, errors
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,9 @@ KEEPALIVE_S = 120.0
 # connect fast; no overall read limit while the answer streams (the router cancels a try that has no first
 # word in time), but a stream that goes silent for a minute is broken
 _TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0)
-_REASONING_MODELS = ("openai/gpt-oss",)  # the models that take `reasoning_effort`
+IMAGE_MAX_TOKENS = 2048  # a screenshot and its reply must fit the same tokens-per-minute limit
+_REASONING_MODELS = ("openai/gpt-oss",)  # the models that take a `reasoning_effort` level
+_NO_REASONING_MODELS = ("qwen/qwen3.8",)  # sent "none": no thinking in the reply, a faster first word
 _UNKNOWN_STATUS = 520  # an SSE error event with no usable code: sorted as "other"
 
 
@@ -49,8 +54,10 @@ def _plain(text: object) -> str:
 
 
 def reasoning_effort(model: str, thinking_level: str) -> str | None:
-    """`reasoning_effort` for the model: only gpt-oss takes it; "low" / "medium" / "high" pass through, the
-    old "minimal" becomes "low", anything else "medium". None means leave it out."""
+    """`reasoning_effort` for the model: gpt-oss takes a level ("low" / "medium" / "high" pass through, the
+    old "minimal" becomes "low", anything else "medium"); qwen3.8 is always "none". None: leave it out."""
+    if model.startswith(_NO_REASONING_MODELS):
+        return "none"
     if not model.startswith(_REASONING_MODELS):
         return None
     level = (thinking_level or "").strip().lower()
@@ -64,14 +71,21 @@ def _require_sealed(request: Any, system_prompt: object) -> None:
         raise UnsealedRequest("groq: the request wasn't sealed by the provider door")
 
 
-def build_messages(request: Any, system_prompt: object) -> list[dict[str, str]]:
-    """The sealed request as chat messages: system, history turns, then one user turn (search results, then
-    the prompt). A request that holds an image is refused: this client is text only."""
+def _image_part(data: bytes) -> dict[str, Any]:
+    url = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")  # a ClearedImage is a JPEG
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def build_messages(request: Any, system_prompt: object, allow_images: bool = False) -> list[dict[str, Any]]:
+    """The sealed request as chat messages: system, history turns, then one user turn (each image and its
+    label, search results, then the prompt: the order Gemini gets). A request that holds an image is refused
+    unless `allow_images`."""
     _require_sealed(request, system_prompt)
-    if getattr(request, "images", None):
-        logger.warning("groq: request refused: it holds an image and this client is text only")
-        raise errors.ImagesNotAllowed("the Groq client is text only")
-    messages: list[dict[str, str]] = []
+    images = getattr(request, "images", None)
+    if images and not allow_images:
+        logger.warning("groq: request refused: it holds an image and images are switched off")
+        raise errors.ImagesNotAllowed("images are switched off for the Groq client")
+    messages: list[dict[str, Any]] = []
     system = _plain(system_prompt) if system_prompt is not None else ""
     if system:
         messages.append({"role": "system", "content": system})
@@ -82,15 +96,26 @@ def build_messages(request: Any, system_prompt: object) -> list[dict[str, str]]:
     if request.search_context:
         parts.append(_plain(request.search_context))
     parts.append(_plain(request.user_prompt))
-    messages.append({"role": "user", "content": "\n\n".join(parts)})
+    if not images:
+        messages.append({"role": "user", "content": "\n\n".join(parts)})
+        return messages
+    content: list[dict[str, Any]] = []
+    for image in images:
+        content.append(_image_part(image.data))
+        content.append({"type": "text", "text": _plain(image.label)})
+    content += [{"type": "text", "text": part} for part in parts]
+    messages.append({"role": "user", "content": content})
     return messages
 
 
 def build_body(request: Any, system_prompt: object, model: str, thinking_level: str, max_tokens: int,
-               stream: bool) -> dict[str, Any]:
+               stream: bool, allow_images: bool = False) -> dict[str, Any]:
+    messages = build_messages(request, system_prompt, allow_images)
+    if request.images:
+        max_tokens = min(max_tokens, IMAGE_MAX_TOKENS)
     body: dict[str, Any] = {
         "model": model,
-        "messages": build_messages(request, system_prompt),
+        "messages": messages,
         "stream": stream,
         "max_completion_tokens": max_tokens,
     }
@@ -127,7 +152,7 @@ _FINISH = {"stop": types.FinishReason.STOP, "length": types.FinishReason.MAX_TOK
 
 class GroqClient:
     CHECKS_SEAL = True  # it refuses any request the door didn't seal (_require_sealed); the door checks this
-    TAKES_IMAGES = False  # text only until the live image test passes (plan step 8)
+    TAKES_IMAGES = False  # switched off until the live image test passes (plan step 8)
 
     def __init__(self, api_key: str, max_tokens: int = DEFAULT_MAX_TOKENS,
                  http_client: httpx.AsyncClient | None = None) -> None:
@@ -165,7 +190,8 @@ class GroqClient:
         """Yields a GeminiReply snapshot each time new answer text arrives (`text` is the full text so far);
         the last one carries the finish reason, and one is always yielded even for an empty answer. Errors
         propagate as `httpx` errors that `errors.classify` understands."""
-        body = build_body(request, system_prompt, model, thinking_level, self._max_tokens, stream=True)
+        body = build_body(request, system_prompt, model, thinking_level, self._max_tokens, stream=True,
+                          allow_images=base.declares_images(self))
         reply = GeminiReply()
         async with self._http.stream("POST", self._url("/chat/completions"), json=body,
                                      headers=self._headers) as response:
@@ -206,7 +232,8 @@ class GroqClient:
     async def generate_text(self, request: Any, system_prompt: Any, model: str, thinking_level: str,
                             max_output_tokens: int = 1024) -> str:
         """One short non-streaming answer. "" for an empty reply. Errors propagate."""
-        body = build_body(request, system_prompt, model, thinking_level, max_output_tokens, stream=False)
+        body = build_body(request, system_prompt, model, thinking_level, max_output_tokens, stream=False,
+                          allow_images=base.declares_images(self))
         response = await self._http.post(self._url("/chat/completions"), json=body, headers=self._headers)
         if response.status_code >= 400:
             raise _status_error(response.status_code, response.headers, response.content)
