@@ -4,6 +4,9 @@ RUN BY HAND ONLY, with the user's OK: it spends real calls on the keys in this c
 
     <python> tests/live/provider_live.py         # prints what it would do; no call is made
     <python> tests/live/provider_live.py --run   # makes the calls (about 10 minutes)
+    <python> tests/live/provider_live.py --run --groq-images   # only Groq's 5 picture tries (about 4 minutes)
+
+--groq-images keeps the same pass rule and also saves what it prints to RESULT_FILE (without --run: no call).
 
 - Everything sent is made up: the questions, and screenshots drawn in memory here. The real screen is never
   looked at. Requests are built from the privacy gate's types and go through the provider door.
@@ -12,7 +15,7 @@ RUN BY HAND ONLY, with the user's OK: it spends real calls on the keys in this c
   its first failure; a bad key or a limit stops that provider. Groq calls are about a minute apart (its
   tokens-per-minute limit), so a limit isn't hit by the test itself.
 - It prints pass/fail, times, the HTTP status and the error code. Never a key, a reply or an error body, and
-  nothing is written to disk. OpenRouter is never loaded or called.
+  only --groq-images writes to disk. OpenRouter is never loaded or called.
 - An image try passes when, within PASS_WITHIN_S, the reply contains the code drawn in the picture and no
   thinking text. The pointing tag is reported, not judged."""
 from __future__ import annotations
@@ -49,6 +52,7 @@ PASS_WITHIN_S = 30.0
 GIVE_UP_S = 60.0
 APART_S = {"groq": 61.0, "gemini": 5.0}
 SIZE = (1280, 720)
+RESULT_FILE = Path(__file__).resolve().parents[2] / ".claude" / "groq-images-result.txt"
 STOPS_PROVIDER = (errors.FailureKind.BAD_KEY, errors.FailureKind.RATE, errors.FailureKind.DAILY)
 
 QUESTIONS = (  # (question, what a right answer contains)
@@ -152,9 +156,11 @@ def tries(provider: str) -> list[tuple[str, str, str]]:
     return [t for t in out if t[1].strip()]
 
 
-async def check_provider(door, provider: str, rows: list) -> None:
+async def check_provider(door, provider: str, rows: list, only: str | None = None) -> None:
     calls, image_failed = 0, False
     for number, (group, model, level) in enumerate(tries(provider)):
+        if only and group != only:
+            continue
         if group == "image" and image_failed:
             continue
         if calls >= MAX_CALLS:
@@ -204,7 +210,7 @@ def span(rows: list, name: str) -> str:
     return f"{min(values):.1f}-{max(values):.1f} s" if values else "-"
 
 
-def summary(rows: list) -> None:
+def summary(rows: list, providers: tuple[str, ...] = ("groq", "gemini")) -> None:
     print("\nprovider group       model                      passed  first word     total          over cap  errors")
     keys = list(dict.fromkeys((r["provider"], r["group"], r["model"]) for r in rows))
     for key in keys:
@@ -212,7 +218,7 @@ def summary(rows: list) -> None:
         failed = "; ".join(dict.fromkeys(r["why"] for r in group if r["why"]))
         print(f"{key[0]:8} {key[1]:11} {key[2]:26} {sum(r['ok'] for r in group)}/{len(group):<5} "
               f"{span(group, 'first'):14} {span(group, 'total'):14} {sum(r['over'] for r in group):<9} {failed}")
-    for provider in ("groq", "gemini"):
+    for provider in providers:
         passed = sum(r["ok"] for r in rows if r["provider"] == provider and r["group"] == "image")
         print(f"{provider} images: {'PASSED 5 of 5' if passed == 5 else f'NOT passed ({passed} of 5)'}")
 
@@ -235,8 +241,50 @@ async def run() -> int:
     return 0 if rows and all(r["ok"] for r in rows) else 1
 
 
+class Tee:
+    """Everything printed goes to the screen and to the result file."""
+
+    def __init__(self, *streams) -> None:
+        self.streams = streams
+
+    def write(self, text: str) -> int:
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in self.streams:
+            stream.flush()
+
+
+async def run_groq_images() -> int:
+    if not settings.groq_api_key.strip() or not settings.groq_vision_model.strip():
+        print("GROQ_API_KEY or GROQ_VISION_MODEL is missing. No call was made.")
+        return 1
+    RESULT_FILE.parent.mkdir(exist_ok=True)
+    rows: list = []
+    # the file is opened before the first call: if it can't be written, nothing is spent
+    with RESULT_FILE.open("w") as saved, contextlib.redirect_stdout(Tee(sys.stdout, saved)):
+        groq = SeeingGroq(settings.groq_api_key)
+        door = D.Door(provider=lambda: None, providers=lambda: [("groq", groq)])
+        try:
+            await check_provider(door, "groq", rows, only="image")
+        finally:
+            await door.aclose()
+            summary(rows, ("groq",))
+    print(f"saved to {RESULT_FILE}")
+    return 0 if len(rows) == 5 and all(r["ok"] for r in rows) else 1
+
+
 def main() -> int:
     logging.disable(logging.CRITICAL)  # no library may print a request, a reply or an error body
+    if sys.argv[1:] == ["--run", "--groq-images"]:
+        return asyncio.run(run_groq_images())
+    if sys.argv[1:] == ["--groq-images"]:
+        planned = [t for t in tries("groq") if t[0] == "image"]
+        print(f"groq: {len(planned)} picture call(s) at most, {settings.groq_vision_model}")
+        print("No call was made. Add --run to make them.")
+        return 0
     if sys.argv[1:] != ["--run"]:
         for provider in ("groq", "gemini"):
             planned = tries(provider)
