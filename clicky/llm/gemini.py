@@ -84,6 +84,11 @@ class GeminiReply:
     text: str = ""
     finish_reason: types.FinishReason | None = None
     block_reason: str | None = None  # set when Gemini refused the prompt itself
+    # Set by a client other than Gemini. `point_y_scale`: what a [POINT] y of this reply is multiplied by,
+    # set only when that client padded the picture for this request (None: don't move the pointer).
+    # `max_output_tokens`: the cap this request was sent with (None: the app's own setting).
+    point_y_scale: float | None = None
+    max_output_tokens: int | None = None
 
     @property
     def was_cut_off(self) -> bool:

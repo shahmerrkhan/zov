@@ -9,6 +9,11 @@ passes, and while it is False the client refuses an image on its own as well, wh
 is on, each sealed (already blacked-out) JPEG goes as a base64 data URL, followed by its label, and the reply
 cap is `IMAGE_MAX_TOKENS`. The model for screenshots is the GROQ_VISION_MODEL setting.
 
+Pointing: the picture model's point is trusted only on a square picture. A streamed request holding exactly one
+picture of a `TRUSTED_SIZES` size, for `POINT_MODEL`, is padded with black below (`gate.pad_square`) and its
+replies carry `point_y_scale`. The sealed request itself is never changed. `TRUSTED_SIZES` is empty until the
+by-hand check has passed.
+
 Streaming: each content delta yields a `GeminiReply` whose `text` is the full text so far, so the chain
 router's first-word timer works as it does for Gemini. A chunk with no content (the role-only first chunk, a
 usage chunk, a reasoning-only delta) is not a first word. Only `delta.content` is ever read: gpt-oss
@@ -45,6 +50,8 @@ _TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=10.0, pool=5.0)
 IMAGE_MAX_TOKENS = 2048  # a screenshot and its reply must fit the same tokens-per-minute limit
 _REASONING_MODELS = ("openai/gpt-oss",)  # the models that take a `reasoning_effort` level
 _NO_REASONING_MODELS = ("qwen/qwen3.8",)  # sent "none": no thinking in the reply, a faster first word
+POINT_MODEL = "qwen/qwen3.8-27b"  # the only model whose pointing was tried on padded pictures
+TRUSTED_SIZES: frozenset[tuple[int, int]] = frozenset()  # (width, height); empty: nothing is padded
 _UNKNOWN_STATUS = 520  # an SSE error event with no usable code: sorted as "other"
 
 
@@ -76,10 +83,18 @@ def _image_part(data: bytes) -> dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-def build_messages(request: Any, system_prompt: object, allow_images: bool = False) -> list[dict[str, Any]]:
+def _padded(request: Any, model: str) -> tuple[bytes, float] | None:
+    """The one picture padded to a square and its y scale, or None: send the pictures as they are."""
+    if model != POINT_MODEL or not TRUSTED_SIZES or len(request.images) != 1:
+        return None
+    return gate.pad_square(request.images[0].data, TRUSTED_SIZES)
+
+
+def build_messages(request: Any, system_prompt: object, allow_images: bool = False,
+                   picture: bytes | None = None) -> list[dict[str, Any]]:
     """The sealed request as chat messages: system, history turns, then one user turn (each image and its
     label, search results, then the prompt: the order Gemini gets). A request that holds an image is refused
-    unless `allow_images`."""
+    unless `allow_images`. `picture` (the padded copy) goes in place of the single image's bytes."""
     _require_sealed(request, system_prompt)
     images = getattr(request, "images", None)
     if images and not allow_images:
@@ -101,7 +116,7 @@ def build_messages(request: Any, system_prompt: object, allow_images: bool = Fal
         return messages
     content: list[dict[str, Any]] = []
     for image in images:
-        content.append(_image_part(image.data))
+        content.append(_image_part(image.data if picture is None else picture))
         content.append({"type": "text", "text": _plain(image.label)})
     content += [{"type": "text", "text": part} for part in parts]
     messages.append({"role": "user", "content": content})
@@ -109,8 +124,8 @@ def build_messages(request: Any, system_prompt: object, allow_images: bool = Fal
 
 
 def build_body(request: Any, system_prompt: object, model: str, thinking_level: str, max_tokens: int,
-               stream: bool, allow_images: bool = False) -> dict[str, Any]:
-    messages = build_messages(request, system_prompt, allow_images)
+               stream: bool, allow_images: bool = False, picture: bytes | None = None) -> dict[str, Any]:
+    messages = build_messages(request, system_prompt, allow_images, picture)
     if request.images:
         max_tokens = min(max_tokens, IMAGE_MAX_TOKENS)
     body: dict[str, Any] = {
@@ -190,9 +205,13 @@ class GroqClient:
         """Yields a GeminiReply snapshot each time new answer text arrives (`text` is the full text so far);
         the last one carries the finish reason, and one is always yielded even for an empty answer. Errors
         propagate as `httpx` errors that `errors.classify` understands."""
+        _require_sealed(request, system_prompt)  # before the picture is touched
+        allow_images = base.declares_images(self)
+        padded = _padded(request, model) if allow_images else None
+        picture, scale = padded if padded is not None else (None, None)
         body = build_body(request, system_prompt, model, thinking_level, self._max_tokens, stream=True,
-                          allow_images=base.declares_images(self))
-        reply = GeminiReply()
+                          allow_images=allow_images, picture=picture)
+        reply = GeminiReply(point_y_scale=scale, max_output_tokens=body["max_completion_tokens"])
         async with self._http.stream("POST", self._url("/chat/completions"), json=body,
                                      headers=self._headers) as response:
             if response.status_code >= 400:

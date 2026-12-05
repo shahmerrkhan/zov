@@ -1281,7 +1281,8 @@ class CompanionStateMachine(QObject):
             # teach the model a broken pattern for the rest of the session.
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
-                self._remember(question, reply_text)
+                self._remember(question, reply_text if _from_gemini(answer)
+                               else _without_point_tag(reply_text, parsed))
                 if settings.answer_shapes_on and tags.offer_query:
                     self._offer = tags.offer_query  # a "yes" next time runs one search with this query
 
@@ -1299,7 +1300,7 @@ class CompanionStateMachine(QObject):
             self._end_speech(speech, (line or parsed.spoken_text) if succeeded else None, error=not succeeded)
 
             if succeeded and parsed.has_coordinate:
-                self._point_cursor(parsed, screens, primary_index)
+                self._point_cursor(parsed, screens, primary_index, answer)
 
             if speak:
                 if succeeded and line is not None:
@@ -3153,7 +3154,17 @@ class CompanionStateMachine(QObject):
         parsed: PointingResult,
         screens: list[CapturedScreen],
         primary_index: int | None,
+        answer: RoutedAnswer,
     ) -> None:
+        x, y = parsed.x, parsed.y
+        if not _from_gemini(answer):
+            # another provider's point counts only when it padded this request's picture
+            scale = answer.reply.point_y_scale
+            if scale is None:
+                return
+            y = round(y * scale)
+            if x > 1000 or y > 1000:  # past the picture (down there is the added black)
+                return
         target_screen_index = parsed.screen_number or primary_index
         target_screen = next(
             (s for s in screens if s.monitor.index == target_screen_index),
@@ -3164,7 +3175,7 @@ class CompanionStateMachine(QObject):
         if target_screen is None:
             return
 
-        global_x, global_y = target_screen.global_point_from_normalized(parsed.x, parsed.y)
+        global_x, global_y = target_screen.global_point_from_normalized(x, y)
 
         cursor_pos = QCursor.pos()
         self._overlay.show_cursor_at(cursor_pos.x(), cursor_pos.y())
@@ -3293,6 +3304,26 @@ def _who(answer: RoutedAnswer) -> str:
     return answer.provider or "gemini"
 
 
+def _from_gemini(answer: RoutedAnswer) -> bool:
+    return answer.provider in ("", "gemini")  # "": Gemini's own router
+
+
+def _without_point_tag(reply_text: str, parsed: PointingResult) -> str:
+    """The answer without its [POINT] tag, gate type kept: another provider's point is on its own scale
+    and mustn't be copied from the history."""
+    start = reply_text.rfind("[POINT")
+    if start == -1 or parsed.spoken_text == reply_text.strip():  # no tag at the end
+        return reply_text
+    if isinstance(reply_text, gate.GateText):
+        return gate.trim(gate.cut(reply_text, 0, start))
+    return parsed.spoken_text
+
+
+def _output_cap(reply: GeminiReply) -> int:
+    """The output cap the cut-off request was sent with."""
+    return reply.max_output_tokens or settings.max_tokens
+
+
 def _credits_used_up_note() -> str:
     return f"search credits are used up for this month (back on {_friendly_date(next_credits_reset())})."
 
@@ -3318,7 +3349,7 @@ def _final_bubble_text(answer: RoutedAnswer, parsed: PointingResult) -> str:
         return f"{text}\n\n{notice}" if text else notice
     if reply.was_cut_off:
         notice = (
-            f"(answer cut off — it hit the {settings.max_tokens}-token output limit, "
+            f"(answer cut off — it hit the {_output_cap(reply)}-token output limit, "
             "so no pointing this time.)"
         )
         visible = _trim_partial_point_tag(text)
@@ -3346,7 +3377,7 @@ def _final_draft_text(answer: RoutedAnswer, draft: str) -> str:
         notice = f"{_who(answer)} blocked this draft (reason: {reply.blocked_reason_label()}). try rephrasing."
         return f"{draft}\n\n{notice}" if draft else notice
     if reply.was_cut_off:
-        notice = f"(draft cut off — it hit the {settings.max_tokens}-token output limit.)"
+        notice = f"(draft cut off — it hit the {_output_cap(reply)}-token output limit.)"
         return f"{draft}\n\n{notice}" if draft else notice
     if not draft:
         return f"{_who(answer)} sent back an empty draft. try asking again."
