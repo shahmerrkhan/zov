@@ -7,8 +7,8 @@ httpx.MockTransport only: no key, no network, no screen. Shows that
   role-only chunk, a usage chunk or a reasoning-only delta is not a first word and never shows,
 - every failure (429 with retry-after, per-day, too large, bad key, bad request, 503, timeout, connection
   error, an SSE error event) lands in the shared step 3 kinds,
-- images are switched off: one is refused by the client alone and by the real door, and an unsealed request
-  is refused with nothing sent,
+- images are on for streamed answers (4b): a sealed picture is sent by the client alone and through the real
+  door; the one-shot call refuses a picture, and an unsealed request is refused with nothing sent,
 - the key never appears in a log line, an error message or a repr."""
 import asyncio, json, logging, os, sys
 sys.path.insert(0, sys.argv[1])
@@ -89,8 +89,8 @@ def kind_of(fn):
     return None, None
 
 # ============ 0. declaration and config
-check("declares CHECKS_SEAL and not TAKES_IMAGES", GQ.GroqClient.CHECKS_SEAL is True and GQ.GroqClient.TAKES_IMAGES is False)
-check("the door's declaration helpers agree", base.declares_seal(GQ.GroqClient(KEY)) and not base.declares_images(GQ.GroqClient(KEY)))
+check("declares CHECKS_SEAL and TAKES_IMAGES", GQ.GroqClient.CHECKS_SEAL is True and GQ.GroqClient.TAKES_IMAGES is True)
+check("the door's declaration helpers agree", base.declares_seal(GQ.GroqClient(KEY)) and base.declares_images(GQ.GroqClient(KEY)))
 check("config: models are settings, ids are gpt-oss", settings.groq_fast_model == "openai/gpt-oss-20b" and settings.groq_model == "openai/gpt-oss-120b")
 check("config: fast effort low, strong medium", (settings.groq_fast_thinking_level, settings.groq_thinking_level) == ("low", "medium"))
 check("config: the key comes from the settings (.env), empty by default in a clean env", isinstance(settings.groq_api_key, str))
@@ -225,11 +225,15 @@ check("kind: an error event after the first word still raises (first word was de
 # ============ 7. text only, sealed only
 net = Net(sse(chunk("x")))
 rq, sy = sealed(images=True)
+run(collect(net.client(), rq, sy))
+check("images: the client alone sends a sealed request's picture as an image part",
+      len(net.requests) == 1 and b'"image_url"' in net.requests[0].content)
+net = Net(sse(chunk("x")))
 try:
-    run(collect(net.client(), rq, sy)); refused = False
+    run(net.client().generate_text(rq, sy, "m", "low")); refused = False
 except E.ImagesNotAllowed:
     refused = True
-check("images: the client alone refuses a request with an image, and sends nothing", refused and net.requests == [])
+check("images: the one-shot call refuses a request with an image, and sends nothing", refused and net.requests == [])
 
 unsealed = GeminiRequest(user_prompt=G.prompt(G.fixed("q: "), G.user_words("hi")))
 net = Net(sse(chunk("x")))
@@ -246,11 +250,10 @@ door = real_door(net.client())
 img = GeminiRequest(user_prompt=G.prompt(G.fixed("q: "), G.user_words("hi")), images=[LabeledImage(G.encode(PX), G.fixed("s"))])
 async def via_door(request):
     return [r.text async for r in door.stream_response(request, SPD, "m", "low", provider="groq")]
-try:
-    run(via_door(img)); refused = False
-except E.ImagesNotAllowed:
-    refused = True
-check("door: an image to the Groq client is refused by the door, nothing sent", refused and net.requests == [] and door.takes_images("groq") is False)
+run(via_door(img))
+check("door: an image goes to the Groq client as the sealed picture", len(net.requests) == 1
+      and b'"image_url"' in net.requests[0].content and door.takes_images("groq") is True)
+net.requests.clear()
 via = run(via_door(GeminiRequest(user_prompt=G.prompt(G.fixed("q: "), G.user_words("hi")))))
 check("door: a text request goes through sealed and comes back as text", set(via) == {"x"} and len(net.requests) == 1, via)
 check("door: Groq is listed", door.names() == ["groq"])

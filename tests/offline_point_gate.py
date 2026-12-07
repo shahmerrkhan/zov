@@ -92,7 +92,7 @@ check("pad: tall and square give None even if listed",
 
 # ============ the Groq client
 check("shipped: no size is trusted", GQ.TRUSTED_SIZES == frozenset())
-check("shipped: Groq pictures are off", GQ.GroqClient.TAKES_IMAGES is False)
+check("shipped: Groq pictures are on (4b), with no size trusted", GQ.GroqClient.TAKES_IMAGES is True)
 
 SENT = []
 SAY = {"text": "it is here [POINT:500,281:save]", "finish": "stop"}
@@ -216,8 +216,10 @@ class FakeGemini:
     async def generate_text(self, *a, **k): return ""
     async def aclose(self): pass
 
-# a Gemini answer through the chain (Groq set up, but it takes no picture here)
-door = D.Door(provider=lambda: FakeGemini(), providers=lambda: [("groq", groq(GQ.GroqClient))])
+# a Gemini answer through the chain (Groq set up, but a test subclass takes no picture here, as before 4b)
+class NoPictures(GQ.GroqClient):
+    TAKES_IMAGES = False  # only in this test
+door = D.Door(provider=lambda: FakeGemini(), providers=lambda: [("groq", groq(NoPictures))])
 chain = ChainRouter([slot("groq", MODEL, MODEL), slot("gemini", "g-fast", "g-strong")], door.stream_response,
                     door.names, door.takes_images, Cooldowns(None))
 async def through_chain():

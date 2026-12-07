@@ -59,7 +59,8 @@ class Settings(BaseSettings):
     )
     groq_vision_model: str = Field(
         default="qwen/qwen3.8-27b",
-        description="Groq model for screenshots (not used yet). Empty = Groq gets no screenshots.",
+        description=("Groq model for screenshots: tried first for Vision answers and Write drafts, Gemini is the backup. "
+                     "Its answers never move the pointer. Empty = Groq gets no screenshots."),
     )
     groq_fast_thinking_level: str = Field(
         default="low",

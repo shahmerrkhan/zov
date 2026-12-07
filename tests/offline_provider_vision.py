@@ -1,10 +1,11 @@
-"""Groq image support, switched off (plan-providers step 8).
+"""Groq image support (plan-providers step 8; on since commit 4b).
 
 The real door and the real Groq client over a fake HTTP transport: no key, no network, no screen. Shows that
-- as shipped, an image never reaches Groq (door and client both refuse, nothing sent),
-- with images switched on in a test subclass only, each sealed JPEG goes as a base64 data URL with its label,
-  the reply cap is 2048, qwen is told not to think, and the door's redaction still applies,
-- an unsealed request is refused either way."""
+- as shipped, a streamed answer takes the sealed pictures, but the one-shot small call (generate_text) still
+  refuses an image, at the door's client and the client alone, nothing sent,
+- each sealed JPEG goes as a base64 data URL with its label, the reply cap is 2048, qwen is told not to think,
+  and the door's redaction still applies,
+- an unsealed request is refused."""
 import asyncio, base64, json, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
@@ -66,15 +67,20 @@ def sealed(images=1):
     G.seal(checked, system)
     return checked, system
 
-# ============ as shipped: off
+# ============ as shipped: pictures on for streamed answers, off for the small one-shot call
 check("config: the screenshot model setting", settings.groq_vision_model == MODEL)
-check("images are switched off", GQ.GroqClient.TAKES_IMAGES is False and not door(client()).takes_images("groq"))
-check("door: a streamed image request is refused", refused(stream(door(client()), request())) and not SENT)
-check("door: a non-streamed one too", refused(door(client()).generate_text(request(), SPD, MODEL, "low", provider="groq")) and not SENT)
-check("client alone: a sealed image request is refused",
+check("images are on (4b): the class declares it and the door lets a picture through to Groq",
+      GQ.GroqClient.TAKES_IMAGES is True and door(client()).takes_images("groq"))
+SENT.clear()
+shipped = run(stream(door(client()), request(1)))
+check("door: a streamed image request reaches Groq with the picture (the shipped class, no subclass)",
+      set(shipped) == {"seen"} and len(SENT) == 1 and any(p["type"] == "image_url" for p in SENT[0]["messages"][-1]["content"]))
+SENT.clear()
+check("door: a non-streamed one (a small check) is refused", refused(door(client()).generate_text(request(), SPD, MODEL, "low", provider="groq")) and not SENT)
+check("client alone: a sealed image request to the one-shot call is refused",
       refused(client().generate_text(*sealed(), MODEL, "low")) and not SENT)
 
-# ============ switched on, in a test subclass only
+# ============ the picture format (the test subclass is kept from before the switch went on)
 SENT.clear()
 out = run(stream(door(client(Seeing)), request()))
 body = SENT[0]
@@ -91,7 +97,7 @@ check("on: the door's redaction still hides the card number", CARD not in json.d
 check("on: reply cap 2048", body["max_completion_tokens"] == GQ.IMAGE_MAX_TOKENS == 2048)
 check("on: qwen is told not to think", body["reasoning_effort"] == "none")
 SENT.clear()
-run(door(client(Seeing)).generate_text(request(1), SPD, MODEL, "low", max_output_tokens=100, provider="groq"))
+run(door(client(Seeing)).generate_text(request(0), SPD, MODEL, "low", max_output_tokens=100, provider="groq"))
 check("on: a smaller cap stays smaller", SENT[0]["max_completion_tokens"] == 100)
 SENT.clear()
 run(stream(door(client(Seeing)), request(0), "openai/gpt-oss-20b"))

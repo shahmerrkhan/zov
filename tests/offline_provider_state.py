@@ -4,8 +4,9 @@ The real state machine and overlay (offscreen) with a fake Gemini client, the re
 over a fake HTTP transport, fake screenshots and a fake typer: no key, no network, no real screen, no typing.
 Shows that
 - Clicky starts with any set of keys, and says what is missing only when nothing can answer,
-- a text question takes Groq; one that needs the screen goes to Gemini and never to a text provider,
-- without Gemini a screenshot is refused with nothing sent, and a draft is shown but not typed,
+- a text question takes Groq; one that needs the screen goes to Groq's picture model first (4b) with Gemini as the
+  backup, and never to another text provider,
+- without Gemini a screenshot goes to Groq alone, and a draft is shown but not typed,
 - shutdown closes the clients, and no key reaches the log."""
 import asyncio, json, logging, os, sys
 sys.path.insert(0, sys.argv[1])
@@ -65,8 +66,12 @@ st.GeminiClient = FakeGemini
 SENT, SAY = [], {"groq": "groq draft"}
 def handler(request):
     who = "groq" if "groq" in request.url.host else "openrouter"
-    SENT.append((who, json.loads(request.content)))
-    chunk = {"choices": [{"delta": {"content": SAY.get(who, who)}, "finish_reason": "stop"}]}
+    body = json.loads(request.content)
+    SENT.append((who, body))
+    with_picture = any(isinstance(m["content"], list) and any(p.get("type") == "image_url" for p in m["content"])
+                       for m in body["messages"])
+    text = SAY.get("groq_picture", SAY["groq"]) if with_picture and who == "groq" else SAY.get(who, who)
+    chunk = {"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}
     return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
 
 PX = G.from_mask(Image.new("RGB", (64, 48), (5, 5, 5)), (0, 0), True)
@@ -92,7 +97,7 @@ def keys(gemini="", groq="", openrouter=""):
     settings.gemini_api_key, settings.groq_api_key, settings.openrouter_api_key = gemini, groq, openrouter
     sm._router = None; sm._gemini = None; sm._text_providers = []
     sm._usage.set_provider_cooldowns({})
-    GEM.clear(); SENT.clear(); BUBBLE.clear(); SAY["groq"] = "groq draft"
+    GEM.clear(); SENT.clear(); BUBBLE.clear(); SAY["groq"] = "groq draft"; SAY.pop("groq_picture", None)
 
 def start():
     router = sm._ensure_clients()
@@ -132,15 +137,23 @@ check("no keys: the bubble names the gemini key", "GEMINI_API_KEY" in ask("visio
 keys(gemini=GM, groq=GQ); start()
 shown = ask("writing", "write a thank you note")
 check("write, no screen needed: groq drafts it", [s[0] for s in SENT] == ["groq"] and not GEM, (SENT and SENT[0][0], GEM))
-keys(gemini=GM, groq=GQ); start(); SAY["groq"] = "[NEED_SCREEN]"
+keys(gemini=GM, groq=GQ); start(); SAY["groq"] = "[NEED_SCREEN]"; SAY["groq_picture"] = "groq picture draft"
 shown = ask("writing", "write a thank you note")
-check("write needing the screen: groq asks, then gemini gets the picture",
-      [s[0] for s in SENT] == ["groq"] and len(GEM) == 1 and GEM[0][1] == 1, (len(SENT), GEM))
-check("the picture never went over HTTP to a text provider", "image" not in json.dumps([s[1]["messages"][-1] for s in SENT]).lower())
-keys(groq=GQ); start(); SAY["groq"] = "[NEED_SCREEN]"
+def has_picture(body): return "image_url" in json.dumps(body["messages"][-1])
+check("write needing the screen: groq asks, then groq's picture model gets the picture (4b), gemini not asked",
+      [s[0] for s in SENT] == ["groq", "groq"] and not has_picture(SENT[0][1]) and has_picture(SENT[1][1]) and not GEM,
+      (len(SENT), GEM))
+check("the picture went over HTTP only to Groq's picture request, never to a text-only request or another provider",
+      [has_picture(s[1]) for s in SENT] == [False, True] and {s[0] for s in SENT} == {"groq"})
+keys(gemini=GM, groq=GQ); start(); SAY["groq"] = "[NEED_SCREEN]"; SAY["groq_picture"] = "[NEED_SCREEN]"
 shown = ask("writing", "write a thank you note")
-check("write needing the screen without gemini: refused, naming the key, nothing more sent",
-      len(SENT) == 1 and not GEM and "GEMINI_API_KEY" in shown, shown[:80])
+check("write: if Groq's picture answer is empty of a draft the app does not loop; nothing typed",
+      len(SENT) <= 3 and sm._typer.calls == [], (len(SENT), sm._typer.calls))
+keys(groq=GQ); start(); SAY["groq"] = "[NEED_SCREEN]"; SAY["groq_picture"] = "groq picture draft"
+shown = ask("writing", "write a thank you note")
+check("write needing the screen without gemini: groq's picture model drafts it, shown and not typed",
+      len(SENT) == 2 and not GEM and any("groq picture draft" in t for t in BUBBLE) and sm._typer.calls == [],
+      (len(SENT), shown[:80]))
 keys(groq=GQ); start()
 ask("writing", "write a thank you note")
 check("groq only: the draft is shown and nothing is typed", any("groq draft" in t for t in BUBBLE) and sm._typer.calls == [])
@@ -149,11 +162,15 @@ check("groq only: the draft is shown and nothing is typed", any("groq draft" in 
 SCREENS[:] = [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), G.encode(PX), 1600, 900, True)]
 keys(gemini=GM, groq=GQ); start()
 ask("vision", "what is this")
-check("vision with a screenshot: gemini only", len(GEM) == 1 and GEM[0][1] == 1 and not SENT, (GEM, len(SENT)))
+check("vision with a screenshot: groq's picture model first (4b), gemini not asked",
+      [s[0] for s in SENT] == ["groq"] and "image_url" in json.dumps(SENT[0][1]["messages"][-1]) and not GEM, (GEM, len(SENT)))
+keys(gemini=GM); start()
+ask("vision", "what is this")
+check("vision with a screenshot and no groq: gemini only", len(GEM) == 1 and GEM[0][1] == 1 and not SENT, (GEM, len(SENT)))
 keys(groq=GQ); start()
 shown = ask("vision", "what is this")
-check("vision with a screenshot and no gemini: nothing sent, the key is named",
-      not SENT and not GEM and "GEMINI_API_KEY" in shown, shown[:80])
+check("vision with a screenshot and no gemini: groq alone answers it",
+      len(SENT) == 1 and "image_url" in json.dumps(SENT[0][1]["messages"][-1]) and not GEM and "groq draft" in shown, shown[:80])
 SCREENS[:] = []
 keys(gemini=GM, groq=GQ); start()
 ask("vision", "what is two plus two")

@@ -4,15 +4,17 @@ Groq's chat endpoint is OpenAI-shaped: `POST {BASE_URL}/chat/completions` with a
 `stream: true` the answer comes back as data-only server-sent events ended by `data: [DONE]`.
 
 Like every client behind the door it takes only a request the door has sealed (CHECKS_SEAL), and only the
-door calls it. Images are SWITCHED OFF: `TAKES_IMAGES` stays False until the live image test (plan step 8)
-passes, and while it is False the client refuses an image on its own as well, whatever the door does. When it
-is on, each sealed (already blacked-out) JPEG goes as a base64 data URL, followed by its label, and the reply
-cap is `IMAGE_MAX_TOKENS`. The model for screenshots is the GROQ_VISION_MODEL setting.
+door calls it. Images are ON (`TAKES_IMAGES`) for streamed answers only: Vision answers and Write drafts. Each
+sealed (already blacked-out) JPEG, the very copy Gemini would get, goes as a base64 data URL, followed by its
+label, and the reply cap is `IMAGE_MAX_TOKENS`. The model for screenshots is the GROQ_VISION_MODEL setting. The
+one-shot `generate_text` (small screenshot checks, Act mode checks) refuses an image here whatever the door
+does: those stay on Gemini.
 
-Pointing: the picture model's point is trusted only on a square picture. A streamed request holding exactly one
-picture of a `TRUSTED_SIZES` size, for `POINT_MODEL`, is padded with black below (`gate.pad_square`) and its
-replies carry `point_y_scale`. The sealed request itself is never changed. `TRUSTED_SIZES` is empty until the
-by-hand check has passed.
+Pointing: a Groq picture answer never moves the pointer. `TRUSTED_SIZES` is empty (the by-hand 1600x900 check
+was 5 of 6 on the button, 2026-12-06), so nothing is padded and no reply carries `point_y_scale`; the state
+machine flies the pointer only for Gemini's answers or a reply with a scale. If a size is ever trusted, a
+streamed request holding exactly one picture of that size, for `POINT_MODEL`, is padded with black below
+(`gate.pad_square`) and its replies carry `point_y_scale`. The sealed request itself is never changed.
 
 Streaming: each content delta yields a `GeminiReply` whose `text` is the full text so far, so the chain
 router's first-word timer works as it does for Gemini. A chunk with no content (the role-only first chunk, a
@@ -167,7 +169,7 @@ _FINISH = {"stop": types.FinishReason.STOP, "length": types.FinishReason.MAX_TOK
 
 class GroqClient:
     CHECKS_SEAL = True  # it refuses any request the door didn't seal (_require_sealed); the door checks this
-    TAKES_IMAGES = False  # switched off until the live image test passes (plan step 8)
+    TAKES_IMAGES = True  # sealed screenshots may go to Groq's picture model (streamed answers only)
 
     def __init__(self, api_key: str, max_tokens: int = DEFAULT_MAX_TOKENS,
                  http_client: httpx.AsyncClient | None = None) -> None:
@@ -251,8 +253,9 @@ class GroqClient:
     async def generate_text(self, request: Any, system_prompt: Any, model: str, thinking_level: str,
                             max_output_tokens: int = 1024) -> str:
         """One short non-streaming answer. "" for an empty reply. Errors propagate."""
+        # no picture here: small screenshot checks and Act mode stay on Gemini (a picture is refused)
         body = build_body(request, system_prompt, model, thinking_level, max_output_tokens, stream=False,
-                          allow_images=base.declares_images(self))
+                          allow_images=False)
         response = await self._http.post(self._url("/chat/completions"), json=body, headers=self._headers)
         if response.status_code >= 400:
             raise _status_error(response.status_code, response.headers, response.content)

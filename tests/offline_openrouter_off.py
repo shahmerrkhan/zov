@@ -142,7 +142,8 @@ check("text: groq fails and there is no gemini: nothing else is tried", HOSTS ==
 SCREENS[:] = SCREEN
 keys(gemini=GM, groq=GQ)
 ask("vision", "what is this")
-check("screenshot: gemini only, groq images still off", not HOSTS and len(GEM) == 1 and GEM[0][1] == 1, (HOSTS, GEM))
+check("screenshot: groq's picture model first (4b), gemini not asked, nothing to openrouter",
+      HOSTS == ["api.groq.com"] and not GEM and no_openrouter(), (HOSTS, GEM))
 
 HOSTS.clear()
 loop.run_until_complete(sm.aclose())
