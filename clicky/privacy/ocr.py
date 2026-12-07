@@ -511,6 +511,8 @@ class Region:
     unsure: int = 0  # lines blacked alone because they weren't clear enough
     hidden_px: int = 0  # area of what was blacked alone for that reason, and of bands that weren't read
     text_px: int = 0  # area of all the lines found, and of bands that weren't read
+    strong_boxes: tuple[tuple[int, int, int, int], ...] = ()  # the blocks of the strong findings, padded and cut to their cell
+    unboxed: int = 0  # strong findings that have no box (a picture check then sends nothing)
 
 
 def _clamped(box: tuple[int, int, int, int], size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -870,10 +872,19 @@ def _slow(exc: Exception | None) -> bool:
 
 
 def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[tuple[int, int, int, int]]]:
+    lines, failed, _, _ = _read_cells(image, deadline)
+    return lines, failed
+
+
+def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> tuple[
+        list[_Line], list[tuple[int, int, int, int]], list[tuple[int, int, int, int]], list[Cell]]:
     """The window's lines from one main read (the Latin pack) of its cells, in the window's own pixels. A cell
     whose pixels were read before (by an early job or an earlier look) is not read again; the others are read
     in groups. Cells whose read failed or ran out of time are returned as boxes (blacked, never sent
-    unchecked). Only when no cell could be read at all does this raise, so no screenshot is sent."""
+    unchecked). Only when no cell could be read at all does this raise, so no screenshot is sent. Returns
+    (lines, failed cells, crashed cells, all cells). `picture`: the whole-picture check. The look's time
+    running out then raises (nothing is sent), and an unexpected error in a read blacks the cells of that one
+    run (once, no retry) and lands in the crashed cells; the window check lets such an error go up."""
     rgb = image.convert("RGB")
     cells = _cells(rgb)
     keys = [_pixel_key(rgb.crop(c), b"cell ") for c in cells]
@@ -892,6 +903,7 @@ def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[
             _count("reused")
             _count("reused_early", kept[1])
     failed: list[tuple[int, int, int, int]] = []
+    crashed: list[tuple[int, int, int, int]] = []
     last: OcrError | None = None
     for group in _cell_groups(cells, missed):
         if job is not None and job.finishing.is_set():
@@ -902,9 +914,20 @@ def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[
         except OcrError as exc:
             if str(exc) in ("cancelled", "stopped") or (job is not None and job.cancelled.is_set()):
                 raise
+            if picture and isinstance(exc, OutOfTime):
+                raise
             last = exc
             _count("backstop" if _slow(exc) else "failed", len(group))
             failed.extend((c[0], c[1], c[2] - c[0], c[3] - c[1]) for c in (cells[i] for i in group))
+            continue
+        except Exception as exc:  # a bug in one read: those cells are blacked, nothing else
+            if not picture:
+                raise
+            logger.error("privacy: a cell read crashed, %d cell(s) blacked, no retry: %s", len(group),
+                         describe_crash(exc))
+            last = OcrError("cell_error")
+            _count("failed", len(group))
+            crashed.extend((c[0], c[1], c[2] - c[0], c[3] - c[1]) for c in (cells[i] for i in group))
             continue
         per: dict[int, list[Word]] = {i: [] for i in group}
         for word in found:
@@ -927,7 +950,7 @@ def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[
             x, y, w, h = word.box
             block, par, line = word.line
             words.append(replace(word, box=(x + left, y + top, w, h), line=(block + i * 1_000_000, par, line)))
-    return [li for li in _lines(words) if li.text], failed
+    return [li for li in _lines(words) if li.text], failed, crashed, cells
 
 
 def _risky(line: _Line) -> bool:
@@ -938,8 +961,9 @@ def _risky(line: _Line) -> bool:
                 or _EMAIL.search(text) or DIGIT_RUN.search(text) or _near_miss(text) or _odd(text))
 
 
-def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
-    """Why the page's own address (in the browser's top strip) makes the window private, or ""."""
+def _address_hit(image: Image.Image, deadline: float, rules: _Rules) -> tuple[str, tuple[int, int, int, int] | None]:
+    """(why the page's own address, in the browser's top strip, makes the window private, the box of its
+    line), or ("", None). The box is None only when the words carried no usable position."""
     strip = image.crop((0, 0, image.width, min(rules.strip_px, image.height)))
     key = _pixel_key(strip.convert("RGB"), b"strip ")
     kept = _band_get(key)
@@ -958,11 +982,18 @@ def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
         category = check.address_category(word.text)
         if not category:
             continue
-        found = {category} | {c for c, _ in word_lists.privacy_hits(re.sub(r"[^\w]+", " ", word.text))}
-        listed = sorted(found & (rules.address | {word_lists.UNREADABLE}))
+        categories = {category} | {c for c, _ in word_lists.privacy_hits(re.sub(r"[^\w]+", " ", word.text))}
+        listed = sorted(categories & (rules.address | {word_lists.UNREADABLE}))
         if listed:
-            return f"the page's address ({listed[0]})"
-    return ""
+            same_line = [o.box for o in found if o.line == word.line and o.box[2] > 0 and o.box[3] > 0]
+            box = _union(same_line) if same_line and word.box[2] > 0 and word.box[3] > 0 else None
+            return f"the page's address ({listed[0]})", box
+    return "", None
+
+
+def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
+    """Why the page's own address (in the browser's top strip) makes the window private, or ""."""
+    return _address_hit(image, deadline, rules)[0]
 
 
 def _chars(text: str) -> int:
@@ -1023,21 +1054,36 @@ def _patterns_in(rows: list[list[_Line]], texts: dict[int, str]) -> list[tuple[s
     return found
 
 
-def _dot_row(image: Image.Image, line: _Line, rules: _Rules) -> bool:
-    """Is there a typed-password row (4+ equal, round, evenly spaced blobs) below this line, or beside it?"""
+def _dot_row_box(image: Image.Image, line: _Line, rules: _Rules) -> tuple[int, int, int, int] | None:
+    """Where the typed-password row (4+ equal, round, evenly spaced blobs) is, below this line or beside it, as
+    (x, y, width, height) in the image's pixels; None when there is none."""
     below, width, _, _, _ = rules.dot_geometry
     x, y, w, h = line.box
     right = x + width
     boxes = (
         (x - MARGIN_PX, y + h + 2, right, y + h + below),
         (x + w + 2, y - MARGIN_PX, right, y + h + MARGIN_PX))
-    return any(_dots_in(image.crop(box), rules) for box in (_clamped(b, image.size) for b in boxes))
+    for box in (_clamped(b, image.size) for b in boxes):
+        found = _dots_where(image.crop(box), rules)
+        if found is not None:
+            return (box[0] + found[0], box[1] + found[1], found[2] - found[0], found[3] - found[1])
+    return None
+
+
+def _dot_row(image: Image.Image, line: _Line, rules: _Rules) -> bool:
+    """Is there a typed-password row (4+ equal, round, evenly spaced blobs) below this line, or beside it?"""
+    return _dot_row_box(image, line, rules) is not None
 
 
 def _dots_in(area: Image.Image, rules: _Rules) -> bool:
+    return _dots_where(area, rules) is not None
+
+
+def _dots_where(area: Image.Image, rules: _Rules) -> tuple[int, int, int, int] | None:
+    """The box (left, top, right, bottom, in this area) of a row of password dots, or None."""
     _, _, smallest, largest, likeness = rules.dot_geometry
     if area.width < 1 or area.height < 1:
-        return False
+        return None
     area = area.convert("L")
     if statistics.median(area.resize((32, 8)).getdata()) < 128:
         area = ImageOps.invert(area)
@@ -1070,8 +1116,8 @@ def _dots_in(area: Image.Image, rules: _Rules) -> bool:
         steps = [b[0] - a[0] for a, b in itertools.pairwise(group)]
         if (len(group) >= need and max(sizes) <= likeness * min(sizes) and max(centres) - min(centres) <= smallest
                 and (not steps or max(steps) <= likeness * min(steps))):
-            return True
-    return False
+            return (group[0][0], min(g[2] for g in group), group[-1][1], max(g[3] for g in group))
+    return None
 
 
 def _lowered(lines: list[_Line], rules: _Rules) -> bool:
@@ -1088,17 +1134,38 @@ def _log_rules(by_rule: dict[str, list[int]], text_px: int = 0) -> None:
                     ", ".join(f"{rule} {n} spot(s) {px} px" for rule, (n, px) in sorted(by_rule.items())), text_px)
 
 
-def check_region(image: Image.Image, deadline: float, browser: bool = False) -> Region:
+def _cover(box: tuple[int, int, int, int], cells: list[Cell], size: tuple[int, int], pad: int | None = None,
+           ) -> tuple[int, int, int, int]:
+    """A strong finding's box: this line's box (x, y, width, height) grown by one text-line height (its own,
+    or `pad`) on each side, cut back to the cell its middle sits in (a cell is a piece of the picture with
+    flat space round it) and to the picture. Returned as (x, y, width, height)."""
+    x, y, w, h = box
+    pad = h if pad is None else pad
+    left, top, right, bottom = x - pad, y - pad, x + w + pad, y + h + pad
+    middle = (x + w / 2, y + h / 2)
+    cell = next((c for c in cells if c[0] <= middle[0] < c[2] and c[1] <= middle[1] < c[3]), None)
+    if cell is not None:
+        left, top, right, bottom = max(left, cell[0]), max(top, cell[1]), min(right, cell[2]), min(bottom, cell[3])
+    left, top, right, bottom = _clamped((left, top, right, bottom), size)
+    return (left, top, right - left, bottom - top)
+
+
+def check_region(image: Image.Image, deadline: float, browser: bool = False, picture: bool = False) -> Region:
     """Read one window's pixels and say what to black and whether the whole window is private. `browser`:
-    its top strip is read for the address. Raises OcrError when any read fails (nothing is sent)."""
+    its top strip is read for the address. `picture`: the whole-picture check reads it (see `_read_cells`).
+    Raises OcrError when any read fails (nothing is sent)."""
     rules = _window_rules()
     if not patterns.rules_readable():
         raise OcrError("the number rules couldn't be read")
-    address = _toolbar_address(image, deadline, rules) if browser else ""
-    lines, failed = _read_bands(image, deadline)
-    boxes: list[tuple[int, int, int, int]] = list(failed)
+    address, address_box = _address_hit(image, deadline, rules) if browser else ("", None)
+    lines, failed, crashed, cells = _read_cells(image, deadline, picture)
+    boxes: list[tuple[int, int, int, int]] = list(failed) + list(crashed)
     used: set[str] = {"band not read"} if failed else set()
-    lost_px = sum(w * h for _, _, w, h in failed)
+    if crashed:
+        used.add("cell_error")
+    lost_px = sum(w * h for _, _, w, h in failed + crashed)
+    strong_boxes: list[tuple[int, int, int, int]] = []
+    unboxed = [0]
     by_rule: dict[str, list[int]] = {}  # rule → [how many spots, their area]: for the log, numbers only
 
     def tally(rule: str, box: tuple[int, int, int, int]) -> None:
@@ -1107,15 +1174,21 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
         entry[1] += max(0, box[2]) * max(0, box[3])
 
     if failed:
-        by_rule["band not read"] = [len(failed), lost_px]
+        by_rule["band not read"] = [len(failed), sum(w * h for _, _, w, h in failed)]
+    if crashed:
+        by_rule["cell_error"] = [len(crashed), sum(w * h for _, _, w, h in crashed)]
     for line in lines:  # the main read is all there is: a line it isn't sure of is blacked, alone
         if _chars(line.text) >= MIN_CHARS and line.conf < CONF_OK:
             line.unread = True
+    strong: list[str] = [address] if address else []
+    if address:
+        strong_boxes.extend([_cover(address_box, cells, image.size)] if address_box else [])
+        unboxed[0] += address_box is None
     if not lines:
         _log_rules(by_rule)
-        return Region(tuple(boxes), address, tuple(sorted(used)), 0, 0, lost_px, lost_px)
+        return Region(tuple(boxes), address, tuple(sorted(used)), 0, 0, lost_px, lost_px, tuple(strong_boxes),
+                      unboxed[0])
     rows = _rows(lines)
-    strong: list[str] = [address] if address else []
     lowered = _lowered(lines, rules)
     strip = rules.strip_px if browser else 0
 
@@ -1126,6 +1199,19 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
 
     def around(i: int, far: int = 1) -> list[_Line]:
         return [li for row in rows[max(0, i - far):i + far + 1] for li in row]
+
+    def found_strong(reason: str, parts: list[tuple[int, int, int, int]],
+                     dots: tuple[tuple[int, int, int, int], int] | None = None) -> None:
+        """A strong finding and the boxes it hides: the lines it is made of, each padded and cut to its cell,
+        and a row of dots (its box, the label's line height as the padding)."""
+        strong.append(reason)
+        strong_boxes.extend(_cover(part, cells, image.size) for part in parts)
+        if dots is not None:
+            strong_boxes.append(_cover(dots[0], cells, image.size, dots[1]))
+        unboxed[0] += not parts and dots is None
+
+    def block_of(line: _Line) -> list[tuple[int, int, int, int]]:
+        return [li.box for li in lines if li.block == line.block]
 
     def evidence(line: _Line) -> bool:
         """May this line count towards hiding the window? Not unreadable, not a tab or a bookmark."""
@@ -1162,7 +1248,8 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
         for line in row:
             if rules.dots.search(line.text):
                 black_block(line, "password dots")
-                strong.append("password dots")
+                found_strong("password dots", block_of(line) + [  # and the label line above it (or beside it)
+                    li.box for row in rows[max(0, i - 1):i + 1] for li in row])
             if line.unread:  # only itself, whatever is near it
                 x, y, w, h = line.box
                 boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
@@ -1174,9 +1261,10 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
             again, conf = reads[id(line)]
             phrases = word_lists.privacy_hits(line.text)
             categories = {c for c, _ in phrases + word_lists.privacy_hits(again)}
-            if categories and evidence(line) and _dot_row(image, line, rules):
+            dots = _dot_row_box(image, line, rules) if categories and evidence(line) else None
+            if dots is not None:
                 black_block(line, "password dots")
-                strong.append("password dots")
+                found_strong("password dots", block_of(line), (dots, line.box[3]))
             medium = categories - rules.weak if lowered else categories
             if medium:
                 black_block(line, "phrase")
@@ -1192,13 +1280,14 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
                         black_block(line, "money")
                         black_block(other, "money")
             if word_lists.UNREADABLE in categories:
-                strong.append("a word list couldn't be read")
+                found_strong("a word list couldn't be read", block_of(line))
             hard = sorted(categories & rules.strong)
-            if hard and evidence(line) and any(
-                    patterns.long_number(text, rules.min_digits)
-                    for other in around(i, rules.lines) if evidence(other)
-                    for text in (other.text, second.get(id(other), ""))):
-                strong.append(f"{hard[0]} phrase next to a number")
+            if hard and evidence(line):
+                numbers = [other for other in around(i, rules.lines) if evidence(other) and any(
+                    patterns.long_number(text, rules.min_digits) for text in (other.text, second.get(id(other), "")))]
+                if numbers:
+                    found_strong(f"{hard[0]} phrase next to a number",
+                                 block_of(line) + [box for other in numbers for box in block_of(other)])
     if second:  # a number only the second read got right
         for _, where in _patterns_in(rows, second):
             for line in where:
@@ -1206,7 +1295,8 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False) -> 
     area = sum(li.box[2] * li.box[3] for li in lines)
     _log_rules(by_rule, area)
     return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)), len(lines),
-                  len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px)
+                  len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px,
+                  tuple(dict.fromkeys(strong_boxes)), unboxed[0])
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1495,3 +1585,82 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
                 "early " if job is not None else "", seen["lines"], seen["unsure"],
                 100.0 * seen["hidden"] / seen["text"] if seen["text"] else 0.0)
     return Screen(out, private, frozenset(unseen), blacked, painted_spots, seen["unclear"], seen["other"])
+
+
+# ---------------------------------------------------------------------------------------------------
+# The whole picture: one image read through the cell code, no window list. A strong finding blacks only its
+# own block (its lines, a line height round them, cut to their cell), never a whole window or the picture.
+# Only a failed read or the look's time limit sends nothing.
+
+
+@dataclass(frozen=True)
+class Picture:
+    image: Image.Image  # the blacked picture; all black when `ok` is False, so it can't leak by mistake
+    ok: bool  # False: the check failed or ran out of time, send nothing
+    reasons: tuple[str, ...]  # words only (rule names, why a strong finding hid its block); never screen text
+    spots: int = 0  # how many blackout boxes this check painted
+
+
+def _failed_picture(size: tuple[int, int], reason: str) -> Picture:
+    return Picture(Image.new("RGB", size, "black"), False, (reason,), 0)
+
+
+def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float | None = None,
+                  strips: tuple = ()) -> Picture:
+    """Read a whole image and black what must not be sent. `extra_boxes`: (x, y, width, height) boxes the
+    caller wants blacked too. `strips`: boxes of browser windows in the picture; the address in the top strip
+    of each is read, and a private one blacks that strip's line. Never raises for a failed read: `ok` is
+    then False and the image is all black. An Enter/early stop (EarlyStop) still goes up to the caller."""
+    deadline = deadline if deadline is not None else time.monotonic() + settings.ocr_timeout_s
+    began = time.monotonic()
+    rgb = image.convert("RGB")
+    stats: dict[str, int] = {}
+    _stats_local.stats = stats
+    try:
+        region = check_region(rgb, deadline, picture=True)
+        rules = _window_rules()
+        spots = list(region.boxes) + list(region.strong_boxes)
+        reasons = list(region.rules) + ([region.strong] if region.strong else [])
+        unboxed = region.unboxed
+        for x, y, w, h in strips:
+            left, top, right, bottom = _clamped((x, y, x + w, y + h), rgb.size)
+            if right <= left or bottom <= top:
+                continue
+            why, box = _address_hit(rgb.crop((left, top, right, bottom)), deadline, rules)
+            if why:
+                reasons.append(why)
+                if box is None:
+                    unboxed += 1
+                else:
+                    strip = (0, 0, right - left, min(rules.strip_px, bottom - top))
+                    cx, cy, cw, ch = _cover(box, [strip], (right - left, bottom - top))
+                    spots.append((left + cx, top + cy, cw, ch))
+    except EarlyStop:
+        raise
+    except OutOfTime:
+        logger.info("privacy: picture ocr: out of time, nothing is sent")
+        return _failed_picture(rgb.size, "not read in time")
+    except OcrError as exc:
+        logger.info("privacy: picture ocr: the read failed (%s), nothing is sent", "cancelled" if str(exc) in (
+            "cancelled", "stopped") else "ocr error")
+        return _failed_picture(rgb.size, "ocr failed")
+    except Exception as exc:  # noqa: BLE001 - a bug in the rules: nothing is sent
+        logger.error("privacy: picture ocr: the check crashed, nothing is sent: %s", describe_crash(exc))
+        return _failed_picture(rgb.size, "check crashed")
+    finally:
+        _stats_local.stats = None
+    if unboxed:
+        logger.info("privacy: picture ocr: %d strong finding(s) without a box, nothing is sent", unboxed)
+        return _failed_picture(rgb.size, "strong finding without a box")
+    out = rgb.copy()
+    draw = ImageDraw.Draw(out)
+    painted = 0
+    for x, y, w, h in [*spots, *extra_boxes]:
+        left, top, right, bottom = _clamped((x, y, x + w, y + h), out.size)
+        if right > left and bottom > top:
+            draw.rectangle((left, top, right - 1, bottom - 1), fill=(0, 0, 0))
+            painted += 1
+    logger.info("privacy: picture ocr: %d spot(s) blacked, strong %s, %d cell(s) (%d read, %d reused), %.2f s",
+                painted, "yes" if region.strong else "no", stats.get("total", 0), stats.get("read", 0),
+                stats.get("reused", 0), time.monotonic() - began)
+    return Picture(out, True, tuple(dict.fromkeys(reasons)), painted)
