@@ -648,10 +648,12 @@ class ResponseBubble(QWidget):
 
     def _show_plain(self, text: str) -> None:
         """Normal text: the label wraps it at the fixed width (short answers and chat always come here)."""
-        if self._rich:
-            self._rich = False
-            self._label.setTextFormat(Qt.TextFormat.PlainText)
-            self._label.setWordWrap(True)
+        # Always back to wrapped plain text, whatever the last answer left on the label: a flag can be reset
+        # (the thinking dots) while the label still holds the no-wrap rich text of an equation answer. Qt does
+        # nothing when the label is already in this state.
+        self._rich = False
+        self._label.setTextFormat(Qt.TextFormat.PlainText)
+        self._label.setWordWrap(True)
         self._plain = text  # what text() gives back; the label may hold break marks inside very long words
         self._label.setText(break_long_words(text, self._label.fontMetrics(), wrap_width()))
         self._unlock_label()
