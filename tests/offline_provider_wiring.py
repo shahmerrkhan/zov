@@ -68,6 +68,7 @@ class Route:
     async def answer(self, request, system_prompt, **kw):
         self.got.append((request, kw))
         return self.tag
+    def picture_state(self, request): return "skip"  # commit 3: a chain answers whether Groq may get a screenshot
 
 def ask(sw, image):
     try:

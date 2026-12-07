@@ -32,7 +32,7 @@ from typing import Any
 
 from ...privacy import gate
 from ..gemini import GeminiReply, shared_failure
-from ..model_router import ModelChoice, RoutedAnswer, RouterError
+from ..model_router import Backup, ModelChoice, RoutedAnswer, RouterError
 from . import errors
 from .errors import Failure, FailureKind
 
@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 OVERALL_S = 20.0
 OVERALL_STRONG_S = 30.0
 STRONG_CAP_S = 15.0
+
+PICTURES = "groq-pictures"  # Groq's cooldown key for screenshots; text keeps "groq"
+MAX_PICTURES = 3
+PICTURE_CAP_S = 3.0  # first word, one normal screenshot try
+PICTURE_STRONG_CAP_S = 10.0  # first word, Groq as the backup after strong (or alone, strong)
 
 DEFAULT_CAPS = {"groq": 3.0, "openrouter": 5.0, "gemini": 5.0}
 
@@ -77,7 +82,8 @@ class ChainRouter:
 
     def __init__(self, slots: Sequence[Slot], open_stream: Callable[..., AsyncIterator[GeminiReply]],
                  names: Callable[[], list[str]], takes_images: Callable[[str], bool], cooldowns: Any,
-                 overall_s: float = OVERALL_S, overall_strong_s: float = OVERALL_STRONG_S) -> None:
+                 overall_s: float = OVERALL_S, overall_strong_s: float = OVERALL_STRONG_S,
+                 picture_model: str = "", picture_thinking: str = "low") -> None:
         self._slots = list(slots)
         self._open_stream = open_stream
         self._names = names
@@ -85,6 +91,55 @@ class ChainRouter:
         self._cooldowns = cooldowns
         self._overall_s = overall_s
         self._overall_strong_s = overall_strong_s
+        self._picture_model = picture_model.strip()
+        self._picture_thinking = picture_thinking
+
+    # ---------- screenshots (plan-providers commit 3): Groq's one try, or Groq as the router's backup
+
+    def picture_state(self, request: Any) -> str:
+        """"ok": Groq may get this screenshot request. "cooling": it would, but its picture entry is resting.
+        "skip": no try, no backup (pictures off, no vision model, no key, or too many pictures)."""
+        images = getattr(request, "images", None)
+        if (not self._picture_model or not images or len(images) > MAX_PICTURES
+                or "groq" not in self._names() or not self._takes_images("groq")):
+            return "skip"
+        if self._cooldowns.is_cooling(PICTURES):
+            logger.info("chain: groq pictures skipped: cooling down (%s)",
+                        getattr(self._cooldowns.kind(PICTURES), "value", "?"))
+            return "cooling"
+        return "ok"
+
+    def picture_backup(self) -> Backup:
+        """Groq's picture model as `ModelRouter`'s one backup step. It reports to the picture entry only."""
+        def report(failure: Failure | None) -> None:
+            if failure is None:
+                self._cooldowns.record_success(PICTURES)
+            else:
+                self._cooldowns.record_failure(PICTURES, failure)
+
+        def open_stream(**call: Any) -> AsyncIterator[GeminiReply]:
+            return self._open_stream(provider="groq", **call)
+
+        return Backup("groq", ModelChoice("fast", self._picture_model, self._picture_thinking,
+                                          PICTURE_STRONG_CAP_S), open_stream, report)
+
+    async def picture_try(self, request: Any, system_prompt: Any, on_text: Callable[[str], None],
+                          cap_s: float = PICTURE_CAP_S) -> tuple[RoutedAnswer | None, str | None]:
+        """One Groq try (no retry): (its answer, None), or (None, why it failed) with the failure remembered
+        under the picture entry. A refusal of the request itself (`gate.Refused`) is raised."""
+        loop = asyncio.get_running_loop()
+        choice = ModelChoice("fast", self._picture_model, self._picture_thinking, cap_s)
+        s = Slot("groq", choice, choice)
+        try:
+            answer = await self._try(s, choice, request, system_prompt, on_text, loop.time() + cap_s)
+        except _Failed as exc:
+            logger.info("chain: groq pictures failed: %s", exc.detail)
+            if not exc.by_overall:
+                self._cooldowns.record_failure(PICTURES, exc.failure)
+            return None, f"groq {_KIND_WORDS[exc.failure.kind]}"
+        self._cooldowns.record_success(PICTURES)
+        answer.provider = "groq"
+        return answer, None
 
     def _plan(self, has_image: bool, prefer_strong: bool) -> list[tuple[Slot, ModelChoice]]:
         """The tries in order, after the skips that need no call (no key, cooling, image not allowed)."""
