@@ -21,7 +21,8 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 - Takes a screenshot and sends it to **Gemini** with your question. The answer streams into the bubble, and a cursor can fly to the thing it's talking about.
 - A **fast model** answers first. If it's busy, slow or out of quota, a **strong model** takes over by itself. The **strong** button (Alt+P) asks the strong model first.
 - The **search** button (Alt+S) searches the web with **Tavily** first and lists its sources under the answer.
-- Length buttons (extra short to long), a short chat memory, and a **speak** switch that reads typed answers aloud.
+- Length buttons (extra short to long), a short chat memory (with a **clear memory** button), and a **speak** switch that reads typed answers aloud.
+- Math is drawn as real equations in the bubble.
 - Answers take the shape the question needs: a quick fact is one or two lines, a problem gets a full worked solution, an error gets the cause plus the exact old and new line, a writing request gets a ready-to-paste draft. Your own words ("short", "explain fully", "step by step") always win. Long answers appear in full but are only spoken as one short line.
 - Hard-looking questions (math, physics, debugging) go to the strong model by themselves; the footer says so. After an answer Zov may offer a next step (a lookup, a fix); it searches only after you say yes. The word lists and limits are in the "Answer shapes" part of `.env.example`.
 
@@ -42,6 +43,14 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 - Hold **Fn+F5**, speak, let go. Speech is turned into text **on your machine** with whisper.cpp, and answers are read aloud with Piper. No recording is kept.
 - Start with **"power mode"**, **"web search"** or **"write mode"** to do what the matching button does.
 
+## Screen privacy
+
+Every screenshot is checked **on your machine** before it can be sent.
+
+- Each window on screen is checked, and its text is read locally with tesseract. Private windows and private text found this way (such as banking and sign-in pages and password boxes) are blacked out. Pop-ups, dialogs, menus, panels and Zov's own windows are always black.
+- If the check can't be done, no screenshot is sent.
+- The check can miss things, so don't treat it as a guarantee. The word lists and rules are in `clicky/privacy/` and `clicky/acting/`.
+
 ## Safe by design
 
 - Never presses Send, Post, Delete, Buy or anything like them, in any language. Never presses Enter, and never types a password.
@@ -54,6 +63,9 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 
 - Linux on **X11** (developed and tested on XFCE). Wayland isn't supported yet. On GNOME 45+ the tray icon needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+- **tesseract** for the screen privacy check. Without it no screenshot is sent.
+- `xdotool` and `xclip` to type drafts, and the system Python's AT-SPI bindings to find text boxes and buttons.
+  On Debian or Ubuntu: `sudo apt install tesseract-ocr xdotool xclip python3-gi gir1.2-atspi-2.0`. `make check-system` doesn't check these.
 - A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
 - Optional: a **Tavily key** for web search ([tavily.com](https://tavily.com)), **Claude Code** for Code mode, and the **voice programs** for talking (see below).
 
@@ -65,14 +77,14 @@ The free tiers of Gemini and Tavily are enough to get started.
 git clone https://github.com/shahmerrkhan/zov
 cd zov
 
-make check-system        # checks the system libraries and prints the apt line for anything missing
+make check-system        # checks Python and the Qt libraries and prints the apt line for anything missing
 make install             # creates .venv and installs the Python packages (uses uv)
 
 cp .env.example .env     # then set GEMINI_API_KEY (and TAVILY_API_KEY for search)
 make run                 # or: make dev, for debug logs
 ```
 
-Zov appears in the system tray. Press **Ctrl+Alt+Space** to ask something.
+Zov appears in the system tray. Press **Ctrl+Alt+Space** to ask something. The tray menu has the voice switch, the **Open apps and press buttons (Write)** switch, **Clear memory**, background tasks, **Restart** and **Quit**.
 
 To add it to your app menu and start it at login:
 
@@ -110,17 +122,17 @@ If anything is missing, Zov says so in a tray notice at startup.
 ## Tests
 
 Zov's tests are plain Python scripts in `tests/` (not pytest). They use fakes, so they need no network
-and no API key, and they never type into your apps. On main, a few suites still take a real screenshot
+and no API key, and they never type into your apps. Some suites may still take a real screenshot
 of your desktop and read the list of open windows; the screenshot goes only to a fake model, never out.
 
 ```bash
-make test                                              # all offline suites, FAIL and SKIP lines underneath
+make test                                              # the offline suites listed in run_all.sh
 CLICKY_SUITES="offline_test3 offline_fill" make test   # just a few
 ```
 
 [tests/README.md](tests/README.md) has the rest: the settings (another Python, keeping the state folder,
-the voice programs), the live suite you run by hand on a second X desktop, and the checks that still
-fail on main because their code is on another branch.
+the voice programs) and the live suite you run by hand on a second X desktop. Suites not listed in
+`run_all.sh` run with `EXTRA_TESTS`.
 
 ## Shortcuts
 
@@ -149,6 +161,9 @@ All settings live in `.env`. [`.env.example`](.env.example) explains each one.
 | `LINK_BROWSER_COMMAND` | Browser for links and for pages opened for a draft (empty = system default) |
 | `MY_NAME` | Your name for email sign-offs |
 | `HOTKEY` | The input-bar hotkey |
+| `OCR_TIMEOUT_S`, `OCR_MEMORY_CAP_MB`, `OCR_THREADS` | Limits for the local screen privacy check |
+| `ANSWER_SHAPES_ON`, `AUTO_ESCALATE_ON` | Answer shapes, and hard questions going to the strong model |
+| `MATH_TEX_ON`, `BUBBLE_MAX_WIDTH`, `BUBBLE_MAX_HEIGHT` | Drawn equations and the bubble's size |
 | `VOICE_ENABLED`, `VOICE_DIR`, `TALK_KEY_CODE` | Voice on/off, where the voice programs are, the talk key |
 | `CLAUDE_CODE_PATH`, `CLAUDE_CODE_WORKSPACE`, `CLAUDE_CODE_MODEL` | Code mode |
 
