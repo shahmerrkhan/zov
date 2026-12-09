@@ -1605,12 +1605,48 @@ def _failed_picture(size: tuple[int, int], reason: str) -> Picture:
     return Picture(Image.new("RGB", size, "black"), False, (reason,), 0)
 
 
+def _private_values(rgb: Image.Image, areas: list[tuple[int, int, int, int]], deadline: float,
+                    ) -> tuple[list[tuple[int, int, int, int]], dict[str, int]]:
+    """Inside the private areas (ltrb boxes) only: the boxes of the lines that hold a personal value, and how
+    many of each kind (money, number, pattern). A line counts as inside by its middle point. It is blacked
+    alone (its box and a margin), never as a whole window. The cells were read a moment ago, so this read is
+    mostly the cache; its counts go to a spare tally so the picture's own numbers stay true."""
+    rules = _window_rules()
+    saved = getattr(_stats_local, "stats", None)
+    _stats_local.stats = {}
+    try:
+        lines = _read_cells(rgb, deadline, picture=True)[0]
+    finally:
+        _stats_local.stats = saved
+    boxes: list[tuple[int, int, int, int]] = []
+    kinds = {"money": 0, "number": 0, "pattern": 0}
+    for line in lines:
+        x, y, w, h = line.box
+        mx, my = x + w / 2, y + h / 2
+        if not any(a[0] <= mx < a[2] and a[1] <= my < a[3] for a in areas):
+            continue
+        if patterns.money_number(line.text):
+            kind = "money"
+        elif patterns.long_number(line.text, rules.min_digits):
+            kind = "number"
+        elif any(f.kind != patterns.SECRET_FILE for f in patterns.find(line.text)):
+            kind = "pattern"
+        else:
+            continue
+        kinds[kind] += 1
+        boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
+    return boxes, kinds
+
+
 def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float | None = None,
-                  strips: tuple = ()) -> Picture:
+                  strips: tuple = (), private_areas: tuple = ()) -> Picture:
     """Read a whole image and black what must not be sent. `extra_boxes`: (x, y, width, height) boxes the
     caller wants blacked too. `strips`: boxes of browser windows in the picture; the address in the top strip
-    of each is read, and a private one blacks that strip's line. Never raises for a failed read: `ok` is
-    then False and the image is all black. An Enter/early stop (EarlyStop) still goes up to the caller."""
+    of each is read, and a private one blacks that strip's line; a strip that can't be read is blacked whole
+    (its top browser strip) and the rest is sent. `private_areas`: (x, y, width, height) boxes where a line
+    with a money amount, a long number, a card, an IBAN or a labelled ID is blacked too. Never raises for a
+    failed read: `ok` is then False and the image is all black. An Enter/early stop (EarlyStop) still goes
+    up to the caller."""
     deadline = deadline if deadline is not None else time.monotonic() + settings.ocr_timeout_s
     began = time.monotonic()
     rgb = image.convert("RGB")
@@ -1626,7 +1662,19 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
             left, top, right, bottom = _clamped((x, y, x + w, y + h), rgb.size)
             if right <= left or bottom <= top:
                 continue
-            why, box = _address_hit(rgb.crop((left, top, right, bottom)), deadline, rules)
+            try:
+                why, box = _address_hit(rgb.crop((left, top, right, bottom)), deadline, rules)
+            except OutOfTime:
+                raise
+            except OcrError as exc:
+                if str(exc) in ("cancelled", "stopped"):
+                    raise
+                height = min(rules.strip_px, bottom - top)
+                spots.append((left, top, right - left, height))
+                reasons.append("browser strip not read")
+                logger.info("privacy: picture ocr: a browser strip couldn't be read, its top strip (%dx%d px) "
+                            "is blacked and the rest is sent", right - left, height)
+                continue
             if why:
                 reasons.append(why)
                 if box is None:
@@ -1635,6 +1683,16 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
                     strip = (0, 0, right - left, min(rules.strip_px, bottom - top))
                     cx, cy, cw, ch = _cover(box, [strip], (right - left, bottom - top))
                     spots.append((left + cx, top + cy, cw, ch))
+        areas = [a for a in (_clamped((x, y, x + w, y + h), rgb.size) for x, y, w, h in private_areas)
+                 if a[2] > a[0] and a[3] > a[1]]
+        if areas:
+            found, kinds = _private_values(rgb, areas, deadline)
+            spots.extend(found)
+            if found:
+                reasons.append("private value")
+            logger.info("privacy: picture ocr: %d private area(s), %d line(s) blacked inside (money %d, number %d, "
+                        "pattern %d), %d px", len(areas), len(found), kinds["money"], kinds["number"],
+                        kinds["pattern"], sum(w * h for _, _, w, h in found))
     except EarlyStop:
         raise
     except OutOfTime:
