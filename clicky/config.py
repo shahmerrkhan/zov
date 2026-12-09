@@ -123,6 +123,11 @@ class Settings(BaseSettings):
         description="Hard memory cap for one tesseract run, in MB. Past it the run is killed.",
     )
     ocr_threads: int = Field(default=1, gt=0, description="Threads each tesseract run may use.")
+    one_picture: bool = Field(
+        default=False, validation_alias="CLICKY_ONE_PICTURE",
+        description="Screen look in one picture: one grab at Enter, OCR reads that same picture and blacks what "
+        "is private, and that same picture is sent. The window list only adds hint boxes. Off: the old look.",
+    )
 
     # --- Answer shapes (Vision): what the answer looks like, when the strong model is used ---------
     # Lists are comma separated. Matching is by whole words, upper or lower case.

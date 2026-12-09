@@ -44,7 +44,7 @@ from ..acting import windows as win
 from ..config import settings
 from ..screen.capture import CapturedScreen, raw_grab
 from ..screen.monitors import MonitorInfo, enumerate_monitors
-from . import check, gate, mask, ocr
+from . import check, gate, hints, mask, ocr
 from . import pixels as window_pixels
 
 logger = logging.getLogger(__name__)
@@ -143,6 +143,9 @@ class Shot:
     raw_digest: bytes | None = field(default=None, repr=False)  # of the raw pixels masked (SP9 seam)
     boxes: tuple | None = field(default=None, repr=False)  # the target window's box list (record_boxes)
     unseen: frozenset[int] = frozenset()  # unread-inside windows the OCR check had no pixel of
+    # One-picture look only: where strong findings were blacked (desktop pixels). LOCAL ONLY, for the typing
+    # check: never in a prompt, a payload, a note, a reason or a log (a count at most), never in the repr.
+    strong_boxes: tuple = field(default=(), repr=False, compare=False)
     black_map: tuple[bytes, int, int] | None = field(default=None, repr=False)  # 1/8-size black map; log only
     box_counts: tuple[int, int, int] = (0, 0, 0)  # blackout boxes: (windows, controls, OCR); log only
 
@@ -461,6 +464,8 @@ async def look(sources: Sources | None = None, limit_s: float | None = None) -> 
             monitors = list(await _off_loop(src.monitors) or ())
             if not monitors:
                 raise RuntimeError("no monitors")
+            if settings.one_picture:
+                return await _look_one(src, monitors, started, limit, progress)
             return await _look(src, monitors, started, limit, progress)
     except TimeoutError:
         if progress.stage == "ocr":
@@ -581,6 +586,100 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
     return Shot(gate.from_mask(image, origin, read.ok), list(monitors), the_look, path, tuple(notes), hidden,
                 seconds, read.why, retakes, proven, digest, unseen=read.unseen, black_map=black_map,
                 box_counts=counts)
+
+
+# ---------------------------------------------------------------------------------------------------
+# The one-picture look (setting `one_picture`): ONE grab of the desktop, OCR reads that same picture and blacks
+# what is private, and that same picture is sent. The window list is read before and after the grab only to
+# make hint boxes (merged); it never causes a retake or a black picture. A deadline blacks only the cells
+# not read; failed OCR, nothing read and a strong finding with no box send nothing.
+
+PICTURE_CHECK: Callable[..., ocr.Picture] = ocr.check_picture  # tests replace it, like OCR_CHECK
+
+
+def _picture_step(image: Image.Image, extra: tuple, areas: tuple, deadline: float) -> ocr.Picture:
+    """The OCR check of the one picture. Anything it raises means nothing is sent; the log gets the error's
+    type, never its message."""
+    try:
+        return PICTURE_CHECK(image, extra, deadline, private_areas=areas)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("privacy: one picture: the check failed (%s): nothing is sent", type(exc).__name__)
+        return ocr.Picture(Image.new("RGB", image.size, mask.BLACK), False, ("check crashed",))
+
+
+def _grab_one(src: Sources, origin: tuple[int, int], size: tuple[int, int]) -> Image.Image:
+    return src.grab(origin[0], origin[1], size[0], size[1])
+
+
+def _read_list(src: Sources, disp) -> _Read:
+    """The window list, for hints only: one that can't be read gives no hints (never a black picture)."""
+    try:
+        return _read_x(src, disp)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("privacy: one picture: the window list couldn't be read (%s)", type(exc).__name__)
+        return _Read(None, None, False, None)
+
+
+def _shifted(box: tuple[int, int, int, int], origin: tuple[int, int]) -> tuple[int, int, int, int]:
+    return (box[0] - origin[0], box[1] - origin[1], box[2], box[3])
+
+
+async def _look_one(src: Sources, monitors: list[MonitorInfo], started: float, limit: float,
+                    progress: _Progress) -> Shot:
+    box = _desktop_box(monitors)
+    origin, size = (box[0], box[1]), (box[2], box[3])
+    monitor_boxes = [(m.x, m.y, m.width, m.height) for m in monitors]
+    progress.go("display")
+    disp = await _off_loop(src.open_display)
+    cut_off = False
+    try:
+        progress.go("windows")
+        before = await _off_loop(_read_list, src, disp)
+        progress.go("pixels")
+        grabbed = await _off_loop(_grab_one, src, origin, size)  # the one grab
+        _pixels_taken()  # the picture is in: nothing reads the screen again for this look
+        after = await _off_loop(_read_list, src, disp)
+    except asyncio.CancelledError:
+        cut_off = True
+        raise
+    finally:
+        closer = getattr(disp, "close", None)
+        if closer is not None:
+            closing = _off_loop(_close_quietly, closer)
+            if not cut_off:  # a cut-off look doesn't wait for the display (a stuck step may hold it)
+                await closing
+    helper: object = None
+    pid = _pid_of(before.tree, before.active)
+    if pid is not None:
+        progress.go("accessibility")
+        try:
+            helper = await asyncio.wait_for(src.helper(pid), HELPER_LIMIT_S)
+        except Exception:  # noqa: BLE001 - not read: no hints from inside the window
+            helper = None
+    found = hints.build([before.tree, after.tree], before.active, helper, monitor_boxes)
+    extra = tuple(_shifted(b, origin) for b in found.boxes)
+    areas = tuple(_shifted(b, origin) for b in found.private_areas)
+    progress.go("ocr")
+    picture = await _off_loop(_picture_step, grabbed, extra, areas, started + limit - OCR_SPARE_S)
+    progress.go("end")
+    seconds = time.monotonic() - started
+    logger.info("privacy: look stages: %s, total %.2f s", progress.line(), seconds)
+    if seconds > limit:  # finished, but late: the same as cut off
+        raise TimeoutError
+    notes: list[str] = []
+    hidden = picture.ok and (picture.spots > 0)
+    if hidden:
+        notes.append(NOTE_HIDDEN)
+    if not picture.ok:
+        notes.append(NOTE_NOT_CHECKED)
+    strong = tuple((x + origin[0], y + origin[1], w, h) for x, y, w, h in picture.strong_boxes)
+    logger.info("privacy: one picture: %d hint(s), %d spot(s) blacked, %d strong, %.2f s, %s", len(extra),
+                picture.spots, len(strong), seconds, "sendable" if picture.ok else "not sendable")
+    the_look = check.Look(origin=origin, deadline=started + limit - OCR_SPARE_S,
+                          own_boxes=tuple(_own_boxes(before.tree, after.tree)))
+    return Shot(gate.from_mask(picture.image, origin, picture.ok), list(monitors), the_look, check.FALLBACK,
+                tuple(notes), hidden, seconds, ", ".join(picture.reasons), 0, False, raw_digest(grabbed),
+                unseen=frozenset(), box_counts=(0, len(extra), picture.spots), strong_boxes=strong)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -760,6 +859,17 @@ class TargetCheck:
         return self.verdict == check.INSIDE_UNREAD and self.sendable
 
 
+PRIVATE_CONTENT = "private_content"  # a category word: the picture check found a strong finding in the window
+
+
+def _strong_inside(window: win.XWindow, boxes: Sequence[tuple[int, int, int, int]]) -> bool:
+    """True when a strong finding's box touches the window. A window whose box isn't known counts as touched."""
+    if None in (window.x, window.y, window.width, window.height):
+        return True
+    wx, wy, ww, wh = window.x, window.y, window.width, window.height
+    return any(x < wx + ww and wx < x + w and y < wy + wh and wy < y + h for x, y, w, h in boxes)
+
+
 async def check_target(window_id: int | None, pid: int | None, sources: Sources | None = None) -> TargetCheck:
     """The verdict for Write's target window, read for that window itself (its own accessibility walk,
     confirmed exactly: step 2.10), and the try's one fresh look (R5): whether it may be sent, and the
@@ -813,5 +923,7 @@ async def check_target(window_id: int | None, pid: int | None, sources: Sources 
             return TargetCheck(check.PRIVATE, check.UNREADABLE)
         if verdict.verdict == check.PRIVATE:
             return TargetCheck(check.PRIVATE, verdict.category)
+    if shot.strong_boxes and _strong_inside(window, shot.strong_boxes):  # one-picture look: its own strong finding
+        return TargetCheck(check.PRIVATE, PRIVATE_CONTENT)
     checked = shot.sendable and (seen is None or seen.frame_id not in shot.unseen)  # D2: OCR saw the target
     return TargetCheck(verdict.verdict, verdict.category, checked, shot)

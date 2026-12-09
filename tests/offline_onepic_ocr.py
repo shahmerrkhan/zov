@@ -1,5 +1,5 @@
 """One-picture step 1: `ocr.check_picture`. A strong finding blacks only its own block; only failed OCR or the
-look's time limit sends nothing. Made-up images and a fake `read` (no tesseract run, no screen, no network).
+look's time limit with nothing read sends nothing (a deadline in the middle blacks only the cells not read yet and sends the rest). Made-up images and a fake `read` (no tesseract run, no screen, no network).
 Text is drawn as flat grey rectangles; each grey value stands for one line of fake text, so the cut into
 cells and the boxes are the real ones. The sealed suites (offline_privacy_ocr, offline_bands) are run
 unchanged as the regression check; their fixtures are not edited. Each test image is built here."""
@@ -23,7 +23,7 @@ TEXT = {
     60: ("www.irs.gov/refund", 9, 1),
 }
 CALLS = []
-BEHAVE = {"crash_on": None, "error": None, "slow_on": None}
+BEHAVE = {"crash_on": None, "error": None, "slow_on": None, "late_on": None, "late": False}
 
 def fake_read(sheet, lang, psm, deadline):
     grey = sheet.convert("L")
@@ -31,7 +31,12 @@ def fake_read(sheet, lang, psm, deadline):
     CALLS.append(tuple(codes))
     if BEHAVE["error"] is not None:
         raise BEHAVE["error"]
+    if BEHAVE["late"]:
+        raise O.OutOfTime("the deadline already passed")
     for code in codes:
+        if code == BEHAVE["late_on"]:
+            BEHAVE["late"] = True  # the deadline hits in this run; every run after it is out of time too
+            raise O.OutOfTime("the look's time is over")
         if code == BEHAVE["crash_on"]:
             raise RuntimeError("boom with secret words")
         if code == BEHAVE["slow_on"]:
@@ -47,7 +52,7 @@ O.read = fake_read
 def reset():
     O.clear_cache()
     CALLS.clear()
-    BEHAVE.update(crash_on=None, error=None, slow_on=None)
+    BEHAVE.update(crash_on=None, error=None, slow_on=None, late_on=None, late=False)
     O.CHUNK_PX = 1200
 
 def canvas(w=400, h=600):
@@ -240,7 +245,43 @@ check("failed OCR: not ok and the picture is all black", not res.ok and all_blac
 reset()
 BEHAVE["error"] = O.OutOfTime("the look's time is over")
 res = O.check_picture(img, (), soon())
-check("time limit: not ok and all black", not res.ok and all_black(res.image) and "not read in time" in res.reasons)
+check("time limit before any cell was read: not ok and all black",
+      not res.ok and all_black(res.image) and "not read in time" in res.reasons)
+# the deadline hits in the middle: the cells read stay, the stuck cell and those after it are black, the rest is sent
+reset()
+O.CHUNK_PX = 1
+img = canvas()
+first = put(img, 43, 20, 100)
+stuck = put(img, 42, 20, 250)
+after = put(img, 44, 20, 400)
+src = img.copy()
+BEHAVE["late_on"] = 42
+res = O.check_picture(img, (), soon())
+check("deadline in the middle: still ok and a picture", res.ok and not all_black(res.image))
+check("deadline in the middle: the stuck cell and the cell after it are black",
+      black(res.image, stuck) and black(res.image, after))
+check("deadline in the middle: the cell already read stays", intact(res.image, src, first))
+check("deadline in the middle: the reason says a band wasn't read", "band not read" in res.reasons, res.reasons)
+# a strong finding in a cell that was read, and a stuck cell: both are blacked, the read neighbour stays
+reset()
+O.CHUNK_PX = 1
+img = canvas()
+safe = put(img, 43, 220, 40)
+lab = put(img, 40, 20, 100)
+dots = put(img, 41, 20, 116)
+stuck = put(img, 42, 20, 400)
+src = img.copy()
+BEHAVE["late_on"] = 42
+res = O.check_picture(img, (), soon())
+check("deadline + strong finding: ok, the dots and the stuck cell are black, a read neighbour stays",
+      res.ok and black(res.image, dots) and black(res.image, stuck) and intact(res.image, src, safe))
+# nothing usable stays not ok even when only cells were stuck (one cell, out of time at once)
+reset()
+img = canvas()
+put(img, 42, 20, 100)
+BEHAVE["late_on"] = 42
+res = O.check_picture(img, (), soon())
+check("deadline with every cell stuck: not ok and all black", not res.ok and all_black(res.image))
 reset()
 saved = O.read
 def cancelled(*a, **k):
@@ -305,11 +346,32 @@ put(img, 50, 20, 300, 160); put(img, 51, 20, 318, 100)
 reg = O.check_region(img, soon(), picture=True)
 check("every strong finding has a box (none unboxed)", reg.strong and reg.unboxed == 0 and len(reg.strong_boxes) >= 3)
 
+# ---- 12b. strong boxes: local only
+reset()
+img = canvas()
+lab = put(img, 40, 20, 100)
+dots = put(img, 41, 20, 116)
+res = O.check_picture(img, (), soon())
+check("strong boxes: a strong finding returns its box(es) (x, y, w, h)",
+      res.ok and len(res.strong_boxes) >= 1 and all(len(b) == 4 for b in res.strong_boxes), res.strong_boxes)
+check("strong boxes: they cover the dots", any(b[0] <= dots[0] and b[1] <= dots[1] and b[0] + b[2] >= dots[0] + dots[2]
+      and b[1] + b[3] >= dots[1] + dots[3] for b in res.strong_boxes))
+check("strong boxes: not in the repr", "strong_boxes" not in repr(res) and str(res.strong_boxes[0]) not in repr(res))
+check("strong boxes: not in the reasons", not any(str(res.strong_boxes[0][0]) in r or "(" in r for r in res.reasons))
+reset()
+img = canvas()
+put(img, 43, 20, 100)
+res = O.check_picture(img, (), soon())
+check("strong boxes: none without a strong finding", res.ok and res.strong_boxes == ())
+
 # ---- 13. the logs: words only
 text = "\n".join(CATCH.lines)
 check("logs: no screen text in the log", not any(w in text for w in (
     "Enter value", "Weather", "48213907", "irs.gov", "Bank account", "Password", "secret")))
 check("logs: the picture check logs a numbers-only line", "picture ocr:" in text)
+import re
+check("logs: no strong box (four numbers in a tuple) in the log", "strong_boxes" not in text
+      and not re.search(r"\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\)", text))
 
 # ---- 14. the old path is untouched
 check("old window check still blacks a whole window on a strong finding",

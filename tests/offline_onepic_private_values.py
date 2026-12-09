@@ -181,15 +181,21 @@ res = O.check_picture(img, (), soon(), strips=((100, 100, 300, 5),))
 check("strip fail: a window shorter than the strip gets its own height", res.ok and res.image.getpixel((100, 104)) == (0, 0, 0)
       and intact(res.image, src, (100, 110, 300, 100)))
 
-# ---- 5. cancelled, stopped, out of time and a bug in a strip read still send nothing
-for name, exc in (("cancelled", O.OcrError("cancelled")), ("stopped", O.OcrError("stopped")),
-                  ("out of time", O.OutOfTime("the look's time is over"))):
+# ---- 5. cancelled, stopped and a bug in a strip read still send nothing (out of time blacks only the strip line)
+for name, exc in (("cancelled", O.OcrError("cancelled")), ("stopped", O.OcrError("stopped"))):
     reset()
     img = canvas(400, 300)
     put(img, 61, 20, 40, 160)
     BEHAVE["strip_error"] = exc
     res = O.check_picture(img, (), soon(), strips=((0, 0, 400, 300),))
     check(f"strip {name}: not ok and all black", not res.ok and all_black(res.image), res.reasons)
+reset()
+img = canvas(400, 300)
+put(img, 61, 20, 40, 160)
+BEHAVE["strip_error"] = O.OutOfTime("the look's time is over")
+res = O.check_picture(img, (), soon(), strips=((0, 0, 400, 300),))
+check("strip out of time: only the strip's top line is black, the rest is sent",
+      res.ok and res.image.getpixel((200, 5)) == (0, 0, 0) and not all_black(res.image), res.reasons)
 reset()
 img = canvas(400, 300)
 put(img, 61, 20, 40, 160)

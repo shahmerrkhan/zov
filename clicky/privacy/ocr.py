@@ -36,7 +36,7 @@ import traceback
 import unicodedata
 from collections import OrderedDict
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -883,8 +883,9 @@ def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> t
     in groups. Cells whose read failed or ran out of time are returned as boxes (blacked, never sent
     unchecked). Only when no cell could be read at all does this raise, so no screenshot is sent. Returns
     (lines, failed cells, crashed cells, all cells). `picture`: the whole-picture check. The look's time
-    running out then raises (nothing is sent), and an unexpected error in a read blacks the cells of that one
-    run (once, no retry) and lands in the crashed cells; the window check lets such an error go up."""
+    running out then blacks only the cells not read yet (the stuck one and those after it) and the rest is
+    kept; only when not one cell was read does it raise. An unexpected error in a read blacks the cells of
+    that one run (once, no retry) and lands in the crashed cells; the window check lets such an error go up."""
     rgb = image.convert("RGB")
     cells = _cells(rgb)
     keys = [_pixel_key(rgb.crop(c), b"cell ") for c in cells]
@@ -914,8 +915,6 @@ def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> t
         except OcrError as exc:
             if str(exc) in ("cancelled", "stopped") or (job is not None and job.cancelled.is_set()):
                 raise
-            if picture and isinstance(exc, OutOfTime):
-                raise
             last = exc
             _count("backstop" if _slow(exc) else "failed", len(group))
             failed.extend((c[0], c[1], c[2] - c[0], c[3] - c[1]) for c in (cells[i] for i in group))
@@ -941,8 +940,8 @@ def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> t
             have[i] = tuple(per[i])
             _band_put(keys[i], have[i], job)
             _count("read")
-    if cells and not have and last is not None and not _slow(last):
-        raise last  # tesseract itself can't run: nothing was checked, so nothing is sent
+    if cells and not have and last is not None and (not _slow(last) or picture):
+        raise last  # tesseract can't run, or (picture) not one cell was read: nothing was checked, nothing is sent
     words: list[Word] = []
     for i, cell_words in sorted(have.items()):
         left, top = cells[i][0], cells[i][1]
@@ -1599,6 +1598,9 @@ class Picture:
     ok: bool  # False: the check failed or ran out of time, send nothing
     reasons: tuple[str, ...]  # words only (rule names, why a strong finding hid its block); never screen text
     spots: int = 0  # how many blackout boxes this check painted
+    # Where strong findings were blacked (x, y, w, h). LOCAL ONLY: for the typing check. Never in a prompt,
+    # a payload, a reason, a note or a log (a count at most), and never in the repr.
+    strong_boxes: tuple = field(default=(), repr=False, compare=False)
 
 
 def _failed_picture(size: tuple[int, int], reason: str) -> Picture:
@@ -1656,6 +1658,7 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
         region = check_region(rgb, deadline, picture=True)
         rules = _window_rules()
         spots = list(region.boxes) + list(region.strong_boxes)
+        strong_spots = list(region.strong_boxes)
         reasons = list(region.rules) + ([region.strong] if region.strong else [])
         unboxed = region.unboxed
         for x, y, w, h in strips:
@@ -1664,9 +1667,7 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
                 continue
             try:
                 why, box = _address_hit(rgb.crop((left, top, right, bottom)), deadline, rules)
-            except OutOfTime:
-                raise
-            except OcrError as exc:
+            except OcrError as exc:  # OutOfTime too: that strip's top line is blacked, the rest is sent
                 if str(exc) in ("cancelled", "stopped"):
                     raise
                 height = min(rules.strip_px, bottom - top)
@@ -1683,10 +1684,16 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
                     strip = (0, 0, right - left, min(rules.strip_px, bottom - top))
                     cx, cy, cw, ch = _cover(box, [strip], (right - left, bottom - top))
                     spots.append((left + cx, top + cy, cw, ch))
+                    strong_spots.append((left + cx, top + cy, cw, ch))
         areas = [a for a in (_clamped((x, y, x + w, y + h), rgb.size) for x, y, w, h in private_areas)
                  if a[2] > a[0] and a[3] > a[1]]
         if areas:
-            found, kinds = _private_values(rgb, areas, deadline)
+            try:
+                found, kinds = _private_values(rgb, areas, deadline)
+            except OutOfTime:  # out of time before the private lines were read: those areas are blacked whole
+                found = [(a[0], a[1], a[2] - a[0], a[3] - a[1]) for a in areas]
+                kinds = {"money": 0, "number": 0, "pattern": 0}
+                reasons.append("private area not read")
             spots.extend(found)
             if found:
                 reasons.append("private value")
@@ -1721,4 +1728,4 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
     logger.info("privacy: picture ocr: %d spot(s) blacked, strong %s, %d cell(s) (%d read, %d reused), %.2f s",
                 painted, "yes" if region.strong else "no", stats.get("total", 0), stats.get("read", 0),
                 stats.get("reused", 0), time.monotonic() - began)
-    return Picture(out, True, tuple(dict.fromkeys(reasons)), painted)
+    return Picture(out, True, tuple(dict.fromkeys(reasons)), painted, tuple(strong_spots))
