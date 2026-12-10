@@ -18,9 +18,10 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 
 ### Vision: ask about your screen
 
-- Takes a screenshot and sends it to **Gemini** with your question. The answer streams into the bubble, and a cursor can fly to the thing it's talking about.
-- A **fast model** answers first. If it's busy, slow or out of quota, a **strong model** takes over by itself. The **strong** button (Alt+P) asks the strong model first.
-- The **search** button (Alt+S) searches the web with **Tavily** first and lists its sources under the answer.
+- Takes a screenshot and sends it, [blacked out](#screen-privacy), with your question: to **Groq** first when you've set a Groq key, with **Gemini** as the backup, otherwise to Gemini. The answer streams into the bubble. On a Gemini answer, a cursor can fly to the thing it's talking about.
+- With a Groq key, a screenshot question gets one try on Groq (3 seconds to the first word), then goes to Gemini. A question with no screenshot goes to Groq, then gets one try on Gemini.
+- On Gemini, a **fast model** answers first. If it's busy, slow or out of quota, a **strong model** takes over by itself. The **strong** button (Alt+P) asks a strong model first: with a screenshot that's Gemini's, with Groq's picture model as its backup; without one it's Groq's, then Gemini's.
+- The **search** button (Alt+S) searches the web with **Tavily** first and lists its sources under the answer. The results go to the model along with your question, Groq included.
 - Length buttons (extra short to long), a short chat memory (with a **clear memory** button), and a **speak** switch that reads typed answers aloud.
 - Math is drawn as real equations in the bubble.
 - Answers take the shape the question needs: a quick fact is one or two lines, a problem gets a full worked solution, an error gets the cause plus the exact old and new line, a writing request gets a ready-to-paste draft. Your own words ("short", "explain fully", "step by step") always win. Long answers appear in full but are only spoken as one short line.
@@ -28,7 +29,7 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 
 ### Write: messy thoughts in, a finished message out
 
-- Dump what you mean, typed or spoken. Zov writes a ready-to-send message, shows it in the bubble and **types it into the window you were in**: email fields, chat boxes, documents.
+- Dump what you mean, typed or spoken. Zov writes a ready-to-send message (through the same providers as Vision, screenshot included), shows it in the bubble and **types it into the window you were in**: email fields, chat boxes, documents.
 - It can **open the right place first**, such as Gmail's compose page, a new Google Doc, or the Compose or Reply button in an open app. **You press Send yourself. Zov never does.**
 - Follow-ups like "make it shorter" rewrite only the text Zov typed, never yours.
 - **Long drafts finish in the background**, so you can keep working. Zov puts the draft in once you pause.
@@ -66,7 +67,8 @@ Every screenshot is checked **on your machine** before it can be sent.
 - **tesseract** for the screen privacy check. Without it no screenshot is sent.
 - `xdotool` and `xclip` to type drafts, and the system Python's AT-SPI bindings to find text boxes and buttons.
   On Debian or Ubuntu: `sudo apt install tesseract-ocr xdotool xclip python3-gi gir1.2-atspi-2.0`. `make check-system` doesn't check these.
-- A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey).
+- A **Gemini API key** from [Google AI Studio](https://aistudio.google.com/apikey). Typing drafts into windows, pointing and Act mode need it.
+- Optional: a **Groq key** from [console.groq.com](https://console.groq.com/keys), to send questions and drafts to Groq first.
 - Optional: a **Tavily key** for web search ([tavily.com](https://tavily.com)), **Claude Code** for Code mode, and the **voice programs** for talking (see below).
 
 The free tiers of Gemini and Tavily are enough to get started.
@@ -80,7 +82,7 @@ cd zov
 make check-system        # checks Python and the Qt libraries and prints the apt line for anything missing
 make install             # creates .venv and installs the Python packages (uses uv)
 
-cp .env.example .env     # then set GEMINI_API_KEY (and TAVILY_API_KEY for search)
+cp .env.example .env     # then set GEMINI_API_KEY (optionally GROQ_API_KEY, and TAVILY_API_KEY for search)
 make run                 # or: make dev, for debug logs
 ```
 
@@ -155,8 +157,11 @@ All settings live in `.env`. [`.env.example`](.env.example) explains each one.
 
 | Setting | What it's for |
 |---|---|
-| `GEMINI_API_KEY` | Vision and Write (required for those) |
+| `GEMINI_API_KEY` | Vision and Write. Without it, only a Groq key can answer or draft, and Zov can't type the draft (it copies it to the clipboard) |
 | `GEMINI_FAST_MODEL`, `GEMINI_MODEL` | The fast and strong models (defaults `gemini-3.5-flash-lite`, `gemini-3.8-flash`) |
+| `GROQ_API_KEY` | Groq, ahead of Gemini for questions and drafts (empty = not used) |
+| `GROQ_FAST_MODEL`, `GROQ_MODEL` | Groq's fast and strong text models (defaults `openai/gpt-oss-20b`, `openai/gpt-oss-120b`) |
+| `GROQ_VISION_MODEL` | Groq's model for screenshots (default `qwen/qwen3.8-27b`; empty = Groq gets no screenshots) |
 | `TAVILY_API_KEY` | Web search |
 | `LINK_BROWSER_COMMAND` | Browser for links and for pages opened for a draft (empty = system default) |
 | `MY_NAME` | Your name for email sign-offs |
