@@ -1,5 +1,6 @@
 MIT License
 
+Copyright (c) 2026 Muhammad Shahmeer Khan
 Copyright (c) 2026 Mehmet Sari
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -22,6 +23,4 @@ SOFTWARE.
 
 ---
 
-This project is a Linux port dedicated to the original Clicky (https://clicky.so,
-https://github.com/farzaa/clicky) by Farza Majeed. All credit for the original
-idea and design belongs to the original author.
+Zov started from Mehmet Sari's Linux port.
