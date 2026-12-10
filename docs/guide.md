@@ -8,6 +8,7 @@ This is the detailed guide. For a quick overview and install steps, see the [REA
 - [Input bar buttons](#input-bar-buttons)
 - [Fast model, strong model, and the strong button](#fast-model-strong-model-and-the-strong-button)
 - [Web search](#web-search)
+- [Screen privacy](#screen-privacy)
 - [Write mode](#write-mode)
 - [Voice (hold to talk)](#voice-hold-to-talk)
 - [Code mode](#code-mode)
@@ -77,6 +78,15 @@ All of these timings are settings in `.env` (see [`.env.example`](../.env.exampl
 Click **search** (or Alt+S, or say "web search") to search the web first. A typed question goes to [Tavily](https://tavily.com) as typed (advanced depth, 10 results, 2 passages per site). The results go to Gemini as untrusted reference text, and a **sources:** line with one link per site appears under the answer. Links open in the browser set by `LINK_BROWSER_COMMAND`.
 
 Without `TAVILY_API_KEY`, or when the month's credits are used up, questions with search on are answered without search and the bubble footer says why.
+
+## Screen privacy
+
+Every screenshot is checked **on your machine** before it can be sent.
+
+- Each window on screen is checked by its title and, for the active window, by what accessibility can read in it. The text in the picture is read locally with tesseract.
+- Private windows and private text found this way (such as banking and sign-in pages and password boxes) are blacked out. Pop-ups, dialogs, menus, panels and Zov's own windows are always black.
+- If the check can't be done, for example without tesseract, no screenshot is sent and the bubble says so. Write also types nothing into a window that is private or couldn't be checked.
+- The check can miss things, so don't treat it as a guarantee. The word lists and rules are in `clicky/privacy/` and `clicky/acting/`.
 
 ## Write mode
 
