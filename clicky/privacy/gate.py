@@ -661,6 +661,33 @@ def encode(pixels: ClearedPixels, quality: int = 75, long_side: int | None = Non
     return ClearedImage(buffer.getvalue(), image.size[0], image.size[1], _KEY)
 
 
+PADDED_QUALITY = 90  # a second JPEG save of the same picture: little extra loss
+
+
+def pad_square(image: ClearedImage, sizes: frozenset[tuple[int, int]]) -> tuple[ClearedImage, float] | None:
+    """For the Groq client only (scanned): a wide cleared image with black added below it to a square, the
+    picture staying top left, and the factor that maps a 0-1000 y on the square back onto the original.
+
+    Takes only an image this module encoded (exact type and digest). Its size is read from the JPEG itself,
+    never from `width` / `height`; None when that size isn't in `sizes` or isn't wider than tall. It only
+    adds black, so what the mask hid stays hidden."""
+    import io
+
+    from PIL import Image
+
+    if type(image) is not ClearedImage or _image_digest(image) not in _encoded:
+        raise Refused("an image isn't a cleared image")
+    source = Image.open(io.BytesIO(bytes(image)))
+    width, height = source.size
+    if (width, height) not in sizes or width <= height:
+        return None
+    square = Image.new("RGB", (width, width), (0, 0, 0))
+    square.paste(source.convert("RGB"), (0, 0))
+    buffer = io.BytesIO()
+    square.save(buffer, format="JPEG", quality=PADDED_QUALITY)
+    return ClearedImage(buffer.getvalue(), width, width, _KEY), width / height
+
+
 # ---------------------------------------------------------------------------------------------------
 # The door's check and seal
 

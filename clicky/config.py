@@ -44,6 +44,36 @@ class Settings(BaseSettings):
         default="medium",
         description="Thinking level for GEMINI_FAST_MODEL.",
     )
+    groq_api_key: str = Field(
+        default="",
+        description="Groq API key. Empty = Groq is skipped in the provider chain.",
+    )
+    groq_model: str = Field(
+        default="openai/gpt-oss-120b",
+        description="Strong Groq model (swap the id here when Groq retires one).",
+    )
+    groq_thinking_level: str = Field(default="medium", description="Reasoning effort for GROQ_MODEL.")
+    groq_fast_model: str = Field(
+        default="openai/gpt-oss-20b",
+        description="Fast Groq model, tried first in the chain.",
+    )
+    groq_vision_model: str = Field(
+        default="qwen/qwen3.8-27b",
+        description=("Groq model for screenshots: tried first for Vision answers and Write drafts, Gemini is the backup. "
+                     "Its answers never move the pointer. Empty = Groq gets no screenshots."),
+    )
+    groq_fast_thinking_level: str = Field(
+        default="low",
+        description="Reasoning effort for GROQ_FAST_MODEL (low, so the first word arrives inside the 3 s cap).",
+    )
+    openrouter_api_key: str = Field(
+        default="",
+        description="OpenRouter API key. OpenRouter is switched off in this version: the key is not used.",
+    )
+    openrouter_model: str = Field(
+        default="google/gemma-4-31b-it:free",
+        description="The one pinned OpenRouter model id. Not used while OpenRouter is switched off.",
+    )
     fast_first_word_timeout_s: float = Field(
         default=10.0,
         description="Seconds the fast model (attempt + busy retry) gets to produce its first word.",
@@ -290,13 +320,14 @@ class Settings(BaseSettings):
         description="Hard cap on agent turns per prompt. 0 = no cap (let Claude Code decide).",
     )
 
-    @field_validator("gemini_thinking_level", "gemini_fast_thinking_level", mode="after")
+    @field_validator("gemini_thinking_level", "gemini_fast_thinking_level", "groq_thinking_level",
+                     "groq_fast_thinking_level", mode="after")
     @classmethod
     def _check_thinking_level(cls, value: str, info) -> str:
         level = value.strip().lower()
         if level in ALLOWED_THINKING_LEVELS:
             return level
-        fallback = "medium"
+        fallback = "low" if info.field_name == "groq_fast_thinking_level" else "medium"
         logger.warning(
             "%s=%r isn't one of %s; using %r",
             info.field_name.upper(),

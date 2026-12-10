@@ -24,7 +24,7 @@ import logging
 import os
 import tempfile
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -44,6 +44,12 @@ class Usage:
     month: str = ""  # local calendar month, "YYYY-MM"
     search_credits: int = 0
     search_credits_exhausted: bool = False
+    # provider chain cooldowns (llm/providers/cooldown.py): name -> {"kind": str, "until": epoch seconds}
+    provider_cooldowns: dict[str, dict] = field(default_factory=dict)
+    # OpenRouter's own call counter (llm/providers/openrouter.py): its quota day is UTC, not Pacific, so it
+    # rolls over on its own and is not touched by the Pacific `_roll_over`.
+    openrouter_day: str = ""  # UTC calendar date, ISO format
+    openrouter_calls: int = 0
 
 
 def _store_path() -> Path:
@@ -53,6 +59,16 @@ def _store_path() -> Path:
 
 def _pacific_today() -> str:
     return datetime.now(QUOTA_TIMEZONE).date().isoformat()
+
+
+def _utc_today() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def next_utc_reset() -> datetime:
+    """The next midnight UTC, as an aware datetime (OpenRouter's daily limit resets then)."""
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    return datetime.combine(tomorrow, time.min, tzinfo=UTC)
 
 
 def _this_month() -> str:
@@ -70,6 +86,18 @@ def next_credits_reset() -> date:
     """The 1st of next month (local time), when Tavily's free credits come back."""
     today = date.today()
     return date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)
+
+
+def _clean_cooldowns(raw: object) -> dict[str, dict]:
+    """Keeps only well-formed saved cooldowns; an older file without them gives {}."""
+    out: dict[str, dict] = {}
+    if isinstance(raw, dict):
+        for name, entry in raw.items():
+            try:
+                out[str(name)] = {"kind": str(entry["kind"]), "until": float(entry["until"])}
+            except (KeyError, TypeError, ValueError):
+                continue
+    return out
 
 
 class UsageTracker:
@@ -97,6 +125,30 @@ class UsageTracker:
         if model not in self._usage.daily_limited_models:
             self._usage.daily_limited_models.append(model)
             self._save()
+
+    def provider_cooldowns(self) -> dict[str, dict]:
+        """The saved provider cooldowns (a copy). Not reset at the day change: each has its own end time."""
+        return {name: dict(entry) for name, entry in self._usage.provider_cooldowns.items()}
+
+    def set_provider_cooldowns(self, cooldowns: dict[str, dict]) -> None:
+        self._usage.provider_cooldowns = {name: dict(entry) for name, entry in cooldowns.items()}
+        self._save()
+
+    def openrouter_calls_today(self) -> int:
+        """OpenRouter calls sent so far this UTC day (0 after the UTC midnight reset)."""
+        if self._usage.openrouter_day != _utc_today():
+            return 0
+        return self._usage.openrouter_calls
+
+    def record_openrouter_call(self) -> int:
+        """Count one OpenRouter call about to be sent (failed calls count too); returns today's total."""
+        today = _utc_today()
+        if self._usage.openrouter_day != today:
+            self._usage.openrouter_day = today
+            self._usage.openrouter_calls = 0
+        self._usage.openrouter_calls += 1
+        self._save()
+        return self._usage.openrouter_calls
 
     def record_search_credits(self, credits: int) -> None:
         self._roll_over()
@@ -135,6 +187,9 @@ class UsageTracker:
                     month=str(data.get("month", "")),
                     search_credits=int(data.get("search_credits", 0)),
                     search_credits_exhausted=bool(data.get("search_credits_exhausted", False)),
+                    provider_cooldowns=_clean_cooldowns(data.get("provider_cooldowns")),
+                    openrouter_day=str(data.get("openrouter_day", "")),
+                    openrouter_calls=int(data.get("openrouter_calls", 0)),
                 )
             except (OSError, ValueError, TypeError, AttributeError):
                 logger.warning("usage file unreadable; starting fresh", exc_info=True)

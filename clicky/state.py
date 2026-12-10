@@ -54,6 +54,8 @@ from .llm.door import Door
 from .privacy import gate
 from .llm.memory import ChatMemory, summary_for_system_prompt
 from .llm.model_router import ModelChoice, ModelRouter, RoutedAnswer, RouterError
+from .llm.providers.chain import STRONG_CAP_S
+from .llm.providers import wiring
 from .llm.point_parser import PointingResult, parse_point_tag
 from .llm import answer_shape, math_tex
 from .llm import length as answer_length
@@ -310,10 +312,12 @@ class CompanionStateMachine(QObject):
         # Built lazily on the first vision request so a missing key never
         # stops the app (or Code mode) from starting.
         self._gemini: GeminiClient | None = None
-        self._router: ModelRouter | None = None
+        self._router: ModelRouter | wiring.SwitchRouter | None = None  # a switch once Groq / OpenRouter is set up
+        self._text_providers: list = []  # (name, client) ahead of Gemini: Groq, OpenRouter, when set up
         self._web_search: WebSearch | None = None
         # The shared provider door (llm/door.py): every model and search request goes out through it.
-        self._door = Door(lambda: self._gemini, lambda: self._web_search, lambda: self._router)
+        self._door = Door(lambda: self._gemini, lambda: self._web_search, lambda: self._router,
+                          lambda: self._text_providers)
         self._warm_task: asyncio.Future | None = None  # the Gemini warm-up in flight
         self._early_job = None  # the early privacy check running while the input bar is open (ocr.Job)
         self._warmed_at = -WARM_AGAIN_S  # monotonic time of the last warm-up started
@@ -655,7 +659,7 @@ class CompanionStateMachine(QObject):
             await asyncio.gather(*self._voice_cleanups, return_exceptions=True)
         await self._memory.aclose()
         await self._typer.aclose()
-        if self._gemini is not None:
+        if self._gemini is not None or self._text_providers:
             await self._door.aclose()
         if self._web_search is not None:
             await self._web_search.aclose()
@@ -1163,7 +1167,7 @@ class CompanionStateMachine(QObject):
             self._explain("")
             show("…")
         try:
-            setup_problem = _gemini_setup_problem()
+            setup_problem = _setup_problem()
             if setup_problem is not None:
                 if voice is None:
                     self._overlay.show_bubble()
@@ -1277,7 +1281,8 @@ class CompanionStateMachine(QObject):
             # teach the model a broken pattern for the rest of the session.
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
-                self._remember(question, reply_text)
+                self._remember(question, reply_text if _from_gemini(answer)
+                               else _without_point_tag(reply_text, parsed))
                 if settings.answer_shapes_on and tags.offer_query:
                     self._offer = tags.offer_query  # a "yes" next time runs one search with this query
 
@@ -1295,7 +1300,7 @@ class CompanionStateMachine(QObject):
             self._end_speech(speech, (line or parsed.spoken_text) if succeeded else None, error=not succeeded)
 
             if succeeded and parsed.has_coordinate:
-                self._point_cursor(parsed, screens, primary_index)
+                self._point_cursor(parsed, screens, primary_index, answer)
 
             if speak:
                 if succeeded and line is not None:
@@ -1309,7 +1314,7 @@ class CompanionStateMachine(QObject):
             self._finish_question()
 
         except RouterError as exc:
-            logger.warning("no gemini answer: %s", exc)
+            logger.warning("no model answer: %s", exc)
             show(str(exc))
             self._overlay.update_bubble_footer(
                 self._vision_footer_html(
@@ -1371,7 +1376,7 @@ class CompanionStateMachine(QObject):
         show("…")
         question = parsed.question
         try:
-            setup_problem = _gemini_setup_problem()
+            setup_problem = _setup_problem()
             if setup_problem is not None:
                 show(setup_problem)
                 self._end_speech(None, None, error=voice)
@@ -1516,7 +1521,7 @@ class CompanionStateMachine(QObject):
             self._run_pending_question()
 
         except RouterError as exc:
-            logger.warning("no gemini draft: %s", exc)
+            logger.warning("no model draft: %s", exc)
             show(str(exc))
             notes = " ".join(n for n in (note, search_note, length_note) if n) or None
             self._overlay.update_bubble_footer(self._vision_footer_html(search, notes, None))
@@ -1851,7 +1856,7 @@ class CompanionStateMachine(QObject):
         reply = answer.reply
         draft = _draft_of(reply.text)
         if not draft or reply.was_blocked or reply.was_cut_off or answer.interrupted_error is not None:
-            raise RuntimeError("Gemini didn't finish the draft")
+            raise RuntimeError(f"{_who(answer).capitalize()} didn't finish the draft")
         self._usage.record_question(used_search=False)
         return draft
 
@@ -2938,35 +2943,40 @@ class CompanionStateMachine(QObject):
         """The door, for callers that ask the fast model (None while Gemini isn't set up)."""
         return self._door if self._gemini is not None else None
 
-    def _ensure_clients(self) -> ModelRouter:
+    def _ensure_clients(self) -> ModelRouter | wiring.SwitchRouter:
         if self._router is None:
-            gemini = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.max_tokens)
-            self._gemini = gemini
-            self._router = ModelRouter(
-                client=self._door,
-                fast=ModelChoice(
-                    role="fast",
-                    model=settings.gemini_fast_model,
-                    thinking_level=settings.gemini_fast_thinking_level,
-                    first_word_timeout_s=settings.fast_first_word_timeout_s,
-                ),
-                strong=ModelChoice(
-                    role="strong",
-                    model=settings.gemini_model,
-                    thinking_level=settings.gemini_thinking_level,
-                    first_word_timeout_s=settings.strong_takeover_timeout_s,
-                ),
-                strong_on_request_timeout_s=settings.strong_request_timeout_s,
-                limits=self._usage,
-                rounds=settings.fallback_rounds,
-                round_pause_s=settings.round_pause_s,
-                retry_wait_s=settings.retry_wait_s,
-            )
-            self._memory.set_summary_writer(
-                lambda request, system_prompt: self._door.generate_text(
-                    request, system_prompt, settings.gemini_fast_model, thinking_level="low"
+            today = None  # Gemini's own router: only with a Gemini key and models
+            if _gemini_setup_problem() is None:
+                gemini = GeminiClient(api_key=settings.gemini_api_key, max_tokens=settings.max_tokens)
+                self._gemini = gemini
+                today = ModelRouter(
+                    client=self._door,
+                    fast=ModelChoice(
+                        role="fast",
+                        model=settings.gemini_fast_model,
+                        thinking_level=settings.gemini_fast_thinking_level,
+                        first_word_timeout_s=settings.fast_first_word_timeout_s,
+                    ),
+                    strong=ModelChoice(
+                        role="strong",
+                        model=settings.gemini_model,
+                        thinking_level=settings.gemini_thinking_level,
+                        first_word_timeout_s=settings.strong_takeover_timeout_s,
+                    ),
+                    strong_on_request_timeout_s=settings.strong_request_timeout_s,
+                    limits=self._usage,
+                    rounds=settings.fallback_rounds,
+                    round_pause_s=settings.round_pause_s,
+                    retry_wait_s=settings.retry_wait_s,
+                    strong_cap_s=STRONG_CAP_S,
                 )
-            )
+                self._memory.set_summary_writer(
+                    lambda request, system_prompt: self._door.generate_text(
+                        request, system_prompt, settings.gemini_fast_model, thinking_level="low"
+                    )
+                )
+            self._text_providers = wiring.text_providers(settings, self._usage)
+            self._router = wiring.build_router(settings, self._door, self._usage, today, self._text_providers)
         if self._web_search is None and settings.tavily_api_key.strip():
             self._web_search = WebSearch(api_key=settings.tavily_api_key.strip())
         return self._router
@@ -3144,7 +3154,17 @@ class CompanionStateMachine(QObject):
         parsed: PointingResult,
         screens: list[CapturedScreen],
         primary_index: int | None,
+        answer: RoutedAnswer,
     ) -> None:
+        x, y = parsed.x, parsed.y
+        if not _from_gemini(answer):
+            # another provider's point counts only when it padded this request's picture
+            scale = answer.reply.point_y_scale
+            if scale is None:
+                return
+            y = round(y * scale)
+            if x > 1000 or y > 1000:  # past the picture (down there is the added black)
+                return
         target_screen_index = parsed.screen_number or primary_index
         target_screen = next(
             (s for s in screens if s.monitor.index == target_screen_index),
@@ -3155,7 +3175,7 @@ class CompanionStateMachine(QObject):
         if target_screen is None:
             return
 
-        global_x, global_y = target_screen.global_point_from_normalized(parsed.x, parsed.y)
+        global_x, global_y = target_screen.global_point_from_normalized(x, y)
 
         cursor_pos = QCursor.pos()
         self._overlay.show_cursor_at(cursor_pos.x(), cursor_pos.y())
@@ -3262,14 +3282,46 @@ def _gemini_setup_problem() -> str | None:
     return None
 
 
+def _setup_problem() -> str | None:
+    """None when a question can be answered at all: by Gemini, or (text only) by Groq or OpenRouter. A
+    screenshot without Gemini is refused later by the router (llm/providers/wiring.py)."""
+    return None if wiring.has_text_provider(settings) else _gemini_setup_problem()
+
+
 def _answered_by_line(answer: RoutedAnswer) -> str:
     """e.g. "answered by the strong model (gemini-3.8-flash) after 3 tries — the fast model was busy"."""
-    line = f"answered by the {answer.choice.role} model ({answer.choice.model})"
+    who = answer.provider or f"the {answer.choice.role} model"
+    line = f"answered by {who} ({answer.choice.model})"
     if answer.tries > 1:
         line += f" after {answer.tries} tries"
     if answer.first_failure_reason:
         line += f" — {answer.first_failure_reason}"
     return line + "."
+
+
+def _who(answer: RoutedAnswer) -> str:
+    """The provider's name for a message about its answer."""
+    return answer.provider or "gemini"
+
+
+def _from_gemini(answer: RoutedAnswer) -> bool:
+    return answer.provider in ("", "gemini")  # "": Gemini's own router
+
+
+def _without_point_tag(reply_text: str, parsed: PointingResult) -> str:
+    """The answer without its [POINT] tag, gate type kept: another provider's point is on its own scale
+    and mustn't be copied from the history."""
+    start = reply_text.rfind("[POINT")
+    if start == -1 or parsed.spoken_text == reply_text.strip():  # no tag at the end
+        return reply_text
+    if isinstance(reply_text, gate.GateText):
+        return gate.trim(gate.cut(reply_text, 0, start))
+    return parsed.spoken_text
+
+
+def _output_cap(reply: GeminiReply) -> int:
+    """The output cap the cut-off request was sent with."""
+    return reply.max_output_tokens or settings.max_tokens
 
 
 def _credits_used_up_note() -> str:
@@ -3293,17 +3345,17 @@ def _final_bubble_text(answer: RoutedAnswer, parsed: PointingResult) -> str:
         visible = _trim_partial_point_tag(text)
         return f"{visible}\n\n{notice}" if visible else notice
     if reply.was_blocked:
-        notice = f"gemini blocked this answer (reason: {reply.blocked_reason_label()}). try rephrasing."
+        notice = f"{_who(answer)} blocked this answer (reason: {reply.blocked_reason_label()}). try rephrasing."
         return f"{text}\n\n{notice}" if text else notice
     if reply.was_cut_off:
         notice = (
-            f"(answer cut off — it hit the {settings.max_tokens}-token output limit, "
+            f"(answer cut off — it hit the {_output_cap(reply)}-token output limit, "
             "so no pointing this time.)"
         )
         visible = _trim_partial_point_tag(text)
         return f"{visible}\n\n{notice}" if visible else notice
     if not text:
-        return "gemini sent back an empty answer. try asking again."
+        return f"{_who(answer)} sent back an empty answer. try asking again."
     return text
 
 
@@ -3322,13 +3374,13 @@ def _final_draft_text(answer: RoutedAnswer, draft: str) -> str:
         notice = "(the connection dropped before the draft finished.)"
         return f"{draft}\n\n{notice}" if draft else notice
     if reply.was_blocked:
-        notice = f"gemini blocked this draft (reason: {reply.blocked_reason_label()}). try rephrasing."
+        notice = f"{_who(answer)} blocked this draft (reason: {reply.blocked_reason_label()}). try rephrasing."
         return f"{draft}\n\n{notice}" if draft else notice
     if reply.was_cut_off:
-        notice = f"(draft cut off — it hit the {settings.max_tokens}-token output limit.)"
+        notice = f"(draft cut off — it hit the {_output_cap(reply)}-token output limit.)"
         return f"{draft}\n\n{notice}" if draft else notice
     if not draft:
-        return "gemini sent back an empty draft. try asking again."
+        return f"{_who(answer)} sent back an empty draft. try asking again."
     return draft
 
 

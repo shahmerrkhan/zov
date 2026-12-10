@@ -23,6 +23,8 @@ import httpx
 from google import genai
 from google.genai import errors, types
 
+from .providers.errors import Failure, FailureKind
+
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +84,11 @@ class GeminiReply:
     text: str = ""
     finish_reason: types.FinishReason | None = None
     block_reason: str | None = None  # set when Gemini refused the prompt itself
+    # Set by a client other than Gemini. `point_y_scale`: what a [POINT] y of this reply is multiplied by,
+    # set only when that client padded the picture for this request (None: don't move the pointer).
+    # `max_output_tokens`: the cap this request was sent with (None: the app's own setting).
+    point_y_scale: float | None = None
+    max_output_tokens: int | None = None
 
     @property
     def was_cut_off(self) -> bool:
@@ -126,6 +133,24 @@ def classify_error(exc: BaseException) -> GeminiErrorKind:
     if code == 404:
         return GeminiErrorKind.MODEL_NOT_FOUND
     return GeminiErrorKind.OTHER
+
+
+_SHARED_KIND = {
+    GeminiErrorKind.BUSY: FailureKind.BUSY,
+    GeminiErrorKind.RATE_LIMITED: FailureKind.RATE,
+    GeminiErrorKind.DAILY_QUOTA: FailureKind.DAILY,
+    GeminiErrorKind.BAD_KEY: FailureKind.BAD_KEY,
+    GeminiErrorKind.MODEL_NOT_FOUND: FailureKind.BAD_REQUEST,
+    GeminiErrorKind.OTHER: FailureKind.OTHER,
+}
+
+
+def shared_failure(exc: BaseException) -> Failure:
+    """The provider chain's failure kind for a Gemini error (plan-providers step 3). A timeout is its own
+    kind (`classify_error` calls every transport problem busy); everything else follows `classify_error`."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return Failure(FailureKind.TIMEOUT)
+    return Failure(_SHARED_KIND[classify_error(exc)])
 
 
 def short_error_message(exc: BaseException) -> str:
@@ -185,6 +210,7 @@ def _build_contents(request: GeminiRequest) -> list[types.Content]:
 
 class GeminiClient:
     CHECKS_SEAL = True  # it refuses any request the door didn't seal (_require_sealed); the door checks this
+    TAKES_IMAGES = True  # screenshots may go to Gemini (llm/providers/base.py)
 
     def __init__(self, api_key: str, max_tokens: int = 8192) -> None:
         self._max_tokens = max_tokens
