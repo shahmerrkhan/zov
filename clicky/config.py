@@ -118,6 +118,11 @@ class Settings(BaseSettings):
         default=2.0, gt=0,
         description="While the input bar is open, how often the early check looks again for changed pieces.",
     )
+    ocr_early_grace_s: float = Field(
+        default=2.0, ge=0,
+        description="One picture only: how long after Enter a running early read may take to finish before it "
+        "is stopped (what it finished is kept). The time a look waits here is not counted in ocr_backstop_s.",
+    )
     ocr_memory_cap_mb: int = Field(
         default=400, gt=0,
         description="Hard memory cap for one tesseract run, in MB. Past it the run is killed.",

@@ -459,13 +459,13 @@ async def look(sources: Sources | None = None, limit_s: float | None = None) -> 
     progress = _Progress()
     ocr.finish_early()  # a question is on its way: the early check ends the window it is on
     try:
-        async with asyncio.timeout(limit):
+        async with asyncio.timeout(limit) as timer:
             progress.go("monitors")
             monitors = list(await _off_loop(src.monitors) or ())
             if not monitors:
                 raise RuntimeError("no monitors")
             if settings.one_picture:
-                return await _look_one(src, monitors, started, limit, progress)
+                return await _look_one(src, monitors, started, limit, progress, timer)
             return await _look(src, monitors, started, limit, progress)
     except TimeoutError:
         if progress.stage == "ocr":
@@ -624,8 +624,20 @@ def _shifted(box: tuple[int, int, int, int], origin: tuple[int, int]) -> tuple[i
     return (box[0] - origin[0], box[1] - origin[1], box[2], box[3])
 
 
+async def _settle_early(started: float, progress: _Progress, timer: asyncio.Timeout) -> float:
+    """Give a running early read until `ocr_early_grace_s` after Enter, then stop it. The seconds spent
+    waiting come on top of the look's limit (the caller adds them to its own deadlines)."""
+    grace = settings.ocr_early_grace_s
+    due = timer.when()
+    progress.go("early")
+    timer.reschedule(due + grace)
+    waited = await _off_loop(ocr.settle_early, started + grace)
+    timer.reschedule(due + waited)
+    return waited
+
+
 async def _look_one(src: Sources, monitors: list[MonitorInfo], started: float, limit: float,
-                    progress: _Progress) -> Shot:
+                    progress: _Progress, timer: asyncio.Timeout) -> Shot:
     box = _desktop_box(monitors)
     origin, size = (box[0], box[1]), (box[2], box[3])
     monitor_boxes = [(m.x, m.y, m.width, m.height) for m in monitors]
@@ -659,12 +671,14 @@ async def _look_one(src: Sources, monitors: list[MonitorInfo], started: float, l
     found = hints.build([before.tree, after.tree], before.active, helper, monitor_boxes)
     extra = tuple(_shifted(b, origin) for b in found.boxes)
     areas = tuple(_shifted(b, origin) for b in found.private_areas)
+    waited = await _settle_early(started, progress, timer)
+    deadline = started + waited + limit - OCR_SPARE_S
     progress.go("ocr")
-    picture = await _off_loop(_picture_step, grabbed, extra, areas, started + limit - OCR_SPARE_S)
+    picture = await _off_loop(_picture_step, grabbed, extra, areas, deadline)
     progress.go("end")
     seconds = time.monotonic() - started
     logger.info("privacy: look stages: %s, total %.2f s", progress.line(), seconds)
-    if seconds > limit:  # finished, but late: the same as cut off
+    if seconds - waited > limit:  # finished, but late: the same as cut off
         raise TimeoutError
     notes: list[str] = []
     hidden = picture.ok and (picture.spots > 0)
@@ -675,7 +689,7 @@ async def _look_one(src: Sources, monitors: list[MonitorInfo], started: float, l
     strong = tuple((x + origin[0], y + origin[1], w, h) for x, y, w, h in picture.strong_boxes)
     logger.info("privacy: one picture: %d hint(s), %d spot(s) blacked, %d strong, %.2f s, %s", len(extra),
                 picture.spots, len(strong), seconds, "sendable" if picture.ok else "not sendable")
-    the_look = check.Look(origin=origin, deadline=started + limit - OCR_SPARE_S,
+    the_look = check.Look(origin=origin, deadline=deadline,
                           own_boxes=tuple(_own_boxes(before.tree, after.tree)))
     return Shot(gate.from_mask(picture.image, origin, picture.ok), list(monitors), the_look, check.FALLBACK,
                 tuple(notes), hidden, seconds, ", ".join(picture.reasons), 0, False, raw_digest(grabbed),
@@ -721,6 +735,9 @@ async def _warm_look(job: ocr.Job, src: Sources, limit: float) -> None:
     """The first look reads every piece of the screen; then, until Enter, Esc or WARM_TOTAL_S, a new look
     every `ocr_reread_s` reads only the pieces whose pixels changed. Each look is held to `limit` (a look
     past it drops the whole job)."""
+    if settings.one_picture:
+        await _warm_picture(job, src, limit)
+        return
     began = time.monotonic()
     progress = _Progress()
     ever_ok = False
@@ -746,6 +763,39 @@ async def _warm_look(job: ocr.Job, src: Sources, limit: float) -> None:
     job.ok = ever_ok  # a later look that failed doesn't undo what an earlier one read well
 
 
+async def _warm_picture(job: ocr.Job, src: Sources, limit: float) -> None:
+    """The early read for the one-picture look: grab the desktop, read the cells not known yet, repeat every
+    `ocr_reread_s`. It only fills the cell cache: no window list, no rule, no Shot, nothing shown or sent."""
+    began = time.monotonic()
+    ever_ok = False
+    try:
+        while not job.finishing.is_set() and not job.cancelled.is_set():
+            started = time.monotonic()
+            async with asyncio.timeout(limit):
+                monitors = list(await _off_loop(src.monitors) or ())
+                if not monitors:
+                    break
+                x, y, width, height = _desktop_box(monitors)
+                image = await _off_loop(_grab_one, src, (x, y), (width, height))
+                if job.finishing.is_set() or job.cancelled.is_set():
+                    break  # Enter or Esc during the grab: this picture is not read
+                stats = await _off_loop(_in_job, job, ocr.warm_cells, image, started + limit)
+            ever_ok = True
+            job.read += stats.get("read", 0)
+            job.cached += stats.get("reused", 0)
+            logger.info("privacy: early: one picture: %d cell(s), %d read, %d already known", stats.get("total", 0),
+                        stats.get("read", 0), stats.get("reused", 0))
+            if time.monotonic() - began >= WARM_TOTAL_S:
+                break
+            await _off_loop(job.wake.wait, settings.ocr_reread_s)
+    except TimeoutError:
+        job.cancel()
+        logger.info("privacy: early: ran past %.0f s, dropped", limit)
+    except Exception as exc:  # noqa: BLE001 - what an earlier pass read well stays
+        logger.info("privacy: early: a pass failed (%s)", type(exc).__name__)
+    job.ok = ever_ok
+
+
 def _warm_run(job: ocr.Job, src: Sources, limit: float) -> None:
     began = time.monotonic()
     ok = False
@@ -761,8 +811,8 @@ def _warm_run(job: ocr.Job, src: Sources, limit: float) -> None:
         if cancelled:
             logger.info("privacy: early: cancelled, nothing kept")
         elif ok:
-            logger.info("privacy: early: done in %.2f s, %d window(s) read, %d already known, kept",
-                        time.monotonic() - began, read, cached)
+            logger.info("privacy: early: done in %.2f s, %d %s read, %d already known, kept",
+                        time.monotonic() - began, read, "cell(s)" if settings.one_picture else "window(s)", cached)
         else:
             logger.info("privacy: early: ended without a result, nothing kept")
 

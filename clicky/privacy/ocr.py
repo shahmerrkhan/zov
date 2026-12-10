@@ -112,6 +112,7 @@ class Job:
     def __init__(self) -> None:
         self.cancelled = threading.Event()
         self.finishing = threading.Event()
+        self.halted = threading.Event()  # set by halt(): no more reads, what was read stays kept
         self.done = threading.Event()
         self.wake = threading.Event()  # set by finish() and cancel(): ends the early job's wait between looks
         self.bands: set[bytes] = set()  # the cache keys this job added (Esc drops exactly these)
@@ -143,6 +144,21 @@ class Job:
             logger.info("privacy: early: finish asked, %.2f s after it started", time.monotonic() - self.began)
         self.finishing.set()
         self.wake.set()
+
+    def halt(self) -> None:
+        """Stop reading now: the running tesseract is killed and no new one starts. Unlike `cancel`, the
+        cells already read stay kept."""
+        global _stopped
+        self.finishing.set()
+        self.halted.set()
+        self.wake.set()
+        try:
+            with _state:
+                if _running is not None and _running_job is self:
+                    _stopped = _running
+                    _running.kill()
+        except Exception:  # noqa: BLE001 - the job ends by its flags anyway
+            logger.warning("privacy: the early job's tesseract couldn't be stopped")
 
     def end(self, ok: bool) -> None:
         """The job is over. Only a job that ended well (not cancelled, not failed) hands its answers on."""
@@ -228,6 +244,24 @@ def _wait_for_early(deadline: float) -> None:
                 "it finished" if finished else "it did not finish")
 
 
+def settle_early(until: float) -> float:
+    """The one-picture look, before it reads: the running early job may finish its read until `until`
+    (time.monotonic), then it is halted. Returns the seconds waited here (0.0 with no early job)."""
+    with _early_lock:
+        job = _early
+    if job is None or job.done.is_set():
+        return 0.0
+    job.finish()
+    began = time.monotonic()
+    finished = job.done.wait(max(0.0, until - began))
+    if not finished:
+        job.halt()
+    waited = time.monotonic() - began
+    logger.info("privacy: early: the look waited %.2f s for it, %s", waited,
+                "it finished" if finished else "it was stopped")
+    return waited
+
+
 def _scope_env() -> dict[str, str]:
     """What systemd-run needs to reach the user's service manager."""
     return {k: os.environ[k] for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
@@ -280,6 +314,8 @@ def run(image: Image.Image, lang: str, psm: int, deadline: float, tsv: bool = Tr
     job = current_job()
     if job is not None and job.cancelled.is_set():
         raise OcrError("cancelled")
+    if job is not None and job.halted.is_set():
+        raise OcrError("stopped")
     data = _encode(image)
     cap_mb = settings.ocr_memory_cap_mb
     scoped = _scope_works()
@@ -306,7 +342,7 @@ def run(image: Image.Image, lang: str, psm: int, deadline: float, tsv: bool = Tr
             raise OcrError(f"tesseract couldn't start ({type(exc).__name__})") from None
         with _state:
             _running, _running_job = proc, job
-            if job is not None and job.cancelled.is_set():  # cancelled between the check and now
+            if job is not None and (job.cancelled.is_set() or job.halted.is_set()):  # since the check above
                 _stopped = proc
                 proc.kill()
         try:
@@ -950,6 +986,25 @@ def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> t
             block, par, line = word.line
             words.append(replace(word, box=(x + left, y + top, w, h), line=(block + i * 1_000_000, par, line)))
     return [li for li in _lines(words) if li.text], failed, crashed, cells
+
+
+def warm_cells(image: Image.Image, deadline: float) -> dict[str, int]:
+    """The early read of the one picture: cut it into cells and read the ones not known yet, so a look can
+    reuse the cells whose pixels are the same. Runs no rule and returns counts only (total, read, reused).
+    Being told to finish or to halt is a normal end; a cancel or a failed read raises."""
+    job = current_job()
+    stats: dict[str, int] = {}
+    _stats_local.stats = stats
+    try:
+        _read_cells(image, deadline, picture=True)
+    except EarlyStop:
+        pass
+    except OcrError:
+        if job is None or job.cancelled.is_set() or not job.halted.is_set():
+            raise
+    finally:
+        _stats_local.stats = None
+    return stats
 
 
 def _risky(line: _Line) -> bool:
