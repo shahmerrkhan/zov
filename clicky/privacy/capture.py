@@ -44,7 +44,7 @@ from ..acting import windows as win
 from ..config import settings
 from ..screen.capture import CapturedScreen, raw_grab
 from ..screen.monitors import MonitorInfo, enumerate_monitors
-from . import check, gate, hints, mask, ocr
+from . import check, gate, hints, mask, ocr, unsure
 from . import pixels as window_pixels
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,7 @@ class OcrResult:
     spots: int = 0  # blackout boxes the OCR check painted (for the log line only)
     unclear: bool = False  # something was blacked because the text wasn't clear enough to be sure
     other_hidden: bool = False  # something was blacked for another reason
+    asks: tuple = field(default=(), repr=False)  # unsure spots the user may be asked about (ocr.Screen.asks)
 
 
 def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
@@ -78,7 +79,8 @@ def ocr_check(image: Image.Image, look: check.Look) -> OcrResult:
         logger.warning("privacy: the OCR check failed: %s", exc)
         return OcrResult(False, str(exc))
     return OcrResult(True, image=found.image if found.blacked else None, private=found.private,
-                     unseen=found.unseen, spots=found.spots, unclear=found.unclear, other_hidden=found.other)
+                     unseen=found.unseen, spots=found.spots, unclear=found.unclear, other_hidden=found.other,
+                     asks=found.asks)
 
 
 # The OCR step and its stop. Module constants that only tests replace (like S56): production always uses
@@ -227,6 +229,12 @@ class Shot:
         """Every monitor of this look, encoded, with the look's bubble note ([] when not sendable)."""
         out = Screens(self.screens(primary_index, jpeg_quality, max_long_side))
         out.note = self.note()
+        if out:
+            offers = gate.offers(self.pixels, [(m.x, m.y, m.width, m.height) for m in self.monitors])
+            if offers:
+                out.offers = offers
+                out.approve = lambda chosen: self._uncovered(chosen).cut_screens(primary_index, jpeg_quality,
+                                                                                 max_long_side)
         return out
 
     def cut_region(self, x: int, y: int, width: int, height: int, jpeg_quality: int = 80,
@@ -236,7 +244,16 @@ class Shot:
         if region is None:
             return Withheld(self.note())
         region.note = self.note()
+        offers = gate.offers(self.pixels, [(int(x), int(y), max(1, int(width)), max(1, int(height)))])
+        if offers:
+            region.offers = offers
+            region.approve = lambda chosen: self._uncovered(chosen).cut_region(x, y, width, height, jpeg_quality,
+                                                                               max_long_side)
         return region
+
+    def _uncovered(self, chosen) -> Shot:
+        """This same look with the spots the user approved."""
+        return replace(self, pixels=gate.uncover(self.pixels, chosen))
 
     def local_image(self) -> Image.Image:
         """The masked full-size image, for local checks only (tests, the by-hand Xephyr check). Never
@@ -438,6 +455,11 @@ PIXELS_TAKEN: contextvars.ContextVar[Callable[[], None] | None] = contextvars.Co
     "clicky_pixels_taken", default=None)
 
 
+# Set by a caller that will ask the user about unsure spots before sending anything (the state machine, for a
+# question's own screenshot). Unset: they stay hidden, and their original pixels aren't kept at all.
+ASKING: contextvars.ContextVar[bool] = contextvars.ContextVar("clicky_asking", default=False)
+
+
 def _pixels_taken() -> None:
     hook = PIXELS_TAKEN.get()
     if hook is None:
@@ -548,6 +570,8 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
         early.ok = read.ok
         return None
     progress.go("after ocr")
+    # Only a caller that will ask the user holds the original pixels of the unsure spots.
+    spots = unsure.collect(image, read.asks) if ASKING.get() and read.ok else ()
     if read.image is not None:
         image = read.image
     try:  # the log's black-or-not map (255 = black): no screen content in it, and never stops a send
@@ -583,7 +607,7 @@ async def _look(src: Sources, monitors: list[MonitorInfo], started: float, limit
                         "OCR" if v.frame_id in read.private else "window check")
     logger.info("privacy: look: %d window(s), path %s, %d retake(s), %s, %.2f s", len(the_look.verdicts), path,
                 retakes, "sendable" if read.ok else "not sendable", seconds)
-    return Shot(gate.from_mask(image, origin, read.ok), list(monitors), the_look, path, tuple(notes), hidden,
+    return Shot(gate.from_mask(image, origin, read.ok, spots), list(monitors), the_look, path, tuple(notes), hidden,
                 seconds, read.why, retakes, proven, digest, unseen=read.unseen, black_map=black_map,
                 box_counts=counts)
 
@@ -691,7 +715,8 @@ async def _look_one(src: Sources, monitors: list[MonitorInfo], started: float, l
                 picture.spots, len(strong), seconds, "sendable" if picture.ok else "not sendable")
     the_look = check.Look(origin=origin, deadline=deadline,
                           own_boxes=tuple(_own_boxes(before.tree, after.tree)))
-    return Shot(gate.from_mask(picture.image, origin, picture.ok), list(monitors), the_look, check.FALLBACK,
+    spots = unsure.collect(grabbed.convert("RGB"), picture.asks) if ASKING.get() and picture.ok else ()
+    return Shot(gate.from_mask(picture.image, origin, picture.ok, spots), list(monitors), the_look, check.FALLBACK,
                 tuple(notes), hidden, seconds, ", ".join(picture.reasons), 0, False, raw_digest(grabbed),
                 unseen=frozenset(), box_counts=(0, len(extra), picture.spots), strong_boxes=strong)
 
@@ -838,9 +863,13 @@ warm_finish = ocr.finish_early  # Enter: end the window it is on, start no new o
 
 
 class Screens(list):
-    """Encoded cleared screens (empty when this look may not be sent), with the look's bubble note."""
+    """Encoded cleared screens (empty when this look may not be sent), with the look's bubble note. `offers`
+    (gate.offers) and `approve` (the same look re-encoded with those spots uncovered) are set only when
+    something was hidden for being unsure and the caller said it will ask (ASKING)."""
 
     note: str = ""
+    offers: tuple | list = ()
+    approve: Callable | None = None
 
 
 @dataclass(frozen=True)

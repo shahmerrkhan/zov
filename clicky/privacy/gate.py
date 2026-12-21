@@ -525,14 +525,15 @@ class ClearedPixels:
     look's OCR check passed (N2); `origin` is the image's top-left on the desktop. Frozen: nothing can
     be set on it; its pixels are immutable bytes the gate checks before every use."""
 
-    __slots__ = ("__weakref__", "_data", "_size", "origin")
+    __slots__ = ("__weakref__", "_data", "_size", "_spots", "origin")
 
-    def __init__(self, image, origin: tuple[int, int], sendable: bool, key: object = None) -> None:
+    def __init__(self, image, origin: tuple[int, int], sendable: bool, key: object = None, spots: tuple = ()) -> None:
         if key is not _KEY:
             raise TypeError("only the privacy gate makes cleared pixels")
         rgb = image if image.mode == "RGB" else image.convert("RGB")
         data = rgb.tobytes()
         object.__setattr__(self, "_data", data)
+        object.__setattr__(self, "_spots", tuple(spots))  # unsure spots the user may approve (privacy/unsure.py)
         object.__setattr__(self, "_size", (int(rgb.size[0]), int(rgb.size[1])))
         object.__setattr__(self, "origin", (int(origin[0]), int(origin[1])))
         _pixel_facts[self] = (data, bool(sendable))
@@ -580,9 +581,9 @@ class ClearedImage(bytes):
         return (bytes, (bytes(self),))
 
 
-def from_mask(image, origin: tuple[int, int], sendable: bool) -> ClearedPixels:
-    """For `privacy/` only (scanned): the mask's output."""
-    return ClearedPixels(image, origin, sendable, _KEY)
+def from_mask(image, origin: tuple[int, int], sendable: bool, spots: tuple = ()) -> ClearedPixels:
+    """For `privacy/` only (scanned): the mask's output. `spots`: what it blacked only for being unsure."""
+    return ClearedPixels(image, origin, sendable, _KEY, spots)
 
 
 def _pixels(value: object) -> ClearedPixels:
@@ -593,6 +594,45 @@ def _pixels(value: object) -> ClearedPixels:
     if facts is None or value._data is not facts[0] or len(value._data) != value._size[0] * value._size[1] * 3:
         raise Refused("the cleared pixels were changed after the mask made them")
     return value  # type: ignore[return-value]
+
+
+def offers(pixels: ClearedPixels, areas) -> list[tuple[int, str, Any, tuple[int, int, int, int]]]:
+    """The unsure spots inside `areas` ((x, y, width, height) on the desktop: what is about to be sent), as
+    (number, why, preview, box on the desktop). The preview is for the screen only: it shows exactly what
+    approving would uncover, on the blacked picture."""
+    from . import unsure
+
+    px = _pixels(pixels)
+    if not px.sendable or not px._spots:
+        return []
+    ox, oy = px.origin
+    blacked = px._image
+    out = []
+    for number, spot in enumerate(px._spots):
+        left, top, right, bottom = spot.box
+        for x, y, w, h in areas:
+            clip = (max(left, x - ox), max(top, y - oy), min(right, x - ox + w), min(bottom, y - oy + h))
+            if clip[2] > clip[0] and clip[3] > clip[1]:
+                preview = blacked.crop(clip)
+                unsure.paste(preview, spot.parts, clip[:2])
+                out.append((number, spot.why, preview, (clip[0] + ox, clip[1] + oy, clip[2] - clip[0],
+                                                        clip[3] - clip[1])))
+                break
+    return out
+
+
+def uncover(pixels: ClearedPixels, approved) -> ClearedPixels:
+    """The same look with the approved spots (numbers from `offers`) uncovered and nothing else changed.
+    Only what the look itself recorded can be uncovered; the result has nothing left to offer."""
+    from . import unsure
+
+    px = _pixels(pixels)
+    chosen = set(approved)
+    parts = [p for n, spot in enumerate(px._spots) if n in chosen for p in spot.parts]
+    kept = [p for n, spot in enumerate(px._spots) if n not in chosen for p in spot.parts]
+    image = px._image
+    unsure.paste(image, parts, keep=kept)
+    return ClearedPixels(image, px.origin, px.sendable, _KEY)
 
 
 def crop(pixels: ClearedPixels, box: tuple[int, int, int, int]) -> ClearedPixels:
