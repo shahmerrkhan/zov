@@ -533,7 +533,7 @@ class ClearedPixels:
         rgb = image if image.mode == "RGB" else image.convert("RGB")
         data = rgb.tobytes()
         object.__setattr__(self, "_data", data)
-        object.__setattr__(self, "_spots", tuple(spots))  # unsure spots the user may approve (privacy/unsure.py)
+        object.__setattr__(self, "_spots", tuple(spots))  # unsure spots the user may unhide (privacy/unsure.py)
         object.__setattr__(self, "_size", (int(rgb.size[0]), int(rgb.size[1])))
         object.__setattr__(self, "origin", (int(origin[0]), int(origin[1])))
         _pixel_facts[self] = (data, bool(sendable))
@@ -596,43 +596,36 @@ def _pixels(value: object) -> ClearedPixels:
     return value  # type: ignore[return-value]
 
 
-def offers(pixels: ClearedPixels, areas) -> list[tuple[int, str, Any, tuple[int, int, int, int]]]:
-    """The unsure spots inside `areas` ((x, y, width, height) on the desktop: what is about to be sent), as
-    (number, why, preview, box on the desktop). The preview is for the screen only: it shows exactly what
-    approving would uncover, on the blacked picture."""
-    from . import unsure
-
+def hidden(pixels: ClearedPixels, areas) -> list[tuple[bytes, str, Any]]:
+    """The unsure spots of this look inside `areas` ((x, y, width, height) on the desktop: what was sent), the
+    largest first, as (fingerprint, why, preview), one per fingerprint. The preview is for the screen only: it
+    is exactly what unhiding would send."""
     px = _pixels(pixels)
-    if not px.sendable or not px._spots:
+    if not px.sendable:
         return []
     ox, oy = px.origin
-    blacked = px._image
-    out = []
-    for number, spot in enumerate(px._spots):
+    out, seen = [], set()
+    for spot in px._spots:
         left, top, right, bottom = spot.box
-        for x, y, w, h in areas:
-            clip = (max(left, x - ox), max(top, y - oy), min(right, x - ox + w), min(bottom, y - oy + h))
-            if clip[2] > clip[0] and clip[3] > clip[1]:
-                preview = blacked.crop(clip)
-                unsure.paste(preview, spot.parts, clip[:2])
-                out.append((number, spot.why, preview, (clip[0] + ox, clip[1] + oy, clip[2] - clip[0],
-                                                        clip[3] - clip[1])))
-                break
+        if spot.key not in seen and any(left < x - ox + w and x - ox < right and top < y - oy + h and y - oy < bottom
+                                        for x, y, w, h in areas):
+            seen.add(spot.key)
+            out.append((spot.key, spot.why, spot.pixels.copy()))
     return out
 
 
-def uncover(pixels: ClearedPixels, approved) -> ClearedPixels:
-    """The same look with the approved spots (numbers from `offers`) uncovered and nothing else changed.
-    Only what the look itself recorded can be uncovered; the result has nothing left to offer."""
+def uncover(pixels: ClearedPixels, remembered) -> ClearedPixels:
+    """The same look with the spots whose fingerprint the user unhid earlier uncovered, and nothing else
+    changed. Only what this look itself recorded as unsure can be uncovered."""
     from . import unsure
 
     px = _pixels(pixels)
-    chosen = set(approved)
-    parts = [p for n, spot in enumerate(px._spots) if n in chosen for p in spot.parts]
-    kept = [p for n, spot in enumerate(px._spots) if n not in chosen for p in spot.parts]
+    chosen = [s for s in px._spots if s.key in remembered]
+    if not chosen:
+        return px
     image = px._image
-    unsure.paste(image, parts, keep=kept)
-    return ClearedPixels(image, px.origin, px.sendable, _KEY)
+    unsure.uncover(image, chosen, [s for s in px._spots if s.key not in remembered])
+    return ClearedPixels(image, px.origin, px.sendable, _KEY, px._spots)
 
 
 def crop(pixels: ClearedPixels, box: tuple[int, int, int, int]) -> ClearedPixels:

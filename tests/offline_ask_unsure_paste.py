@@ -1,10 +1,11 @@
-"""The unsure spots through a whole look, one_picture off and on: only approved spots differ from the blacked
-picture, nothing else changes, nothing is held unless someone will ask, and nothing is logged or written. Made-up
+"""The unsure spots through a whole look, one_picture off and on: only unhidden pieces differ from the blacked
+picture, a changed or private piece stays black, nothing is held for a caller that never unhides, and nothing is
+logged or written. Made-up
 images; fake windows and grab; the real check with its OCR lines made up."""
 import asyncio, builtins, logging, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 from clicky.config import settings
 from clicky.privacy import capture as P
 from clicky.privacy import check as C
@@ -18,7 +19,16 @@ def check(name, cond, extra=""):
     PASS.append(bool(cond))
 
 SIZE = (800, 600)
-NOISE = Image.effect_noise(SIZE, 60).convert("RGB")
+def page(first=60, second=96):
+    image = Image.new("RGB", SIZE, "white")
+    draw = ImageDraw.Draw(image)
+    for y, w in ((100, first), (300, second), (500, 90), (516, 60)):
+        for x in range(40, 40 + w, 12):
+            draw.rectangle((x, y + 2, x + 7, y + 11), fill=(40, 40, 40))
+    return image
+
+NOISE = page()
+SCREEN = [NOISE]
 # two unsure spots far apart, and a card number with an unsure line touching it
 LINES = [("blur gr xq", 40, 100, 40), ("Bus 4410 leaves", 40, 300, 70),
          ("4111 1111 1111 1111", 40, 500, 95), ("zz qq vv", 40, 516, 40)]
@@ -28,22 +38,22 @@ O._read_cells = lambda image, deadline, picture=False: (
 LOOK = C.Look(verdicts=(C.Verdict(1, 1, C.CLEAR, box=(0, 0, *SIZE)),))
 P._read_x = lambda src, disp: P._Read([], None, False, None)
 P._paint = lambda src, disp, before, helper, boxes, origin, size: (
-    LOOK, NOISE.copy(), C.FALLBACK, before, True, None)
+    LOOK, SCREEN[0].copy(), C.FALLBACK, before, True, None)
 P._same_screen = lambda a, b: True
 
 class Disp:
     def close(self): pass
 
 SOURCES = P.Sources(monitors=lambda: [MonitorInfo(1, 0, 0, *SIZE)], open_display=Disp,
-                    grab=lambda x, y, w, h: NOISE.copy(), active=lambda: None)
+                    grab=lambda x, y, w, h: SCREEN[0].copy(), active=lambda: None)
 
-def look(asking):
+def look(remembered=None):
     async def go():
-        token = P.ASKING.set(asking)
+        token = P.REMEMBERED.set(remembered)
         try:
             return await P.look(SOURCES)
         finally:
-            P.ASKING.reset(token)
+            P.REMEMBERED.reset(token)
     O.clear_cache()
     return asyncio.run(go())
 
@@ -70,45 +80,51 @@ def spy_open(file, mode="r", *a, **k):
 for one in (False, True):
     settings.one_picture = one
     name = "one_picture on" if one else "one_picture off"
-    plain = look(False)
-    check(f"{name}: not asking holds and offers nothing", plain.sendable and not gate.offers(plain.pixels, AREA)
-          and not plain.pixels._spots)
+    SCREEN[0] = page()
+    plain = look(None)
+    check(f"{name}: a caller that never unhides holds nothing", plain.sendable and not plain.pixels._spots
+          and not gate.hidden(plain.pixels, AREA))
     builtins.open = spy_open
-    shot = look(True)
-    offers = gate.offers(shot.pixels, AREA)
+    shot = look(frozenset())
+    listed = gate.hidden(shot.pixels, AREA)
     builtins.open = real_open
-    check(f"{name}: two spots offered, never the card or the line touching it",
-          [o[1] for o in offers] == [O.ASK_FAINT, O.ASK_UNSURE] and all(o[3][1] < 400 for o in offers),
-          [(o[1], o[3]) for o in offers])
-    before = shot.local_image()
-    check(f"{name}: the offered picture is the same as without asking", changed(before, plain.local_image()) is None)
-    first = gate.uncover(shot.pixels, {offers[0][0]}).local_copy()
-    x, y, w, h = offers[0][3]
-    check(f"{name}: approving one changes only that spot", inside(changed(before, first), (x, y, x + w, y + h)),
-          changed(before, first))
-    check(f"{name}: the approved spot is the original pixels",
-          changed(first.crop((x, y, x + w, y + h)), NOISE.crop((x, y, x + w, y + h))) is None)
-    check(f"{name}: the preview is exactly what gets uncovered",
-          changed(offers[0][2], first.crop((x, y, x + w, y + h))) is None)
-    check(f"{name}: approving nothing changes nothing", changed(before, gate.uncover(shot.pixels, set()).local_copy()) is None)
-    both = gate.uncover(shot.pixels, {o[0] for o in offers})
-    check(f"{name}: nothing under the card is ever uncovered",
-          changed(before.crop((0, 460, *SIZE)), both.local_copy().crop((0, 460, *SIZE))) is None)
-    check(f"{name}: an uncovered look offers nothing more", not gate.offers(both, AREA))
-    check(f"{name}: a made-up number uncovers nothing", changed(before, gate.uncover(shot.pixels, {7}).local_copy()) is None)
-    check(f"{name}: a spot outside what is sent isn't offered",
-          [o[1] for o in gate.offers(shot.pixels, [(0, 0, 800, 200)])] == [O.ASK_FAINT])
-
+    check(f"{name}: two pieces listed, never the card or the line touching it",
+          sorted(h[1] for h in listed) == sorted([O.ASK_FAINT, O.ASK_UNSURE]), [h[1] for h in listed])
+    areas = [h[2].width * h[2].height for h in listed]
+    check(f"{name}: largest first", areas == sorted(areas, reverse=True), areas)
+    blacked = shot.local_image()
+    check(f"{name}: hidden by default, the same picture as for a caller that never unhides",
+          changed(blacked, plain.local_image()) is None)
+    key = {h[1]: h[0] for h in listed}[O.ASK_FAINT]
+    preview = {h[1]: h[2] for h in listed}[O.ASK_FAINT]
+    after = look(frozenset({key})).local_image()
+    box = changed(blacked, after)
+    check(f"{name}: unhiding changes only that piece", box is not None and inside(box, (34, 94, 246, 120)), box)
+    check(f"{name}: what is sent is the preview, pixel for pixel",
+          any(changed(after.crop((x, y, x + preview.width, y + preview.height)), preview) is None
+              for x in range(34, 48) for y in range(94, 108)))
+    check(f"{name}: it is still listed, so it can be hidden again",
+          key in [h[0] for h in gate.hidden(look(frozenset({key})).pixels, AREA)])
+    check(f"{name}: hidden again, the picture is blacked as before", changed(look(frozenset()).local_image(), blacked)
+          is None)
+    SCREEN[0] = page(first=72)
+    fresh = look(frozenset({key}))
+    check(f"{name}: changed content is hidden again", changed(fresh.local_image(), look(None).local_image()) is None
+          and key not in [h[0] for h in gate.hidden(fresh.pixels, AREA)])
+    SCREEN[0] = page()
+    LINES[:] = [("password hunter2", 40, 100, 40)] + LINES[1:]
+    private = look(frozenset({key}))
+    check(f"{name}: a remembered piece that now reads as private stays black and unlisted",
+          changed(private.local_image().crop((0, 90, 800, 130)), blacked.crop((0, 90, 800, 130))) is None
+          and key not in [h[0] for h in gate.hidden(private.pixels, AREA)])
+    LINES[0] = ("blur gr xq", 40, 100, 40)
+    card = LOOK.verdicts[0]
+    shot = look(frozenset({key}))
     screens = shot.cut_screens(1)
-    sent = screens.approve({offers[0][0]})
-    check(f"{name}: encoded screens carry the offers and re-cut from the same look",
-          len(screens.offers) == 2 and bytes(sent[0].image_data) != bytes(screens[0].image_data)
-          and not sent.offers and sent.note == screens.note)
+    check(f"{name}: encoded screens carry the list", len(screens.hidden) == 2 and screens.note == shot.note())
     region = shot.cut_region(0, 0, 800, 200)
-    check(f"{name}: a region offers only its own spots",
-          [o[1] for o in region.offers] == [O.ASK_FAINT]
-          and bytes(region.approve({region.offers[0][0]}).image_data) != bytes(region.image_data))
-    check(f"{name}: no original pixels in the shot's repr", "Image" not in repr(shot.pixels))
+    check(f"{name}: a region lists only its own pieces", [h[1] for h in region.hidden] == [O.ASK_FAINT])
+    check(f"{name}: no pixels in the shot's repr", "Image" not in repr(shot.pixels))
 
 check("nothing was written to disk during the looks", not written, written)
 check("logs hold no preview data", not any("Image" in r or "blur" in r or "4410" in r for r in records))

@@ -1,11 +1,11 @@
-"""Asking about unsure spots, end to end: the real state machine, look and bubble, with a fake model and made-up
-screenshots. Nothing is sent before the answer, or after Esc, ×, tray stop, a new question or the time limit.
-Both looks (one_picture off and on). Vision typed and spoken, and Write when the draft needs the screen."""
+"""Hidden unsure pieces, end to end: the real state machine, look and bubble, with a fake model and made-up
+screens. No question comes up; unsure spots go out black; unhiding sends nothing and counts from the next
+question; Write and Act's close-up never send an unhidden piece. Both looks (one_picture off and on)."""
 import asyncio, io, os, sys
 sys.argv = sys.argv[:3]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_bg import *  # noqa: F403
-from PIL import Image, ImageChops
+from PIL import Image, ImageDraw
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QPushButton
 from clicky.privacy import capture as P
@@ -14,21 +14,30 @@ from clicky.privacy import ocr as O
 from clicky.screen.monitors import MonitorInfo
 
 SIZE = (1200, 800)
-NOISE = Image.effect_noise(SIZE, 60).convert("RGB")
+def page(spots=((40, 100, 60), (40, 300, 96))):
+    """A white page with a row of dark marks per unsure line: (x, y, width of the marks)."""
+    image = Image.new("RGB", SIZE, "white")
+    draw = ImageDraw.Draw(image)
+    for x0, y, w in spots:
+        for x in range(x0, x0 + w, 12):
+            draw.rectangle((x, y + 2, x + 7, y + 11), fill=(0, 150, 0))  # green: nothing else on these screens is
+    return image
+
+SCREEN = [page()]
 UNSURE = [("blur gr xq", 40, 100, 40), ("Bus 4410 leaves", 40, 300, 70)]
 LINES = list(UNSURE)
 O._read_cells = lambda image, deadline, picture=False: (
     [O._Line(t, (x, y, 200, 14), c, (i, 0)) for i, (t, x, y, c) in enumerate(LINES)], [], [], [])
 LOOK = C.Look(verdicts=(C.Verdict(1, 1, C.CLEAR, box=(0, 0, *SIZE)),))
 P._read_x = lambda src, disp: P._Read([], None, False, None)
-P._paint = lambda src, disp, before, helper, boxes, origin, size: (LOOK, NOISE.copy(), C.FALLBACK, before, True, None)
+P._paint = lambda src, disp, before, helper, boxes, origin, size: (LOOK, SCREEN[0].copy(), C.FALLBACK, before, True, None)
 P._same_screen = lambda a, b: True
 
 class Disp:
     def close(self): pass
 
 SOURCES = P.Sources(monitors=lambda: [MonitorInfo(1, 0, 0, *SIZE)], open_display=Disp,
-                    grab=lambda x, y, w, h: NOISE.copy(), active=lambda: None)
+                    grab=lambda x, y, w, h: SCREEN[0].copy(), active=lambda: None)
 real_look = P.look
 P.look = lambda sources=None, limit_s=None: real_look(SOURCES, limit_s)
 st.cleared_screens, st.cleared_region = P.cleared_screens, P.cleared_region
@@ -53,115 +62,131 @@ def fresh(mode="vision", texts=("an answer",)):
     O.clear_cache()
     return sm._router
 
-def asked():
-    return len(ov._bubble.offer_numbers()) > 0
+def question(mode="vision", texts=("an answer",)):
+    """Ask and wait for the answer; returns what the model was sent."""
+    r = fresh(mode, texts)
+    ask("what is on my screen")
+    until(lambda: r.sent and sm._current_task.done())
+    return r
 
-def press(text, index=0):
-    [b for b in ov._bubble._offers.findChildren(QPushButton) if b.text() == text][index].click()
-    app.processEvents()
+def listed():
+    return ov._bubble.hidden_count()
 
-def pictures(sent):
-    return [Image.open(io.BytesIO(data)).convert("RGB") for data in sent]
+def buttons(text=None):
+    inside = ov._bubble._hidden_list.widget()
+    found = inside.findChildren(QPushButton) if inside is not None else []
+    return [b for b in found if text is None or b.text() == text]
 
-def dark(image, y):  # the share of near-black pixels around the spot at height y (the picture is 1200 wide)
-    part = image.crop((50, y + 2, 200, y + 10)).convert("L")
-    return sum(v < 20 for v in part.tobytes()) / (part.width * part.height)
+def click(button):
+    button.click(); app.processEvents()
+
+def picture(data):
+    return Image.open(io.BytesIO(data)).convert("RGB")
+
+def seen(r, x=40, y=100, call=0):
+    """Is the white page between the marks of the spot at (x, y) in the picture sent (not blacked)?"""
+    return picture(r.sent[call][0]).getpixel((x + 9, y + 7))[0] > 200
+
+def black(r, x=40, y=100, call=0):
+    return picture(r.sent[call][0]).getpixel((x + 9, y + 7))[0] < 40
+
+def green(data):
+    """Marks visible in a picture: its clearly green pixels."""
+    return sum(1 for r, g, b in zip(*(iter(picture(data).tobytes()),) * 3) if g > 90 and r < 70 and b < 70)
+
+def unhide_first_two():
+    click(ov._bubble._hidden_button)
+    for b in buttons("Unhide"):
+        click(b)
 
 for one in (False, True):
     settings.one_picture = one
     name = "one_picture on" if one else "one_picture off"
+    sm._unhidden.clear()
+    SCREEN[0] = page(); LINES[:] = UNSURE
 
-    r = fresh(); ask("what is on my screen")
-    check(f"{name}: it asks, with a row per spot", until(asked) and len(ov._bubble.offer_numbers()) == 2,
-          ov._bubble.offer_numbers())
-    spin(0.3)
-    check(f"{name}: nothing is sent while it waits", r.sent == [])
-    buttons = ov._bubble._offers.findChildren(QPushButton)
-    check(f"{name}: the buttons never take focus",
-          len(buttons) == 5 and all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for b in buttons),
-          [b.text() for b in buttons])
-    press("Keep all hidden")
-    check(f"{name}: Keep all hidden sends once, both spots black",
-          until(lambda: r.sent) and len(r.sent) == 1 and all(dark(pictures(r.sent[0])[0], y) > 0.95 for y in (100, 300)))
-    blacked = pictures(r.sent[0])[0]
-    check(f"{name}: the rows and previews are gone", not asked() and not ov._bubble._offers.findChildren(QPushButton))
+    r = question()
+    check(f"{name}: no question comes up, the answer comes at once", len(r.sent) == 1 and sm._waiting is None
+          and bubble_text() == "an answer", bubble_text())
+    check(f"{name}: unsure spots go out black", black(r) and black(r, 40, 300))
+    check(f"{name}: a Hidden (2) button, the list closed", listed() == 2 and ov._bubble._hidden_button.text()
+          == "Hidden (2)" and not buttons(), ov._bubble._hidden_button.text())
+    click(ov._bubble._hidden_button)
+    check(f"{name}: it opens two rows", len(buttons("Unhide")) == 2)
+    check(f"{name}: no button takes focus", all(b.focusPolicy() == Qt.FocusPolicy.NoFocus
+                                                for b in [ov._bubble._hidden_button, *buttons()]))
+    click(buttons("Unhide")[0]); spin(0.3)
+    check(f"{name}: unhiding sends nothing", len(r.sent) == 1 and len(sm._unhidden) == 1)
+    check(f"{name}: the row can be hidden again", len(buttons("Hide again")) == 1)
 
-    r = fresh(); ask("what is on my screen"); until(asked)
-    check(f"{name}: asking again asks again (nothing is remembered)", len(ov._bubble.offer_numbers()) == 2)
-    press("Send it", 0)
-    spin(0.2)
-    check(f"{name}: one answered row sends nothing yet", r.sent == [])
-    press("Keep hidden", 1)  # the second row's button (the first row's is disabled but still listed)
-    until(lambda: r.sent)
-    out = pictures(r.sent[0])[0]
-    diff = ImageChops.difference(out, blacked).convert("L").point(lambda v: 255 if v > 40 else 0).getbbox()
-    check(f"{name}: only the approved spot differs from the blacked picture",
-          diff is not None and diff[1] >= 80 and diff[3] <= 130 and dark(out, 100) < 0.2 and dark(out, 300) > 0.95, diff)
+    r = question()
+    shown = [seen(r), seen(r, 40, 300)]
+    check(f"{name}: the next question sends the unhidden piece and only it", sorted(shown) == [False, True], shown)
+    x, y = (40, 100) if shown[0] else (40, 300)
+    wide = 60 if y == 100 else 96
+    SCREEN[0] = page(((317, 420, wide),)); LINES[:] = [("blur gr xq", 317, 420, 40)]
+    r = question()
+    check(f"{name}: remembered after the screen changes and the line moves", seen(r, 317, 420))
+    SCREEN[0] = page(((317, 420, wide + 12),))
+    r = question()
+    check(f"{name}: changed content is hidden again", black(r, 317, 420))
 
-    for how, act in (("Esc", lambda: sm.escape_pressed()), ("×", lambda: ov.dismiss()),
-                     ("tray stop", lambda: sm.stop_voice())):
-        r = fresh(); ask("what is on my screen"); until(asked)
-        act(); spin(0.3)
-        check(f"{name}: {how} cancels, nothing is sent", r.sent == [] and not asked() and sm._waiting is None
-              and (sm._current_task is None or sm._current_task.done()))
+    SCREEN[0] = page(); LINES[:] = UNSURE
+    r = question(); click(ov._bubble._hidden_button)
+    click(buttons("Hide again")[0])
+    r = question()
+    check(f"{name}: hidden again from the next question", black(r) and black(r, 40, 300) and not sm._unhidden)
 
-    r = fresh(); ask("what is on my screen"); until(asked)
-    LINES[:] = []  # the second question's picture has nothing unsure
-    O.clear_cache(); ask("send it"); until(lambda: r.sent); spin(0.3)
-    check(f"{name}: a typed reply is a new question: the first picture is never sent",
-          len(r.sent) == 1 and not asked())
+    # --- Write and Act's close-up never send an unhidden piece
+    unhide_first_two()
+    check(f"{name}: both unhidden for the next checks", len(sm._unhidden) == 2)
+    shown = question()
+    check(f"{name}: a Vision question does show the unhidden marks", green(shown.sent[0][0]) > 500,
+          green(shown.sent[0][0]))
+    r = question("writing", ("[NEED_SCREEN]", "a draft"))
+    until(lambda: len(r.sent) == 2)
+    check(f"{name}: Write never sends an unhidden piece", len(r.sent) == 2 and r.sent[1]
+          and all(green(d) == 0 for d in r.sent[1]), [green(d) for d in r.sent[-1]])
+    near = loop.run_until_complete(sm._closeup_image((70, 107)))
+    check(f"{name}: nor does Act's close-up", near is not None and green(bytes(near)) == 0)
+    where = loop.run_until_complete(sm._capture_target_window(NOTES))
+    check(f"{name}: nor Write's where-to-type look", where and all(green(bytes(w.image_data)) == 0 for w in where))
+
+    sm.clear_memory()
+    check(f"{name}: clear memory forgets unhidden pieces and drops the list", not sm._unhidden and listed() == 0)
+    r = question()
+    check(f"{name}: so they go out black again", black(r) and black(r, 40, 300))
+    ov.dismiss(); spin(0.1)
+    check(f"{name}: closing the answer drops the pieces", listed() == 0 and not buttons())
+
+    # --- private: never listed, and a remembered piece that turns private stays black
+    r = question(); unhide_first_two()
+    LINES[:] = [("password hunter2", 40, 100, 40), ("password hunter3", 40, 300, 40)]
+    r = question()
+    check(f"{name}: private lines are black and never listed, even when remembered",
+          black(r) and black(r, 40, 300) and listed() == 0, listed())
     LINES[:] = UNSURE
-
-    st.UNSURE_WAIT_S = 0.3
-    r = fresh(); ask("what is on my screen"); until(asked); spin(0.8)
-    check(f"{name}: no answer in time: nothing is sent, and the bubble says so",
-          r.sent == [] and not asked() and bubble_text() == st.NOTHING_SENT and sm._state == st.CompanionState.IDLE,
-          (r.sent and "sent", bubble_text(), sm._state))
-    st.UNSURE_WAIT_S = 60.0
+    sm._unhidden.clear()
 
     LINES[:] = [("hello there", 40, 100, 95)]
-    r = fresh(); ask("what is on my screen")
-    check(f"{name}: nothing unsure, no question", until(lambda: r.sent) and not asked())
-    LINES[:] = [("blur gr %d" % i, 40, 60 + 80 * i, 40) for i in range(8)]
-    r = fresh(); ask("what is on my screen"); until(asked)
-    check(f"{name}: five rows at most", len(ov._bubble.offer_numbers()) == 5)
-    press("Keep all hidden"); until(lambda: r.sent)
+    question()
+    check(f"{name}: nothing hidden for being unsure, no button", listed() == 0)
     LINES[:] = UNSURE
 
-    # --- spoken: the picture was taken on release; asked before it is sent
+    # --- spoken
+    question(); unhide_first_two()
     r = fresh()
     async def spoken():
-        with sm._asking():
+        with sm._with_unhidden():
             screens = await asyncio.to_thread(st.cleared_screens, 1)
         parsed = st.parse_spoken_prefixes("what is on my screen")
         parsed = st.replace(parsed, question=st.gate.user_words(parsed.question))
         await sm._run_vision(parsed, 1, None, voice=st.VoiceQuestion("what is on my screen", parsed, screens))
     sm._current_task = loop.create_task(spoken())
-    check(f"{name}: a spoken question asks too", until(asked) and r.sent == [])
-    press("Keep all hidden")
-    check(f"{name}: and then sends", until(lambda: r.sent))
+    until(lambda: r.sent and sm._current_task.done())
+    check(f"{name}: a spoken question sends the unhidden pieces and lists them",
+          seen(r) and seen(r, 40, 300) and listed() == 2)
 
-    # --- Write: the draft needs the screen
-    r = fresh("writing", ("[NEED_SCREEN]", "a draft"))
-    ask("reply to this")
-    check(f"{name}: Write asks before the picture goes", until(asked) and r.sent == [[]], r.sent and len(r.sent))
-    sm.escape_pressed(); spin(0.3)
-    check(f"{name}: Write, Esc: the picture is never sent", r.sent == [[]] and not asked())
-
-# --- Write and the background handoff
-from types import SimpleNamespace
-r = fresh("writing")
-got = loop.run_until_complete(sm._capture_for_writing(NOTES, may_ask=lambda: False))
-check("a background task is never asked: it gets the blacked picture", len(got) == 1 and not asked()
-      and dark(pictures([got[0].data])[0], 100) > 0.95)
-marks = []
-sm._job = SimpleNamespace(clock=SimpleNamespace(pause=lambda: marks.append("pause"), resume=lambda: marks.append("resume")))
-sm._current_task = task = loop.create_task(sm._capture_for_writing(NOTES))
-check("the question is up", until(asked))
-check("the handoff clock stands still while it is", marks == ["pause"], marks)
-press("Keep all hidden"); until(task.done)
-check("and runs again after the answer", marks == ["pause", "resume"], marks)
-sm._job = None
-
-check("no screen text from the made-up lines is in the log", not logged("blur gr") and not logged("4410"))
+check("no screen text from the made-up lines is in the log", not logged("blur gr") and not logged("4410")
+      and not logged("hunter"))
 finish()

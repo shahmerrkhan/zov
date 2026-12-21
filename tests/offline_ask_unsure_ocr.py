@@ -27,7 +27,7 @@ def region(*rows):
     return O.check_region(Image.new("RGB", SIZE, "white"), time.monotonic() + 30, picture=True)
 
 def reasons(r):
-    return [why for _, why in r.asks]
+    return [a[1] for a in r.asks]
 
 r = region(("blur gr xq", 40, 100, 40))
 check("an unreadable line is offered", reasons(r) == [O.ASK_FAINT] and r.asks[0][0] in r.boxes, r)
@@ -55,11 +55,11 @@ check("an unsure spot far from the card is still offered", reasons(r) == [O.ASK_
 lines(("blur gr xq", 40, 100, 40), ("zzz qq vv", 40, 400, 40))
 image = Image.effect_noise(SIZE, 60).convert("RGB")
 p = O.check_picture(image)
-check("picture: both spots offered", len(p.asks) == 2 and all(m is None for _, m, _ in p.asks), p.asks)
-check("picture: offered spots are blacked", all(set(p.image.crop(b).getdata()) == {(0, 0, 0)} for b, _, _ in p.asks))
+check("picture: both spots offered", len(p.asks) == 2 and all(a[1] is None for a in p.asks), p.asks)
+check("picture: offered spots are blacked", all(set(p.image.crop(b).getdata()) == {(0, 0, 0)} for b, *_ in p.asks))
 hint = (30, 90, 40, 20)
 q = O.check_picture(image, (hint,))
-check("picture: a spot touching a private field's box is not offered", [b[1] > 300 for b, _, _ in q.asks] == [True], q.asks)
+check("picture: a spot touching a private field's box is not offered", [a[0][1] > 300 for a in q.asks] == [True], q.asks)
 check("picture: its pixels are the hidden ones plus that field",
       q.spots == p.spots + 1 and set(q.image.crop((30, 90, 70, 110)).getdata()) == {(0, 0, 0)})
 
@@ -75,12 +75,12 @@ def screen(look, *regions):
     O.clear_cache()
     return O.check_screen(image, look)
 
-spot = ((100, 100, 200, 30), O.ASK_FAINT)
+spot = ((100, 100, 200, 30), O.ASK_FAINT, (106, 106, 188, 18))
 unsure = O.Region(boxes=(spot[0],), rules=("unreadable spot",), asks=(spot,))
 one = C.Look(verdicts=(verdict(1, (0, 0, *SIZE)),))
 s = screen(one, unsure)
 check("old look: offered, with the mask it painted",
-      [(b, m.size, why) for b, m, why in s.asks] == [((100, 100, 300, 130), (200, 30), O.ASK_FAINT)], s.asks)
+      [(a[0], a[1].size, a[2]) for a in s.asks] == [((100, 100, 300, 130), (200, 30), O.ASK_FAINT)], s.asks)
 check("old look: a whole hidden window offers nothing",
       not screen(one, O.Region(boxes=(spot[0],), strong="password dots", asks=(spot,))).asks)
 covered = C.Look(verdicts=(verdict(1, (0, 0, *SIZE)), verdict(2, (305, 90, 100, 60), C.PRIVATE)))

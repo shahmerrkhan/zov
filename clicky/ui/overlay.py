@@ -862,7 +862,7 @@ class Overlay(QObject):
     clear_memory_requested = pyqtSignal()  # the input bar's "clear memory" button
     bubble_link_clicked = pyqtSignal(str)
     bubble_reply_clicked = pyqtSignal(str)  # a quick-reply button in the bubble
-    bubble_offers_answered = pyqtSignal(object)  # which hidden parts the user chose to send (a set)
+    bubble_unhide_toggled = pyqtSignal(bytes, bool)  # "Unhide" / "Hide again" on a hidden piece
 
     def __init__(self) -> None:
         super().__init__()
@@ -901,7 +901,7 @@ class Overlay(QObject):
         self._pill.close_requested.connect(self.dismiss)
         self._bubble.link_clicked.connect(self.bubble_link_clicked.emit)
         self._bubble.reply_clicked.connect(self.bubble_reply_clicked.emit)
-        self._bubble.offers_answered.connect(self.bubble_offers_answered.emit)
+        self._bubble.unhide_toggled.connect(self.bubble_unhide_toggled.emit)
         self._area_selector.area_selected.connect(self._on_area_selected)
         self._area_selector.cancelled.connect(self._on_area_selection_cancelled)
 
@@ -1055,10 +1055,9 @@ class Overlay(QObject):
         self._note_change(list(labels) != self._bubble.reply_buttons())
         self._bubble.set_reply_buttons(labels)
 
-    def set_bubble_offers(self, rows: list, more: int = 0) -> None:
-        """The hidden parts the user may approve (an empty list removes them and their previews)."""
-        self._note_change(bool(rows))
-        self._bubble.set_offers(rows, more)
+    def set_bubble_hidden(self, rows: list) -> None:
+        """What the answer's picture had hidden for being unsure (an empty list removes it all)."""
+        self._bubble.set_hidden(rows)
 
     def bubble_replies(self) -> list[str]:
         return self._bubble.reply_buttons()
@@ -1107,6 +1106,7 @@ class Overlay(QObject):
         self._hidden_by_user = False
         self._pill.hide()
         self._pill.set_dot(False)
+        self._bubble.set_hidden([])  # closing the answer drops its hidden pieces
         self._bubble.roll_up()
         self._listening.hide()
         self._area_selector.hide()
