@@ -549,6 +549,9 @@ class Region:
     text_px: int = 0  # area of all the lines found, and of bands that weren't read
     strong_boxes: tuple[tuple[int, int, int, int], ...] = ()  # the blocks of the strong findings, padded and cut to their cell
     unboxed: int = 0  # strong findings that have no box (a picture check then sends nothing)
+    # Spots blacked only for being unsure that touch nothing blacked for a clear reason: (box, why). They are
+    # in `boxes` too. Positions and a fixed phrase, never text.
+    asks: tuple[tuple[tuple[int, int, int, int], str], ...] = ()
 
 
 def _clamped(box: tuple[int, int, int, int], size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -1180,6 +1183,38 @@ def _lowered(lines: list[_Line], rules: _Rules) -> bool:
     return sum(f" {marker} " in text for marker in rules.markers) >= rules.needed
 
 
+# Why a spot may be offered to the user ("Send it" / "Keep hidden"): the only three ways of hiding that mean
+# "not sure". Everything else that blacks is final.
+ASK_FAINT = "too faint to read"
+ASK_NUMBER = "long number it can't check"
+ASK_UNSURE = "not sure what it says"
+
+
+def _touches(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    """Do two (x, y, width, height) boxes overlap or touch? An empty box touches nothing."""
+    if min(a[2], a[3], b[2], b[3]) <= 0:
+        return False
+    return a[0] <= b[0] + b[2] and b[0] <= a[0] + a[2] and a[1] <= b[1] + b[3] and b[1] <= a[1] + a[3]
+
+
+def _may_ask(line: _Line, rules: _Rules) -> bool:
+    """May this unsure line's spot be offered? Not when its own text already looks like something private:
+    a number pattern, a listed word (or one a letter off), or a row of dots. Only removes offers."""
+    text = line.text
+    return not (patterns.find(text) or word_lists.privacy_hits(text) or _near_miss(text) or rules.dots.search(text))
+
+
+def _near_sensitive(rows: list[list[_Line]], rules: _Rules) -> set[int]:
+    """The lines (by id) within `rules.lines` rows of a sensitive label or a row of dots, however badly
+    either was read: no offer for them."""
+    out: set[int] = set()
+    for i, row in enumerate(rows):
+        if any(rules.dots.search(li.text) or {c for c, _ in word_lists.privacy_hits(li.text)} & rules.strong
+               for li in row):
+            out.update(id(li) for near in rows[max(0, i - rules.lines):i + rules.lines + 1] for li in near)
+    return out
+
+
 def _log_rules(by_rule: dict[str, list[int]], text_px: int = 0) -> None:
     """One numbers-only line: for each rule that blacked something, how many spots and how many pixels
     (and the text area they are measured against). It says which rule moved the hidden share."""
@@ -1277,8 +1312,11 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
             black_block(line, "listed number")
             listed.add(id(line))
 
+    soft: dict[int, tuple[_Line, str]] = {}  # index in `boxes` → (line, why): blacked only for being unsure
+
     def black_alone(line: _Line, rule: str) -> None:
         x, y, w, h = line.box
+        soft[len(boxes)] = (line, ASK_NUMBER if rule == "unclear number" else ASK_UNSURE)
         boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
         used.add(rule)
         tally(rule, boxes[-1])
@@ -1306,6 +1344,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
                     li.box for row in rows[max(0, i - 1):i + 1] for li in row])
             if line.unread:  # only itself, whatever is near it
                 x, y, w, h = line.box
+                soft[len(boxes)] = (line, ASK_FAINT)
                 boxes.append((x - MARGIN_PX, y - MARGIN_PX, w + 2 * MARGIN_PX, h + 2 * MARGIN_PX))
                 used.add("unreadable spot")
                 tally("unreadable spot", boxes[-1])
@@ -1348,9 +1387,14 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
                 black_block(line, "listed number")
     area = sum(li.box[2] * li.box[3] for li in lines)
     _log_rules(by_rule, area)
+    near = _near_sensitive(rows, rules)
+    offered = {i for i, (line, _) in soft.items() if id(line) not in near and _may_ask(line, rules)}
+    clear = [box for i, box in enumerate(boxes) if i not in offered] + strong_boxes
+    asks = tuple(dict.fromkeys(
+        (boxes[i], soft[i][1]) for i in sorted(offered) if not any(_touches(boxes[i], other) for other in clear)))
     return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)), len(lines),
                   len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px,
-                  tuple(dict.fromkeys(strong_boxes)), unboxed[0])
+                  tuple(dict.fromkeys(strong_boxes)), unboxed[0], asks)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1497,6 +1541,8 @@ class Screen:
     spots: int = 0  # how many blackout boxes this check painted (a whole window counts as one); for the log
     unclear: bool = False  # something was blacked because the text wasn't clear enough to be sure
     other: bool = False  # something was blacked for another reason (a private phrase or number, a window)
+    # Unsure spots the user may be asked about: (ltrb box in the image, mask of the pixels it blacked, why).
+    asks: tuple = field(default=(), repr=False, compare=False)
 
 
 def _visible(look: check.Look, index: int, size: tuple[int, int]) -> Image.Image:
@@ -1578,6 +1624,15 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
     seen = {"lines": 0, "unsure": 0, "hidden": 0, "text": 0, "unclear": False, "other": False}
     job = current_job()
     own = tuple((x - look.origin[0], y - look.origin[1], w, h) for x, y, w, h in look.own_boxes)  # image coords
+    offers: list[tuple[tuple[int, int, int, int], Image.Image, str]] = []  # (x, y, w, h), painted mask, why
+    # Blacked for a clear reason, by the window check (private and unchecked windows, private controls) and,
+    # below, by this check. An offer that touches one is dropped.
+    clear: list[tuple[int, int, int, int]] = []
+    for v in look.verdicts if not look.all_black else ():
+        if mask.blacked(v):
+            left, top, right, bottom = mask._black_box(v, image.size, look.origin)
+            clear.append((left, top, right - left, bottom - top))
+        clear.extend((a, b, c - a, d - b) for a, b, c, d in mask._control_rects(v, look.origin))
     for index in reversed(range(len(look.verdicts))):
         if job is not None:
             if job.cancelled.is_set():
@@ -1627,18 +1682,26 @@ def _check_windows(image: Image.Image, look: check.Look, deadline: float, out: I
         if found.rules and not why:
             logger.info("privacy: ocr: parts of a window blacked: %s", ", ".join(found.rules))
         spots = [(0, 0, *part.size)] if why else list(found.boxes)
+        reasons = {} if why else dict(found.asks)
         for x, y, w, h in spots:
             box = (max(0, x), max(0, y), min(part.width, x + w), min(part.height, y + h))
             if box[2] > box[0] and box[3] > box[1]:
                 out.paste(mask.BLACK, (area[0] + box[0], area[1] + box[1]), part.crop(box).convert("1"))
                 blacked = True
                 painted_spots += 1
+                placed = (area[0] + box[0], area[1] + box[1], box[2] - box[0], box[3] - box[1])
+                if (x, y, w, h) in reasons:
+                    offers.append((placed, part.crop(box), reasons[(x, y, w, h)]))
+                else:
+                    clear.append(placed)
         if why:
             private[v.frame_id] = why
     logger.info("privacy: %socr lines: %d read, %d not sure, %.1f%% of the text area hidden",
                 "early " if job is not None else "", seen["lines"], seen["unsure"],
                 100.0 * seen["hidden"] / seen["text"] if seen["text"] else 0.0)
-    return Screen(out, private, frozenset(unseen), blacked, painted_spots, seen["unclear"], seen["other"])
+    asks = tuple(((x, y, x + w, y + h), painted, why) for (x, y, w, h), painted, why in offers
+                 if not any(_touches((x, y, w, h), other) for other in clear))
+    return Screen(out, private, frozenset(unseen), blacked, painted_spots, seen["unclear"], seen["other"], asks)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1656,6 +1719,8 @@ class Picture:
     # Where strong findings were blacked (x, y, w, h). LOCAL ONLY: for the typing check. Never in a prompt,
     # a payload, a reason, a note or a log (a count at most), and never in the repr.
     strong_boxes: tuple = field(default=(), repr=False, compare=False)
+    # Unsure spots the user may be asked about: (ltrb box, None: the whole box was blacked, why).
+    asks: tuple = field(default=(), repr=False, compare=False)
 
 
 def _failed_picture(size: tuple[int, int], reason: str) -> Picture:
@@ -1772,6 +1837,13 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
     if unboxed:
         logger.info("privacy: picture ocr: %d strong finding(s) without a box, nothing is sent", unboxed)
         return _failed_picture(rgb.size, "strong finding without a box")
+    offered = dict(region.asks)
+    clear = [box for box in [*spots, *extra_boxes] if box not in offered]
+    asks = []
+    for (x, y, w, h), why in region.asks:
+        left, top, right, bottom = _clamped((x, y, x + w, y + h), rgb.size)
+        if right > left and bottom > top and not any(_touches((x, y, w, h), other) for other in clear):
+            asks.append(((left, top, right, bottom), None, why))
     out = rgb.copy()
     draw = ImageDraw.Draw(out)
     painted = 0
@@ -1783,4 +1855,4 @@ def check_picture(image: Image.Image, extra_boxes: tuple = (), deadline: float |
     logger.info("privacy: picture ocr: %d spot(s) blacked, strong %s, %d cell(s) (%d read, %d reused), %.2f s",
                 painted, "yes" if region.strong else "no", stats.get("total", 0), stats.get("read", 0),
                 stats.get("reused", 0), time.monotonic() - began)
-    return Picture(out, True, tuple(dict.fromkeys(reasons)), painted, tuple(strong_spots))
+    return Picture(out, True, tuple(dict.fromkeys(reasons)), painted, tuple(strong_spots), tuple(asks))
