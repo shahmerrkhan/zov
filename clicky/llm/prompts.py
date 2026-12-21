@@ -102,6 +102,36 @@ in the solution and fix shapes, and in any answer with math, write each equation
 offering a next step: when a useful next step exists (a fix to try, a lookup such as a constant's real value, a related check), end the text with one short sentence offering it (a statement such as "i can look up the exact value if you want."), and put [OFFER:a short web search query for it] right before the pointing tag. never claim you searched: the app only searches after the user says yes. leave the offer out when nothing useful is left. the pointing tag still goes last of all.
 """
 
+# Added to the system message for Groq only (providers/groq.py), after the answer shapes: Gemini follows the
+# shapes' wording as it is, Groq's models need the layout spelled out.
+GROQ_FORMAT_PROMPT = """
+
+hard format rules. they apply to the solution and fix shapes and to every answer with math. follow every one of them, every time. they do not change which shape you pick or the tags described above.
+1. every equation, variable, and number with a unit goes inside single dollar signs, even tiny ones: $x$, $t^2$, $v = 3$. never write math as plain text such as t^2, t², sqrt(x) or 3/4 outside dollars.
+2. the only math delimiter is the single dollar sign. never use \\( \\), \\[ \\] or $$. never use \\boxed, \\implies, \\begin, \\end or aligned. never put math in backticks.
+3. each step is one or two plain sentences saying what we are doing and why, then that step's equation alone on its own line, then an empty line. never two steps in one paragraph, never an equation without a sentence before it.
+4. one equation per line. an equation never continues onto a second line.
+5. the final answer with its unit is on its own last line of the text.
+6. no markdown: no headings, no bold, no bullets, no numbered lists.
+if the user asked for a short answer, use fewer steps, but keep rules 1, 2, 4 and 6.
+
+copy this layout exactly (the problem is only an example, never reuse its numbers):
+[SHAPE:solution]
+first, write down how the height depends on time, so we know what we are working with.
+$h(t) = 20t - 5t^2$
+
+next, the ball is at its highest when it stops rising, so take the derivative and set it to zero.
+$h'(t) = 20 - 10t = 0$
+
+now solve that for the time.
+$t = 2\\,\\mathrm{s}$
+
+then put that time back into the height.
+$h(2) = 20(2) - 5(2)^2 = 20\\,\\mathrm{m}$
+
+the greatest height is $20\\,\\mathrm{m}$.
+"""
+
 OVERRIDE_SHORT_LINE = """
 
 the user asked for a short answer in their own words. this beats the answer shape above: keep it to a few lines at most, and still correct.

@@ -21,6 +21,9 @@ router's first-word timer works as it does for Gemini. A chunk with no content (
 usage chunk, a reasoning-only delta) is not a first word. Only `delta.content` is ever read: gpt-oss
 reasoning text never reaches the bubble.
 
+Vision answers with the answer shapes get `GROQ_FORMAT_PROMPT` appended to the system message, and their text is
+passed through `tidy_math`. Other requests (Write drafts, checks) go and come back unchanged.
+
 Errors: an HTTP error or an SSE error event is raised as `httpx.HTTPStatusError` carrying the real status, the
 headers (for `retry-after`) and the body, so `providers/errors.classify` sorts it into the shared kinds. The
 key is held only in the request header, never in a log line, message or repr. Nothing here logs request,
@@ -32,13 +35,16 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
+from ...config import settings
 from ...privacy import gate
 from ..gemini import GeminiReply, UnsealedRequest, types
+from ..prompts import ANSWER_SHAPE_PROMPT, GROQ_FORMAT_PROMPT
 from . import base, errors
 
 logger = logging.getLogger(__name__)
@@ -80,6 +86,87 @@ def _require_sealed(request: Any, system_prompt: object) -> None:
         raise UnsealedRequest("groq: the request wasn't sealed by the provider door")
 
 
+def _shaped(system: str) -> bool:
+    """A Vision answer with the answer shapes: the only requests that get Groq's format rules."""
+    return ANSWER_SHAPE_PROMPT in system
+
+
+# Qwen drifts from the "$...$ only" rule; these forms would show as typed text, so they are rewritten.
+_CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.DOTALL)
+_BRACKETS = re.compile(r"\\\[(.+?)\\\]|\\\((.+?)\\\)|\$\$(.+?)\$\$", re.DOTALL)
+_OPEN = re.compile(r"(?:\\\[|^[ \t]*\$\$)[ \t]*(?:\n|\Z)", re.MULTILINE)  # a display block still being written
+_LOOKS_MATH = re.compile(r"[\\^_=+*/<>0-9-]|^\s*[A-Za-z]\s*$")
+_DOLLARS = re.compile(r"(\$[^$\n]+\$)")
+
+
+def _one_line(body: str) -> str:
+    return " ".join(line.strip() for line in body.split("\n") if line.strip())
+
+
+def _delimited(match: re.Match[str]) -> str:
+    square, round_, dollars = match.groups()
+    if dollars is not None:
+        return f"${_one_line(dollars)}$" if "\n" in dollars else match.group(0)  # one line already draws
+    body = _one_line(square if square is not None else round_)
+    return f"${body}$" if body and "$" not in body and _LOOKS_MATH.search(body) else match.group(0)
+
+
+def _unboxed(text: str, wrap: bool) -> str:
+    """`\\boxed{X}` as X (as $X$ when `wrap`: it stood outside dollars). An unclosed one is left."""
+    at = text.find("\\boxed{")
+    while at >= 0:
+        start, depth = at + len("\\boxed{"), 1
+        for end in range(start, len(text)):
+            depth += (text[end] == "{") - (text[end] == "}")
+            if not depth:
+                body = text[start:end]
+                text = text[:at] + (f"${body}$" if wrap else body) + text[end + 1 :]
+                break
+        else:
+            return text
+        at = text.find("\\boxed{")
+    return text
+
+
+def _tidy_prose(text: str, final: bool) -> str:
+    text = _BRACKETS.sub(_delimited, text)
+    if not final:
+        opened = _OPEN.search(text)
+        if opened:  # shown as readable math until it closes, never as a bare \[ or $$
+            body = _one_line(text[opened.end() :])
+            text = text[: opened.start()] + ("$" + body if body else "")
+    parts = _DOLLARS.split(text)
+    for i, part in enumerate(parts):
+        if i % 2:
+            parts[i] = re.sub(r"\\implies(?![A-Za-z])", r"\\Rightarrow", _unboxed(part, wrap=False))
+        else:
+            parts[i] = _unboxed(part, wrap=True)
+    return "".join(parts)
+
+
+def tidy_math(text: str, final: bool = True) -> str:
+    """The reply with its math in the one form the bubble draws. `text` is the whole reply so far. Code (backticks
+    and the fix's now: / change to: lines) is never touched."""
+    keep = tuple(w.strip().lower() for w in str(settings.math_keep_prefixes).split(",") if w.strip())
+    out: list[str] = []
+    prose: list[str] = []
+
+    def flush() -> None:
+        if prose:
+            pieces = _CODE.split("".join(prose))
+            out.extend(p if i % 2 else _tidy_prose(p, final) for i, p in enumerate(pieces))
+            prose.clear()
+
+    for line in text.splitlines(keepends=True):
+        if line.strip().lower().startswith(keep):
+            flush()
+            out.append(line)
+        else:
+            prose.append(line)
+    flush()
+    return "".join(out)
+
+
 def _image_part(data: bytes) -> dict[str, Any]:
     url = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")  # a ClearedImage is a JPEG
     return {"type": "image_url", "image_url": {"url": url}}
@@ -105,6 +192,8 @@ def build_messages(request: Any, system_prompt: object, allow_images: bool = Fal
     messages: list[dict[str, Any]] = []
     system = _plain(system_prompt) if system_prompt is not None else ""
     if system:
+        if _shaped(system):
+            system += GROQ_FORMAT_PROMPT
         messages.append({"role": "system", "content": system})
     for turn in request.history:
         messages.append({"role": "user", "content": _plain(turn.user_text)})
@@ -214,6 +303,8 @@ class GroqClient:
         body = build_body(request, system_prompt, model, thinking_level, self._max_tokens, stream=True,
                           allow_images=allow_images, picture=picture)
         reply = GeminiReply(point_y_scale=scale, max_output_tokens=body["max_completion_tokens"])
+        tidy = _shaped(_plain(system_prompt) if system_prompt is not None else "")
+        raw = ""
         async with self._http.stream("POST", self._url("/chat/completions"), json=body,
                                      headers=self._headers) as response:
             if response.status_code >= 400:
@@ -241,13 +332,16 @@ class GroqClient:
                 finish = _FINISH.get(choice.get("finish_reason") or "")
                 changed = False
                 if isinstance(piece, str) and piece:
-                    reply.text += piece
+                    raw += piece
+                    reply.text = tidy_math(raw, final=False) if tidy else raw
                     changed = True
                 if finish is not None:
                     reply.finish_reason = finish
                     changed = True
                 if changed:
                     yield reply
+        if tidy:
+            reply.text = tidy_math(raw)
         yield reply
 
     async def generate_text(self, request: Any, system_prompt: Any, model: str, thinking_level: str,
