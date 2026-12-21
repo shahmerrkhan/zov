@@ -148,5 +148,20 @@ for one in (False, True):
     sm.escape_pressed(); spin(0.3)
     check(f"{name}: Write, Esc: the picture is never sent", r.sent == [[]] and not asked())
 
+# --- Write and the background handoff
+from types import SimpleNamespace
+r = fresh("writing")
+got = loop.run_until_complete(sm._capture_for_writing(NOTES, may_ask=lambda: False))
+check("a background task is never asked: it gets the blacked picture", len(got) == 1 and not asked()
+      and dark(pictures([got[0].data])[0], 100) > 0.95)
+marks = []
+sm._job = SimpleNamespace(clock=SimpleNamespace(pause=lambda: marks.append("pause"), resume=lambda: marks.append("resume")))
+sm._current_task = task = loop.create_task(sm._capture_for_writing(NOTES))
+check("the question is up", until(asked))
+check("the handoff clock stands still while it is", marks == ["pause"], marks)
+press("Keep all hidden"); until(task.done)
+check("and runs again after the answer", marks == ["pause", "resume"], marks)
+sm._job = None
+
 check("no screen text from the made-up lines is in the log", not logged("blur gr") and not logged("4410"))
 finish()
