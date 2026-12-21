@@ -5,7 +5,7 @@ import html
 import re
 
 from PyQt6.QtCore import QEasingCurve, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPixmap
+from PyQt6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -104,6 +104,9 @@ def _picture_tag(picture, width: int) -> str:
         w, h = width, max(1, round(h * width / w))
     src = "data:image/png;base64," + base64.b64encode(picture.png).decode("ascii")
     return f'<img src="{src}" width="{w}" height="{h}" style="vertical-align:middle">'
+
+
+OFFER_MAX_HEIGHT = 72  # a hidden part's preview, at most this tall
 
 
 def max_text_height() -> int:
@@ -285,6 +288,7 @@ class ResponseBubble(QWidget):
     hide_requested = pyqtSignal()  # "–": roll the bubble out of the way (the answer keeps going)
     link_clicked = pyqtSignal(str)
     reply_clicked = pyqtSignal(str)  # a quick-reply button: its text is the user's answer
+    offers_answered = pyqtSignal(object)  # the numbers of the hidden parts the user chose to send (a set)
     rolled_up = pyqtSignal()  # a roll-up ended: the bubble is hidden now
 
     MODE_LABELS = {"vision": "Vision", "code": "Code", "writing": "Write"}
@@ -434,6 +438,17 @@ class ResponseBubble(QWidget):
         self._reply_labels: list[str] = []
         self._replies.hide()
         column.addWidget(self._replies)
+
+        # --- hidden parts the user may approve (set_offers): a preview, why, "Send it" / "Keep hidden".
+        # The previews exist only in these widgets. The buttons never take focus. ----------------
+        self._offers = QWidget(self._card)
+        self._offer_column = QVBoxLayout(self._offers)
+        self._offer_column.setContentsMargins(0, 0, 0, 0)
+        self._offer_column.setSpacing(8)
+        self._offer_numbers: list[int] = []
+        self._offer_choices: dict[int, bool] = {}
+        self._offers.hide()
+        column.addWidget(self._offers)
 
         # Footer under the answer: search sources, search/model notes,
         # and the usage estimates. Rich text so links are clickable;
@@ -831,6 +846,85 @@ class ResponseBubble(QWidget):
 
     def reply_buttons(self) -> list[str]:
         return list(self._reply_labels)
+
+    def set_offers(self, rows: list, more: int = 0) -> None:
+        """One row per hidden part the user may approve: (number, why, preview image). `more`: how many
+        others stay hidden without a row. An empty list removes everything, previews included. Once every
+        row is answered, or on "Keep all hidden", `offers_answered` gives the numbers to send."""
+        while self._offer_column.count():
+            widget = self._offer_column.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)  # gone now, not at the next loop turn: it holds screen pixels
+                widget.deleteLater()
+        self._offer_numbers, self._offer_choices = [number for number, _, _ in rows], {}
+        if not rows and not self._rolling:
+            self._still.set_picture(QPixmap())  # the roll's snapshot may hold the previews too
+        for number, why, preview in rows:
+            self._offer_column.addWidget(self._offer_row(number, why, preview))
+        if rows:
+            if more > 0:
+                left = QLabel(f"{more} more stay hidden")
+                left.setObjectName("saidLine")
+                self._offer_column.addWidget(left)
+            keep = self._offer_button("Keep all hidden")
+            keep.clicked.connect(lambda _checked=False: self._offers_done(set()))
+            self._offer_column.addWidget(keep, 0, Qt.AlignmentFlag.AlignLeft)
+        self._offers.setVisible(bool(rows))
+        self._refit()
+
+    def offer_numbers(self) -> list[int]:
+        return list(self._offer_numbers)
+
+    def _offer_button(self, text: str) -> QPushButton:
+        button = QPushButton(text)
+        button.setObjectName("replyButton")
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        return button
+
+    def _offer_row(self, number: int, why: str, preview) -> QWidget:
+        row = QWidget()
+        column = QVBoxLayout(row)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        rgb = preview.convert("RGB")
+        picture = QPixmap.fromImage(QImage(rgb.tobytes(), rgb.width, rgb.height, 3 * rgb.width,
+                                           QImage.Format.Format_RGB888).copy())
+        # Small text is shown twice its size; a big part is shrunk to fit.
+        scale = min(2.0, wrap_width() / max(1, picture.width()), OFFER_MAX_HEIGHT / max(1, picture.height()))
+        if scale != 1.0:
+            picture = picture.scaled(max(1, int(picture.width() * scale)), max(1, int(picture.height() * scale)),
+                                     Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        shown = QLabel()
+        shown.setPixmap(picture)
+        column.addWidget(shown, 0, Qt.AlignmentFlag.AlignLeft)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        label = QLabel(why)
+        label.setObjectName("saidLine")
+        line.addWidget(label, 1)
+        send, keep = self._offer_button("Send it"), self._offer_button("Keep hidden")
+
+        def answer(chosen: bool) -> None:
+            self._offer_choices[number] = chosen
+            send.setEnabled(False)
+            keep.setEnabled(False)
+            label.setText(f"{why}: {'will be sent' if chosen else 'stays hidden'}")
+            if len(self._offer_choices) == len(self._offer_numbers):
+                self._offers_done({n for n, yes in self._offer_choices.items() if yes})
+
+        send.clicked.connect(lambda _checked=False: answer(True))
+        keep.clicked.connect(lambda _checked=False: answer(False))
+        line.addWidget(send)
+        line.addWidget(keep)
+        column.addLayout(line)
+        return row
+
+    def _offers_done(self, chosen: set) -> None:
+        if self._offer_numbers:
+            self._offer_numbers = []  # answered once
+            self.offers_answered.emit(chosen)
 
     def show_at_top_centre(self, area: QRect) -> None:
         """Roll it down at the top centre of `area` (a screen's usable area, global coordinates).

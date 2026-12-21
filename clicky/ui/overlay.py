@@ -862,6 +862,7 @@ class Overlay(QObject):
     clear_memory_requested = pyqtSignal()  # the input bar's "clear memory" button
     bubble_link_clicked = pyqtSignal(str)
     bubble_reply_clicked = pyqtSignal(str)  # a quick-reply button in the bubble
+    bubble_offers_answered = pyqtSignal(object)  # which hidden parts the user chose to send (a set)
 
     def __init__(self) -> None:
         super().__init__()
@@ -900,6 +901,7 @@ class Overlay(QObject):
         self._pill.close_requested.connect(self.dismiss)
         self._bubble.link_clicked.connect(self.bubble_link_clicked.emit)
         self._bubble.reply_clicked.connect(self.bubble_reply_clicked.emit)
+        self._bubble.offers_answered.connect(self.bubble_offers_answered.emit)
         self._area_selector.area_selected.connect(self._on_area_selected)
         self._area_selector.cancelled.connect(self._on_area_selection_cancelled)
 
@@ -1052,6 +1054,11 @@ class Overlay(QObject):
         """Quick-reply buttons in the bubble (an empty list removes them)."""
         self._note_change(list(labels) != self._bubble.reply_buttons())
         self._bubble.set_reply_buttons(labels)
+
+    def set_bubble_offers(self, rows: list, more: int = 0) -> None:
+        """The hidden parts the user may approve (an empty list removes them and their previews)."""
+        self._note_change(bool(rows))
+        self._bubble.set_offers(rows, more)
 
     def bubble_replies(self) -> list[str]:
         return self._bubble.reply_buttons()

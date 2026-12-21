@@ -217,9 +217,17 @@ class VoiceQuestion:
     note: str | None = None  # why listening stopped, when a safety net stopped it
 
 
+# Hidden parts the user may approve (privacy: spots hidden only because the check wasn't sure).
+UNSURE_ROWS = 5  # at most this many rows; the rest stay hidden
+UNSURE_WAIT_S = 60.0  # no answer by then: nothing is sent
+UNSURE_QUESTION = "Some parts were hidden because Zov isn't sure. Send them? Esc cancels."
+NOTHING_SENT = "No answer, so nothing was sent."
+
+
 @dataclass
 class _Waiting:
-    """Clicky is waiting for the user: to click the box(es) ("box") or to give their name ("name")."""
+    """Clicky is waiting for the user: to click the box(es) ("box"), to give their name ("name"), or to
+    say which hidden parts may be sent ("unsure")."""
 
     kind: str
     replies: asyncio.Queue  # what the user sends meanwhile (input box or Fn+F5)
@@ -395,6 +403,8 @@ class CompanionStateMachine(QObject):
         overlay.speak_changed.connect(self.set_speak_on)
         overlay.bubble_link_clicked.connect(self._on_bubble_link_clicked)
         overlay.bubble_reply_clicked.connect(self._on_reply_clicked)
+        overlay.bubble_offers_answered.connect(self._on_offers_answered)
+        self._unsure_timed_out = False
         overlay.clear_memory_requested.connect(self.clear_memory)
 
         overlay.apply_agent_mode(
@@ -562,6 +572,9 @@ class CompanionStateMachine(QObject):
 
     def stop_voice(self) -> None:
         """Tray "stop listening / speaking" (also stops a draft being typed)."""
+        if self._waiting is not None and self._waiting.kind == "unsure":
+            self._overlay.dismiss()  # nothing of that request is sent
+            return
         if self._stop_typing():
             return
         if self._voice_busy or self._listener is not None or self._is_speaking():
@@ -670,6 +683,68 @@ class CompanionStateMachine(QObject):
         """A quick-reply button in the bubble: its text is the user's answer, exactly as if they
         had typed it. Nothing outside Clicky is pressed."""
         self._on_prompt_submitted(label, None, AskOptions())
+
+    def _on_offers_answered(self, chosen: object) -> None:
+        """"Send it" / "Keep hidden" in the bubble, all rows answered: only a button click gets here."""
+        waiting = self._waiting
+        if waiting is not None and waiting.kind == "unsure":
+            waiting.replies.put_nowait(set(chosen))
+
+    @staticmethod
+    @contextmanager
+    def _asking(on: bool = True):
+        """A screenshot taken inside may keep its unsure spots, because the user will be asked."""
+        token = privacy_capture.ASKING.set(on)
+        try:
+            yield
+        finally:
+            privacy_capture.ASKING.reset(token)
+
+    async def _approved(self, screens, monitors: list | None = None):
+        """`screens` as they may be sent. When parts were hidden only for being unsure, the user is asked
+        first and this returns the same look with the approved parts uncovered (none: as it was). Nothing
+        is sent while it waits; Esc, ×, a new question or no answer cancels the request. `monitors`: ask
+        only about parts on these (what is going to be sent)."""
+        offers = getattr(screens, "offers", None)
+        if offers and monitors is not None:
+            offers = [o for o in offers if any(
+                o[3][0] < m.x + m.width and m.x < o[3][0] + o[3][2]
+                and o[3][1] < m.y + m.height and m.y < o[3][1] + o[3][3] for m in monitors)]
+        if not offers:
+            return screens
+        chosen = await self._ask_unsure(offers)
+        return await asyncio.to_thread(screens.approve, chosen) if chosen else screens
+
+    async def _ask_unsure(self, offers: list) -> set:
+        shown = offers[:UNSURE_ROWS]
+        replies: asyncio.Queue = asyncio.Queue()
+        waiting = _Waiting("unsure", replies, asyncio.current_task())
+        self._waiting = waiting
+        self._overlay.update_bubble_text(UNSURE_QUESTION)
+        self._overlay.bring_back()
+        self._overlay.show_bubble()
+        self._overlay.set_bubble_offers([(number, why, preview) for number, why, preview, _ in shown],
+                                        len(offers) - len(shown))
+        logger.info("unsure: asked about %d hidden part(s), %d more stay hidden", len(shown),
+                    len(offers) - len(shown))
+        try:
+            try:
+                with self._waiting_for_user():
+                    chosen = await asyncio.wait_for(replies.get(), UNSURE_WAIT_S)
+            except TimeoutError:
+                logger.info("unsure: no answer in %.0f s: nothing is sent", UNSURE_WAIT_S)
+                self._unsure_timed_out = True
+                self._overlay.update_bubble_text(NOTHING_SENT)
+                self._finish_question()
+                raise asyncio.CancelledError from None
+        finally:
+            self._overlay.set_bubble_offers([], 0)
+            if self._waiting is waiting:
+                self._waiting = None
+        chosen &= {number for number, _, _, _ in shown}
+        logger.info("unsure: %d of %d approved", len(chosen), len(shown))
+        self._overlay.update_bubble_text("…")
+        return chosen
 
     def _on_prompt_submitted(self, prompt: str, region: QRect | None, options: AskOptions | None = None) -> None:
         options = options or AskOptions()
@@ -890,7 +965,8 @@ class CompanionStateMachine(QObject):
                 try:
                     # The listening pill just closed: let the compositor drop it first.
                     await asyncio.sleep(self._overlay.wait_before_shot_s())
-                    screens = await asyncio.to_thread(cleared_screens, primary_index)
+                    with self._asking():
+                        screens = await asyncio.to_thread(cleared_screens, primary_index)
                 finally:
                     self._overlay.restore_bubble()
             self._set_state(CompanionState.PROCESSING)
@@ -1203,6 +1279,7 @@ class CompanionStateMachine(QObject):
                 logger.info("vision: %d screenshot(s), %d KB, taken in %.2f s", len(screens),
                             sum(len(s.image_data) for s in screens) // 1024, time.monotonic() - shot_started)
             screen_note = getattr(screens, "note", "")
+            screens = await self._approved(screens)  # nothing with the picture goes out before this
 
             if parsed_prompt.search:
                 query = yes_query if yes_query is not None else _said(question)  # D7 at the door
@@ -1327,6 +1404,9 @@ class CompanionStateMachine(QObject):
             self._finish_question()
         except asyncio.CancelledError:
             logger.info("vision task cancelled")
+            if self._unsure_timed_out:
+                self._unsure_timed_out = False
+                self._end_speech(speech, None, error=False)
             raise
         except Exception as exc:
             logger.exception("vision pipeline failed")
@@ -1452,7 +1532,7 @@ class CompanionStateMachine(QObject):
                 answer = await draft_once()
                 if not request.images and model_asks_for_screen(answer.reply.text):
                     show("looking at the window you were in…")
-                    request.images = await self._capture_for_writing(target)
+                    request.images = await self._capture_for_writing(target, may_ask=lambda: not handed)
                     show("…")
                     answer = await draft_once()
                 return answer
@@ -1943,7 +2023,9 @@ class CompanionStateMachine(QObject):
             if queued is not None:
                 asyncio.get_running_loop().call_soon(self._on_prompt_submitted, *queued)
 
-    async def _capture_for_writing(self, target: WritingTarget | None = None) -> list[LabeledImage]:
+    async def _capture_for_writing(
+        self, target: WritingTarget | None = None, may_ask: Callable[[], bool] = lambda: True
+    ) -> list[LabeledImage]:
         """Screenshot for a writing request, with Clicky's own windows hidden.
 
         Only the window the user was in (falls back to the screen under the
@@ -1952,6 +2034,7 @@ class CompanionStateMachine(QObject):
         the bubble then stays hidden.
         """
         target = target or self._writing_target
+        picked_monitor = None
         bar_open = self._overlay.input_visible()
         self._overlay.hide_input()
         self._overlay.hide_bubble()
@@ -1959,17 +2042,23 @@ class CompanionStateMachine(QObject):
             await asyncio.sleep(0.15)  # let the compositor drop Clicky's windows
             target = refresh_target(target) if target else None
             label = gate.fixed(SCREENSHOT_LABEL)
-            if target is not None and target.width > 0 and target.height > 0:
-                shot = await asyncio.to_thread(cleared_region, target.x, target.y, target.width, target.height)
-                return _noted([LabeledImage(data=shot.image_data, label=label)] if shot else [], shot.note)
-            primary_index = _monitor_index_at_cursor()
-            screens = await asyncio.to_thread(cleared_screens, primary_index)
-            picked = [s for s in screens if s.monitor.index == primary_index] or screens[:1]
-            return _noted([LabeledImage(data=s.image_data, label=label) for s in picked], getattr(screens, "note", ""))
+            with self._asking(may_ask()):  # a background task never asks
+                if target is not None and target.width > 0 and target.height > 0:
+                    screens = _one_region(await asyncio.to_thread(
+                        cleared_region, target.x, target.y, target.width, target.height))
+                else:
+                    primary_index = _monitor_index_at_cursor()
+                    screens = await asyncio.to_thread(cleared_screens, primary_index)
+                    picked_monitor = primary_index
         finally:
             if bar_open:
                 self._overlay.restore_input()
             self._overlay.restore_bubble()  # what was showing comes back without rolling
+        picked = [s for s in screens if s.monitor.index == picked_monitor] or screens[:1]
+        if may_ask():
+            screens = await self._approved(screens, [s.monitor for s in picked])
+            picked = [s for s in screens if s.monitor.index == picked_monitor] or screens[:1]
+        return _noted([LabeledImage(data=s.image_data, label=label) for s in picked], getattr(screens, "note", ""))
 
     async def _capture_without_clicky(self, region: QRect | None, primary_index: int | None) -> list[CapturedScreen]:
         """A typed Vision question's screenshot (the picked area, or every screen), never with the
@@ -1995,12 +2084,13 @@ class CompanionStateMachine(QObject):
         async def shot(bring_back: bool) -> list[CapturedScreen]:
             token = privacy_capture.PIXELS_TAKEN.set(lambda: loop.call_soon_threadsafe(checking, bring_back))
             try:
-                if region is not None and not region.isEmpty():
-                    screen = await asyncio.to_thread(
-                        cleared_region, region.x(), region.y(), region.width(), region.height()
-                    )
-                    return _noted([screen] if screen else [], screen.note)
-                return await asyncio.to_thread(cleared_screens, primary_index)
+                with self._asking():
+                    if region is not None and not region.isEmpty():
+                        screen = await asyncio.to_thread(
+                            cleared_region, region.x(), region.y(), region.width(), region.height()
+                        )
+                        return _one_region(screen)
+                    return await asyncio.to_thread(cleared_screens, primary_index)
             finally:
                 live[0] = False
                 privacy_capture.PIXELS_TAKEN.reset(token)
@@ -2884,7 +2974,7 @@ class CompanionStateMachine(QObject):
         the name question takes any reply.
         """
         waiting = self._waiting
-        if waiting is None:
+        if waiting is None or waiting.kind == "unsure":  # only its buttons answer that one
             return False
         if waiting.kind in ("box", "page"):
             means = self._reply_meaning(text)
@@ -3226,6 +3316,16 @@ def _monitor_index_at_cursor() -> int | None:
 
 def _both(*notes: str | None) -> str | None:
     return " ".join(n for n in notes if n) or None
+
+
+def _one_region(screen) -> Screens:
+    """A region cut (or Withheld) as a list of screenshots, with its note and its offers."""
+    out = _noted([screen] if screen else [], screen.note)
+    offers = getattr(screen, "offers", None)
+    if screen and offers:
+        out.offers = offers
+        out.approve = lambda chosen: _noted([screen.approve(chosen)], screen.note)
+    return out
 
 
 def _noted(items: list, note: str) -> Screens:
