@@ -1,0 +1,452 @@
+"""Web hands for real: throwaway Chrome and Opera GX on the Xephyr test desktop, driven only with the
+terminal command, against a local page that records what really happened to it.
+
+By hand only:  CLICKY_LIVE=1 .venv/bin/python tests/live/webhands_live.py [chrome] [opera]
+"""
+import asyncio
+import http.server
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xephyr_desk as X
+
+from clicky.webhands import server as S
+from clicky.webhands import setup as SETUP
+
+LOG = []      # (page, event, element, value, trusted)
+REPORTS = []  # what Zov's bubble was given
+
+PAGE = """<!doctype html><title>%(n)s</title><body style="margin:0;font:16px sans-serif">
+<div style="display:flex;gap:8px;flex-wrap:wrap;padding:6px">
+<button id=press>Press me</button> <input id=notes aria-label=Notes value="old words">
+<textarea id=lines aria-label=Lines rows=2>line one
+line two</textarea>
+<div id=rich contenteditable aria-label=Rich style="border:1px solid;width:200px">rich <b>bold</b></div>
+<input id=mail type=email aria-label=Mail value="a@b.co">
+<input id=secret type=password aria-label=Secret> <select aria-label=Pick><option>one</option></select>
+<input type=file aria-label=Upload> <button id=vanish onclick="this.remove()">Vanish</button>
+<a id=newlink href="/p?n=popped" target=_blank>New tab link</a>
+<button id=popper onclick="window.open('/p?n=popped2')">Script popup</button>
+<a id=next href="/p?n=%(n)s&second=1">Next page</a>
+<span style="position:relative"><button id=under>Under cover</button>
+<span style="position:absolute;inset:0;background:#ccc"></span></span>
+<button id=closer onclick="window.close()">Close me</button>
+<button id=asker onclick="alert('question')">Ask me</button></div>
+<iframe src="http://localhost:%(port)d/frame?n=%(n)s" style="width:500px;height:90px;margin-left:30px"></iframe>
+<div style="height:3000px"></div><button id=deep>Far below</button><script>
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'%(n)s',e,d:d||'',v:v??'',t:t??''}));
+addEventListener('click',e=>say('click',e.target.id,'',e.isTrusted),true);
+addEventListener('input',e=>say('input',e.target.id,e.target.value??e.target.textContent,e.isTrusted),true);
+addEventListener('scroll',()=>say('scroll','',Math.round(scrollY)));
+addEventListener('visibilitychange',()=>say('seen','',document.visibilityState));
+say('ready');
+</script>"""
+FRAME = """<!doctype html><body style="margin:0"><button id=inside style="margin:20px">Inside</button>
+<input id=inner aria-label="Inner box" value="inner"><script>
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'frame-%(n)s',e,d,v:v??'',t:t??''}));
+addEventListener('click',e=>say('click',e.target.id,'',e.isTrusted),true);
+addEventListener('input',e=>say('input',e.target.id,e.target.value,e.isTrusted),true);
+</script>"""
+
+
+class Pages(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.do_GET()
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        query = dict(parse_qsl(url.query, keep_blank_values=True))
+        body = b""
+        if url.path == "/log":
+            LOG.append((query["p"], query["e"], query["d"], query["v"], query["t"]))
+        elif url.path in ("/p", "/frame"):
+            page = FRAME if url.path == "/frame" else PAGE
+            body = (page % {"n": query.get("n", "x"), "port": self.server.server_port}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Run:
+    def __init__(self, name, sock, port):
+        self.name, self.port = name, port
+        self.env = dict(os.environ, **{S.SOCKET_ENV: sock})
+        self.results = {}  # check -> [passed, total]
+        self.flash = (0, 0)
+
+    def url(self, n):
+        return f"http://127.0.0.1:{self.port}/p?{urlencode({'n': n})}"
+
+    def say(self, *words):
+        done = subprocess.run([sys.executable, "-m", "clicky.webhands", *words], cwd=ROOT, env=self.env,
+                              capture_output=True, text=True, timeout=120, check=False)
+        return done.returncode, done.stdout.strip()
+
+    def listed(self):
+        code, out = self.say("list")
+        numbers = {}
+        for line in out.splitlines():
+            parts = line.split(None, 1)
+            if parts and parts[0].isdigit():
+                text = parts[1].replace("(has text)", "").strip()
+                role = next((r for r in sorted(S.ROLES, key=len, reverse=True) if text.startswith(r)), "")
+                numbers[text[len(role):].strip()] = int(parts[0])
+        return code, numbers, out
+
+    def check(self, what, ok, detail=""):
+        score = self.results.setdefault(what, [0, 0])
+        score[0] += bool(ok)
+        score[1] += 1
+        if not ok:
+            print(f"FAIL [{self.name}] {what}: {str(detail)[:160]}", flush=True)
+
+
+def seen(page, event, element=None, since=0, wait=3.0):
+    """The newest matching record after `since`, or None."""
+    end = time.time() + wait
+    while True:
+        for record in reversed(LOG[since:]):
+            if record[0] == page and record[1] == event and (element is None or record[2] == element):
+                return record
+        if time.time() > end:
+            return None
+        time.sleep(0.05)
+
+
+def actions(run, page, where, values):
+    """Click, type, scroll, three times each, on the locked page `page`."""
+    for _ in range(3):
+        code, numbers, out = run.listed()
+        run.check(f"{where}: list", code == 0 and "Press me" in numbers and "Inside" in numbers, out)
+        run.check(f"{where}: covered and far-off things aren't listed",
+                  "Under cover" not in numbers and "Far below" not in numbers, numbers)
+        for label, frame, ident in (("Press me", "", "press"), ("Inside", "frame-", "inside")):
+            mark = len(LOG)
+            code, out = run.say("click", str(numbers.get(label, 999)))
+            got = seen(frame + page, "click", ident, mark)
+            run.check(f"{where}: click {'in the other-site box' if frame else 'button'}",
+                      code == 0 and got and got[4] == "true", out)
+        for label, frame, ident in (("Notes", "", "notes"), ("Lines", "", "lines"), ("Rich", "", "rich"),
+                                    ("Inner box", "frame-", "inner")):
+            mark = len(LOG)
+            code, out = run.say("type", str(numbers.get(label, 999)), "more")
+            got = seen(frame + page, "input", ident, mark)
+            want = values[ident] + " more"
+            ok = code == 0 and got and got[3].replace("\xa0", " ") == want and got[4] == "true"
+            run.check(f"{where}: type adds after old text ({ident})", ok, f"{out} / {got and got[3]!r} want {want!r}")
+            if ok:
+                values[ident] = want
+        for direction, moved in (("down", lambda y: y > 200), ("up", lambda y: y < 50)):
+            mark = len(LOG)
+            code, out = run.say("scroll", direction)
+            time.sleep(0.6)
+            got = seen(page, "scroll", None, mark)
+            run.check(f"{where}: scroll {direction}", code == 0 and got and moved(int(got[3])), f"{out} {got}")
+
+
+def fresh_values():
+    return {"notes": "old words", "lines": "line one\nline two", "rich": "rich bold", "inner": "inner"}
+
+
+def user_opens(browser, run, n, env):
+    """The user opens a tab on top, as they would: a second start of the same browser and profile."""
+    program = browser.process.args[0]
+    profile = next(a for a in browser.process.args if a.startswith("--user-data-dir="))
+    mark = len(LOG)
+    subprocess.Popen([program, profile, run.url(n)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return seen(n, "ready", since=mark, wait=15)
+
+
+def press_allow(browser, env):
+    """The real shortcut, as the user would press it, on the test desktop only."""
+    assert env["DISPLAY"] == ":7"
+    time.sleep(0.5)
+
+    def tool(*args):
+        return subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True, timeout=10, check=False)
+
+    windows = tool("search", "--onlyvisible", "--pid", str(browser.process.pid)).stdout.split()
+    assert windows, "no window of the test browser on :7"
+    tool("windowactivate", "--sync", windows[-1])
+    tool("windowfocus", "--sync", windows[-1])
+    time.sleep(0.3)
+    tool("keydown", "ctrl+shift")  # one "ctrl+shift+y" string doesn't register
+    tool("key", "y")
+    tool("keyup", "ctrl+shift")
+    time.sleep(1.5)
+
+
+def forge(browser, message):
+    """What a hostile program could do: write into the browser's end of the relay's outgoing pipe.
+    Only processes of this test's own browser are looked at. Returns False if there is no way in."""
+    me = browser.process.pid
+    for entry in Path("/proc").iterdir():
+        try:
+            if not entry.name.isdigit() or int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1]) != me:
+                continue
+            if S.RELAY_PROGRAM.encode() not in (entry / "cmdline").read_bytes():
+                continue
+            pipe = os.readlink(entry / "fd" / "1")
+            for fd in Path(f"/proc/{me}/fd").iterdir():
+                if os.readlink(fd) == pipe:
+                    body = json.dumps(message).encode()
+                    out = os.open(fd, os.O_WRONLY)
+                    os.write(out, struct.pack("=I", len(body)) + body)
+                    os.close(out)
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def refused(run, what):
+    mark = len(LOG)
+    for words in (("list",), ("click", "1"), ("type", "1", "x"), ("scroll", "down"), ("open", run.url("never"))):
+        code, out = run.say(*words)
+        run.check(what, code == 1 and "Not allowed" in out, f"{words[0]}: {out}")
+    time.sleep(0.5)
+    # A reopened profile reloads its own earlier tabs, so only the page a refused "open" asked for counts as a load.
+    reached = [r for r in LOG[mark:] if r[1] in ("click", "input", "scroll") or (r[0], r[1]) == ("never", "ready")]
+    run.check(f"{what}: nothing reached any page", not reached, reached[:4])
+
+
+def refusals(run, page):
+    code, numbers, out = run.listed()
+    mark = len(LOG)
+    for label, word in (("Secret", "password"), ("Press me", "isn't a box")):
+        code, out = run.say("type", str(numbers.get(label, 999)), "x")
+        run.check("refused: typing in a password box or a button", code == 1 and word in out, out)
+    for label, word in (("Pick", "dropdown"), ("Upload", "file picker")):
+        code, out = run.say("click", str(numbers.get(label, 999)))
+        run.check("refused: dropdown and file picker", code == 1 and word in out, out)
+    code, out = run.say("type", str(numbers.get("Mail", 999)), "x")
+    run.check("refused: a filled box whose cursor can't be checked", code == 1 and "nothing was typed" in out, out)
+    run.check("...and nothing reached the page", not [r for r in LOG[mark:] if r[1] in ("input", "click")], LOG[mark:])
+    code, out = run.say("click", "400")
+    run.check("a number that was never listed", code == 1 and "no number 400" in out, out)
+    number = str(numbers.get("Vanish", 999))
+    run.say("click", number)
+    time.sleep(0.3)
+    mark = len(LOG)
+    code, out = run.say("click", number)
+    run.check("a number that is gone: stops, clicks nothing",
+              code == 1 and "no longer there" in out and not seen(page, "click", since=mark, wait=0.5), out)
+    for label in ("New tab link", "Script popup"):
+        code, numbers, out = run.listed()
+        mark = len(LOG)
+        code, out = run.say("click", str(numbers.get(label, 999)))
+        if label == "Script popup":
+            run.flash = (mark, len(LOG) + 4)  # the accepted brief flash happens in here
+        new_page = "popped" if label == "New tab link" else "popped2"
+        run.check(f"{label}: opens, the user stays on their tab",
+                  code == 0 and "still on yours" in out and seen(new_page, "ready", since=mark, wait=8), out)
+    code, numbers, out = run.listed()
+    number = str(numbers.get("Press me", 999))
+    run.say("click", str(numbers.get("Next page", 999)))
+    time.sleep(1.0)
+    mark = len(LOG)
+    code, out = run.say("click", number)
+    run.check("a number from the previous page is refused",
+              code == 1 and "no longer there" in out and not seen(page, "click", "press", mark, 0.5), out)
+
+
+def browser_restart(run, name, env, zov):
+    """Allow once, close the browser, start it again on the same profile: still allowed, no click."""
+    keep = Path(tempfile.mkdtemp(prefix="zov-webhands-kept-"))
+    browser = None
+
+    def started(page):
+        opened = SETUP.ThrowawayBrowser(name, run.url(page), env=env, keep=keep)
+        opened.load_extension()
+        end = time.time() + 20
+        while time.time() < end and not zov._browsers:
+            time.sleep(0.2)
+        seen(page, "ready", wait=15)
+        time.sleep(1.5)
+        return opened
+
+    try:
+        browser = started("first")
+        refused(run, "browser restart: a new profile starts not allowed")
+        press_allow(browser, env)
+        code, out = run.say("list")
+        run.check("browser restart: allowed by one click", code == 0, out)
+        browser.close()
+        browser = None
+        end = time.time() + 15
+        while time.time() < end and zov._browsers:
+            time.sleep(0.2)
+        browser = started("second")
+        code, numbers, out = run.listed()
+        run.check("browser restart: still allowed with no click", code == 0 and "Press me" in numbers, out)
+        press_allow(browser, env)
+        refused(run, "clicking again turns it off")
+        browser.close()
+        browser = None
+        browser = started("third")
+        refused(run, "browser restart: still off")
+    finally:
+        if browser is not None:
+            browser.close()
+        shutil.rmtree(keep, ignore_errors=True)
+
+
+def browser_run(name, desk, port):
+    sock = str(desk.root / "runtime" / f"zov-{name}.sock")
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    def serve(terminal_commands):
+        server = S.WebHandsServer(Path(sock), lambda text, ok: REPORTS.append((text, ok)),
+                                  terminal_commands=terminal_commands)
+        asyncio.run_coroutine_threadsafe(server.start(), loop).result(5)
+        return server
+
+    def restart(server, terminal_commands):
+        asyncio.run_coroutine_threadsafe(server.close(), loop).result(5)
+        server = serve(terminal_commands)
+        end = time.time() + 15
+        while time.time() < end and not server._browsers:
+            time.sleep(0.2)
+        time.sleep(0.5)
+        return server
+
+    zov = serve(True)
+    run = Run(name, sock, port)
+    env = desk.world_env(**{S.SOCKET_ENV: sock})
+    assert env["DISPLAY"] == ":7", "test browsers only ever open on the test desktop"
+    browser = None
+    try:
+        mine = f"locked-{name}"
+        browser = SETUP.ThrowawayBrowser(name, run.url(mine), env=env, extra=("--window-size=1100,750",))
+        browser.load_extension()
+        end = time.time() + 20
+        while time.time() < end and not zov._browsers:
+            time.sleep(0.2)
+        seen(mine, "ready", wait=15)
+        time.sleep(1.5)
+        LOG.clear()
+        REPORTS.clear()
+        run.check("the real relay, started by the real browser, is accepted", len(zov._browsers) == 1, zov._browsers)
+        refused(run, "before you allow: refused")
+        mark = len(LOG)
+        forged = forge(browser, {"id": 999999, "cmd": "open", "args": {"url": run.url("forged-early")}})
+        run.check("before you allow: a command forged through the browser's pipe does nothing",
+                  forged and not seen("forged-early", "ready", since=mark, wait=3), forged)
+        press_allow(browser, env)
+        run.check("the shortcut allows, and the bubble says so",
+                  REPORTS and "Browser allowed" in REPORTS[-1][0], REPORTS[-1:])
+        values = fresh_values()
+        actions(run, mine, "visible", values)
+        for i in range(3):
+            mark = len(LOG)
+            code, out = run.say("open", run.url(f"seen-{name}-{i}"))
+            run.check("visible: open in a background tab", code == 0 and seen(f"seen-{name}-{i}", "ready", since=mark), out)
+        run.check("open never brought its tab to the front",
+                  not [r for r in LOG if r[1] == "seen" and r[0] == mine and r[3] == "hidden"], LOG[-5:])
+
+        hidden = f"hidden-{name}"
+        user = f"user-{name}"
+        run.check("the user's tab opened on top", user_opens(browser, run, user, env))
+        run.say("open", run.url(hidden))  # behind the user's tab, and list stays on it while they stay there
+        time.sleep(1.0)
+        mark_user = len(LOG)
+        actions(run, hidden, "hidden", fresh_values())
+        for i in range(3):
+            mark = len(LOG)
+            code, out = run.say("open", run.url(f"behind-{name}-{i}"))
+            run.check("hidden: open in a background tab", code == 0 and seen(f"behind-{name}-{i}", "ready", since=mark), out)
+        run.say("open", run.url(f"ref-{name}"))
+        refusals(run, f"ref-{name}")
+        time.sleep(0.5)
+        mine_now = [(i, r) for i, r in enumerate(LOG) if i >= mark_user and r[0] in (user, f"frame-{user}")]
+        touched = [r for _, r in mine_now if r[1] not in ("ready", "seen")]
+        run.check("the user's tab got no clicks, typing or scrolling", not touched, touched[:5])
+        states = [(i, r[3]) for i, r in mine_now if r[1] == "seen"]
+        outside = [(i, v) for i, v in states if v == "hidden" and not run.flash[0] <= i <= run.flash[1]]
+        run.check("the user's tab stayed in front (but for the script-popup flash, then back)",
+                  not outside and (not states or states[-1][1] == "visible"), (states, run.flash))
+
+        run.say("open", run.url(f"doomed-{name}"))
+        code, numbers, out = run.listed()
+        run.say("click", str(numbers.get("Close me", 999)))
+        time.sleep(0.5)
+        mark = len(LOG)
+        for words in (("click", str(numbers.get("Press me", 999))), ("scroll", "down")):
+            code, out = run.say(*words)
+            run.check("closed tab: stops with a message, touches nothing",
+                      code == 1 and "was closed" in out and not seen(user, "click", since=mark, wait=0.3), out)
+        code, out = run.say("open", run.url(f"asks-{name}"))
+        run.check("a closed tab keeps the permission", code == 0, out)
+        code, numbers, out = run.listed()
+        code, out = run.say("click", str(numbers.get("Ask me", 999)))
+        run.check("a pop-up question is reported, not answered", code == 1 and "pop-up question" in out, out)
+        code, out = run.say("end")
+        run.check("end lets go", code == 0, out)
+        code, out = run.say("click", "1")
+        run.check("after end: nothing listed", code == 1 and "Run list first" in out, out)
+        code, out = run.say("list")
+        run.check("after end: still allowed", code == 0, out)
+        mark = len(LOG)
+        forge(browser, {"id": 999998, "cmd": "open", "args": {"url": run.url("forged-late")}})
+        run.check("KNOWN GAP, confirmed: while allowed, a forged command gets through",
+                  bool(seen("forged-late", "ready", since=mark, wait=6)))
+        zov = restart(zov, True)
+        code, out = run.say("list")
+        run.check("after Zov restarts: still allowed", code == 0, out)
+        zov = restart(zov, False)
+        for words in (("list",), ("click", "1"), ("end",)):
+            code, out = run.say(*words)
+            run.check("not in developer mode: terminal refused", code == 1 and "developer mode" in out, out)
+        zov = restart(zov, True)
+        browser.close()
+        browser = None
+        browser_restart(run, name, env, zov)
+        run.check("every command was reported to the bubble", len(REPORTS) > 60 and all(t for t, _ in REPORTS), len(REPORTS))
+    finally:
+        if browser is not None:
+            browser.close()
+        asyncio.run_coroutine_threadsafe(zov.close(), loop).result(5)
+        loop.call_soon_threadsafe(loop.stop)
+    for what, (passed, total) in run.results.items():
+        print(f"[{name}] {passed}/{total} {what}")
+    return sum(total - passed for passed, total in run.results.values())
+
+
+def main(names):
+    if os.environ.get("CLICKY_LIVE") != "1":
+        print("Set CLICKY_LIVE=1: this opens real browsers on a test desktop.")
+        return 2
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    failed = 0
+    with X.Desk(log=lambda m: None) as desk:
+        for name in names:
+            try:
+                failed += browser_run(name, desk, web.server_port)
+            except Exception as exc:  # noqa: BLE001 - report it and still try the other browser
+                failed += 1
+                print(f"FAIL [{name}] crashed: {type(exc).__name__}: {str(exc)[:200]}")
+    web.shutdown()
+    print(f"failures: {failed}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:] or ["chrome", "opera"]))

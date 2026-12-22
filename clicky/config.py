@@ -9,6 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = PROJECT_ROOT / ".env"
+# Where Code mode works unless told otherwise. Outside the repo: Code mode never writes Zov's own files.
+DEFAULT_CODE_FOLDER = Path.home() / "zov-code"
 
 logger = logging.getLogger(__name__)
 
@@ -304,11 +306,11 @@ class Settings(BaseSettings):
         description="Path to the `claude` CLI. Override if not on PATH.",
     )
     claude_code_workspace: str = Field(
-        default=str(PROJECT_ROOT),
+        default=str(DEFAULT_CODE_FOLDER),
         description=(
             "Default working directory for Code mode. Override per-prompt with "
-            "an `@/path/to/dir` prefix in the input. Defaults to the Clicky repo "
-            "itself so Clicky can hack on its own source out of the box."
+            "an `@/path/to/dir` prefix in the input. Defaults to ~/zov-code (created "
+            "when first used). Zov's own repo, or a folder inside it, is never used."
         ),
     )
     claude_code_model: str = Field(

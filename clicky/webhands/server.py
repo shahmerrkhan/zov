@@ -1,0 +1,383 @@
+"""Zov's end of the web hands: one local socket, used by the browser relays and the terminal.
+
+Zov only passes commands through; the extension holds the locked tab and the numbers. What goes to
+the bubble and the log is built here from fixed words and numbers, never from page text.
+
+One JSON object per line. A connection's first line says who it is: {"role": "browser",
+"browser": "chrome"} or {"role": "terminal"}.
+
+The lock. Permission to act on tabs lives in the extension (extension/permission.js), not here:
+only a click in the browser grants it, and it stays until you turn it off there. Zov saves only the
+name of the browser last used, which permits nothing. On this side, terminal commands are taken only when Zov was
+started in developer mode, only this user's programs are answered, and a "browser" must be our relay
+started by a browser. None of that stops a program that sets out to attack Zov while running as you.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import json
+import logging
+import os
+import socket
+import stat
+import struct
+import time
+from collections.abc import Callable
+from pathlib import Path
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
+
+SOCKET_ENV = "ZOV_WEBHANDS_SOCKET"
+BROWSERS = {"chrome": "Chrome", "opera": "Opera GX"}
+COMMANDS = ("list", "click", "type", "scroll", "open", "end")
+ROLES = frozenset({"link", "button", "text box", "password box", "checkbox", "radio button", "dropdown",
+                   "file picker", "tab", "menu item", "option", "switch", "clickable"})
+LINE_LIMIT = 4 * 1024 * 1024
+RELAY_PROGRAM = str(Path(__file__).resolve().parent / "host.py")
+BROWSER_PROGRAMS = frozenset({"chrome", "opera"})  # the running program's file name
+MAX_TYPE_CHARS = 2000
+REPLY_TIMEOUT_S = 40.0
+
+# Why a command didn't happen. {n} is the number, {browser} the browser's name.
+FAILURES = {
+    "bad_command": "Zov didn't understand that command, so nothing was done.",
+    "busy": "Another command is still running, so nothing was done.",
+    "not_connected": "{browser} isn't connected. Is it open, with the extension loaded?",
+    "two_browsers": "Two copies of {browser} are connected, so nothing was done. Close one.",
+    "not_allowed": "Not allowed, so nothing was done. In the browser, click the Zov icon or press Ctrl+Shift+Y. It stays on.",
+    "no_list": "Nothing is listed yet, so nothing was done. Run list first.",
+    "no_tab": "There is no browser tab in front to use, so nothing was done.",
+    "terminal_off": "Terminal commands only work when Zov is started in developer mode (make dev).",
+    "tab_closed": "The listed tab was closed, so nothing was done. Run list on another tab.",
+    "detached": "Debugging was cancelled in the browser, so the permission is off. Click the Zov icon to allow again.",
+    "cannot_debug": "The browser doesn't allow this page to be controlled, so nothing was done.",
+    "gone": "Number {n} is no longer there. Nothing was clicked or typed. Run list again.",
+    "no_number": "There is no number {n}. Run list to see the numbers.",
+    "covered": "Number {n} is covered or off screen, so nothing was clicked or typed.",
+    "not_a_box": "Number {n} isn't a box to type in, so nothing was typed.",
+    "password": "Number {n} is a password box. Zov never types in those.",
+    "dropdown": "Number {n} opens a dropdown list, which Zov can't use yet, so nothing was done.",
+    "file_picker": "Number {n} opens a file picker, which Zov doesn't use, so nothing was done.",
+    "file_asked": "The click asked for a file, so Zov kept the file picker closed.",
+    "no_focus": "Box {n} didn't take the cursor, so nothing was typed.",
+    "cannot_append": "Zov couldn't put the cursor after the existing text in box {n}, so nothing was typed.",
+    "too_long": "Box {n} is too small for the old text plus the new, so nothing was typed.",
+    "changed_box": "Zov typed in box {n}, but the box doesn't read as old text plus new. Check it.",
+    "dialog": "The page opened a pop-up question. Answer it in the browser; Zov won't.",
+    "no_scroll": "The page didn't scroll (it may already be at the end).",
+    "load_failed": "The page didn't finish loading in time. The tab is open but not locked.",
+    "no_answer": "The browser didn't answer in time. Check the page before trying again.",
+    "browser_gone": "The browser disconnected during the command. Check the page.",
+    "error": "The browser reported an error, so the command may not have happened.",
+}
+
+
+class Refused(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def socket_path() -> Path | None:
+    """The socket's place; None when there is no private runtime folder to put it in."""
+    if os.environ.get(SOCKET_ENV):
+        return Path(os.environ[SOCKET_ENV])
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    return Path(runtime) / "zov-webhands.sock" if runtime else None
+
+
+def memory_path() -> Path:
+    """Where the name of the browser used last is kept."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "clicky" / "web-hands-browser"
+
+
+def check_command(message: object) -> tuple[str, dict]:
+    """The command and only the arguments it may have. Raises Refused."""
+    if not isinstance(message, dict) or message.get("cmd") not in COMMANDS:
+        raise Refused("bad_command")
+    cmd, args = message["cmd"], message.get("args")
+    args = args if isinstance(args, dict) else {}
+    clean: dict = {}
+    if cmd in ("click", "type"):
+        n = args.get("n")
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 < n < 100_000:
+            raise Refused("bad_command")
+        clean["n"] = n
+    if cmd == "type":
+        text = args.get("text")
+        # No line break or control character of any kind: Zov never presses Enter.
+        if not isinstance(text, str) or not 0 < len(text) <= MAX_TYPE_CHARS or not text.isprintable():
+            raise Refused("bad_command")
+        clean["text"] = text
+    if cmd == "scroll":
+        if args.get("direction") not in ("up", "down"):
+            raise Refused("bad_command")
+        clean["direction"] = args["direction"]
+    if cmd == "open":
+        url = args.get("url")
+        if not isinstance(url, str) or not url.isprintable() or " " in url:
+            raise Refused("bad_command")
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise Refused("bad_command")
+        clean["url"] = url
+        if args.get("browser") in BROWSERS:
+            clean["browser"] = args["browser"]
+    return cmd, clean
+
+
+def describe(cmd: str, args: dict, reply: dict, browser: str) -> str:
+    """One sentence about what happened, from fixed words and numbers only."""
+    name = BROWSERS.get(browser, "The browser")
+    n = args.get("n", "")
+    if not reply.get("ok"):
+        code = reply.get("code")
+        return FAILURES.get(code if isinstance(code, str) else "", FAILURES["error"]).format(n=n, browser=name)
+    role = reply.get("role") if reply.get("role") in ROLES else "item"
+    if cmd == "list":
+        items = reply.get("items")
+        count = len(items) if isinstance(items, list) else 0
+        skipped = reply.get("skipped")
+        more = f" {skipped} embedded box(es) couldn't be read." if isinstance(skipped, int) and skipped else ""
+        return f"Listed {count} thing(s) on the page. They're in the terminal.{more}"
+    if cmd == "click":
+        extra = ""
+        if reply.get("new_tab"):
+            extra = " It opened a new tab; you're still on yours."
+        if reply.get("new_window"):
+            extra = " The page opened a new window."
+        return f"Clicked number {n} ({role}).{extra}"
+    if cmd == "type":
+        return f"Added your text to box {n}. What was there is still there."
+    if cmd == "scroll":
+        return f"Scrolled {args['direction']}. Run list for new numbers."
+    if cmd == "open":
+        return f"Opened the page in a background tab in {name} and locked onto it."
+    return "Let go of the tab."
+
+
+def our_relay(pid: int, proc: Path = Path("/proc")) -> bool:
+    """Is this process our relay, started by a browser? Turns away careless impostors, not a determined one."""
+    try:
+        argv = (proc / str(pid) / "cmdline").read_bytes().split(b"\0")
+        if not any(os.path.realpath(os.fsdecode(a)) == RELAY_PROGRAM for a in argv[1:3] if a):
+            return False
+        parent = int((proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        program = os.readlink(proc / str(parent) / "exe")
+    except (OSError, ValueError, IndexError):
+        return False
+    # " (deleted)" is what a browser updated while running looks like.
+    return Path(program.removesuffix(" (deleted)")).name in BROWSER_PROGRAMS
+
+
+def _peer(writer: asyncio.StreamWriter) -> tuple[int, int]:
+    """(process id, user id) of the other end, as the kernel knows them."""
+    raw = writer.get_extra_info("socket").getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    pid, uid, _gid = struct.unpack("3i", raw)
+    return pid, uid
+
+
+class _Browser:
+    def __init__(self, name: str, writer: asyncio.StreamWriter) -> None:
+        self.name = name
+        self.writer = writer
+        self.waiting: dict[int, asyncio.Future] = {}
+
+
+class WebHandsServer:
+    """`report(text, ok)` shows each command's result to the user (Zov's bubble)."""
+
+    def __init__(self, path: Path, report: Callable[[str, bool], None], *, terminal_commands: bool = False,
+                 is_relay: Callable[[int], bool] = our_relay, reply_timeout_s: float = REPLY_TIMEOUT_S,
+                 memory: Path | None = None) -> None:
+        self._path = path
+        self._report = report
+        self._timeout = reply_timeout_s
+        self._terminal_commands = terminal_commands
+        self._is_relay = is_relay
+        self._tasks: set[asyncio.Task] = set()
+        self._server: asyncio.AbstractServer | None = None
+        self._browsers: list[_Browser] = []
+        self._memory = memory       # a file holding only that name, so it survives a restart
+        self._current = self._recall()  # the browser used last
+        self._busy = False
+        self._ids = itertools.count(1)
+        self._writers: set[asyncio.StreamWriter] = set()
+
+    def _recall(self) -> str:
+        try:
+            name = self._memory.read_text().strip() if self._memory else ""
+        except (OSError, ValueError):
+            return ""
+        return name if name in BROWSERS else ""
+
+    def _use(self, name: str) -> None:
+        """Remember the browser used last ("" forgets it)."""
+        self._current = name
+        if self._memory is None:
+            return
+        try:
+            self._memory.parent.mkdir(parents=True, exist_ok=True)
+            self._memory.write_text(name)
+        except OSError as exc:
+            logger.warning("webhands: couldn't save the browser's name (%s)", type(exc).__name__)
+
+    async def start(self) -> None:
+        # Zov runs once, so a socket already here is left over. Anything else is not ours to remove.
+        if self._path.is_symlink() or self._path.exists():
+            info = self._path.lstat()
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+                raise OSError(f"{self._path} is not a socket owned by this user")
+            self._path.unlink()
+        old = os.umask(0o177)  # private from the moment it exists
+        try:
+            self._server = await asyncio.start_unix_server(self._serve, str(self._path), limit=LINE_LIMIT)
+        finally:
+            os.umask(old)
+
+    async def close(self) -> None:
+        if self._server is None:
+            return
+        self._server.close()
+        for writer in list(self._writers):
+            writer.close()
+        self._server = None
+        self._path.unlink(missing_ok=True)
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.add(writer)
+        try:
+            pid, uid = _peer(writer)
+            if uid != os.getuid():
+                return
+            hello = await _read(reader)
+            if hello.get("role") == "browser" and hello.get("browser") in BROWSERS:
+                if not self._is_relay(pid):
+                    logger.warning("webhands: a connection claiming to be a browser was turned away")
+                    return
+                await self._serve_browser(_Browser(hello["browser"], writer), reader)
+            elif hello.get("role") == "terminal":
+                reply = await self._run(await _read(reader))
+                writer.write(json.dumps(reply).encode() + b"\n")
+                await writer.drain()
+        except (OSError, ValueError, asyncio.IncompleteReadError):
+            pass  # a broken or oversized line: drop the connection
+        finally:
+            self._writers.discard(writer)
+            writer.close()
+
+    async def _serve_browser(self, browser: _Browser, reader: asyncio.StreamReader) -> None:
+        self._browsers.append(browser)
+        logger.info("webhands: %s connected", browser.name)
+        try:
+            while True:
+                message = await _read(reader)
+                if "event" in message:
+                    task = asyncio.ensure_future(self._event(browser, message))
+                    self._tasks.add(task)
+                    task.add_done_callback(self._tasks.discard)
+                    continue
+                future = browser.waiting.pop(message.get("id"), None)
+                if future is not None and not future.done():
+                    future.set_result(message)
+        finally:
+            self._browsers.remove(browser)
+            for future in browser.waiting.values():
+                if not future.done():
+                    future.set_result({"ok": False, "code": "browser_gone"})
+            logger.info("webhands: %s disconnected", browser.name)
+
+    async def _event(self, browser: _Browser, message: dict) -> None:
+        """The user turned the permission on or off in the browser."""
+        name = BROWSERS[browser.name]
+        if message.get("event") == "allowed":
+            self._use(browser.name)
+            for other in [b for b in self._browsers if b is not browser]:
+                await self._ask(other, "end", {})  # one locked tab at a time
+            logger.info("webhands: %s allowed", browser.name)
+            self._report(f"Browser allowed: Zov can use your tabs in {name} until you turn it off "
+                         "(click the icon again).", True)
+        elif message.get("event") == "off":
+            if self._current == browser.name:
+                others = {b.name for b in self._browsers} - {browser.name}
+                self._use(others.pop() if len(others) == 1 else "")
+            logger.info("webhands: %s turned off", browser.name)
+            self._report(f"Turned off: Zov can't use your tabs in {name} now.", True)
+
+    def _pick(self, name: str) -> _Browser:
+        found = [b for b in self._browsers if b.name == name]
+        if not found:
+            raise Refused("not_connected")
+        if len(found) > 1:
+            raise Refused("two_browsers")
+        return found[0]
+
+    async def _ask(self, browser: _Browser, cmd: str, args: dict) -> dict:
+        number = next(self._ids)
+        future = asyncio.get_running_loop().create_future()
+        browser.waiting[number] = future
+        browser.writer.write(json.dumps({"id": number, "cmd": cmd, "args": args}).encode() + b"\n")
+        try:
+            await browser.writer.drain()
+            return await asyncio.wait_for(future, self._timeout)
+        except TimeoutError:
+            return {"ok": False, "code": "no_answer"}
+        finally:
+            browser.waiting.pop(number, None)
+
+    async def _run(self, message: dict) -> dict:
+        started = time.monotonic()
+        cmd, args, name = "?", {}, ""
+        try:
+            cmd, args = check_command(message)
+            if not self._terminal_commands:
+                raise Refused("terminal_off")
+            if self._busy:
+                raise Refused("busy")
+            self._busy = True
+            try:
+                connected = {b.name for b in self._browsers}
+                name = args.get("browser") or self._current
+                if not args.get("browser") and name not in connected and len(connected) == 1:
+                    name = next(iter(connected))
+                if not name:
+                    raise Refused("not_allowed" if connected else "not_connected")
+                browser = self._pick(name)
+                if cmd in ("list", "open") and name != self._current:
+                    for other in [b for b in self._browsers if b.name == self._current]:
+                        await self._ask(other, "end", {})  # one locked tab at a time
+                reply = await self._ask(browser, cmd, args)
+                if reply.get("ok") and cmd != "end":
+                    self._use(name)
+            finally:
+                self._busy = False
+        except Refused as refused:
+            reply = {"ok": False, "code": refused.code}
+        ok = bool(reply.get("ok"))
+        text = describe(cmd, args, reply, name)
+        code = reply.get("code")
+        # Command, result code and time only: no page text, address or typed text.
+        logger.info("webhands: %s %s in %.1f s", cmd,
+                    "ok" if ok else code if code in FAILURES else "error", time.monotonic() - started)
+        try:
+            self._report(text, ok)
+        except Exception as exc:  # noqa: BLE001 - a bubble problem must not lose the terminal's answer
+            logger.warning("webhands: the bubble report failed (%s)", type(exc).__name__)
+        answer = {"ok": ok, "text": text}
+        if ok and cmd == "list" and isinstance(reply.get("items"), list):
+            answer["items"] = reply["items"]
+        return answer
+
+
+async def _read(reader: asyncio.StreamReader) -> dict:
+    line = await reader.readline()
+    if not line.endswith(b"\n"):
+        raise asyncio.IncompleteReadError(line, None)
+    message = json.loads(line)
+    if not isinstance(message, dict):
+        raise ValueError("not an object")  # noqa: TRY004 - caught with the other bad lines
+    return message

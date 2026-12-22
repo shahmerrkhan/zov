@@ -234,7 +234,7 @@ shown = "".join(P.handle(e) for e in text_block(0, "Looking.") + tool_block(1, "
                 + tool_block(1, "Edit", '{"file_path":"/r/app.py"}') + text_block(0, "Fixed it.") + text_block(1, "Tests pass."))
 check("reader: edited files in order, no repeats, reads ignored", o.edited_files == ["/r/app.py", "/r/new.py"], o.edited_files)
 check("reader: closing text is the text after the last tool call", o.closing_text == "Fixed it.\n\nTests pass.", repr(o.closing_text))
-check("reader: bubble output unchanged (chips still shown)", "✎ Edit: /r/app.py" in shown and "Looking." in shown)
+check("reader: no tool lines in the text or the answer", not any(w in shown + P.answer() for w in ("Read", "Edit", "Write", "/r/")) and P.answer() == "Fixed it.\n\nTests pass.", repr(shown))
 
 # ============ 3. end to end: the real state machine, offscreen
 ov = Overlay(); sm = st.CompanionStateMachine(ov); bubble = ov._bubble

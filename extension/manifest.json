@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Zov hands",
+  "version": "0.1",
+  "description": "Lets Zov click, type, scroll and open pages when you ask it to.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArLRKzPRiq8+ker4wjVneJDJLnEp/XplBMZ0szUbIZVJ7p6sUKtluosLGX4bchQx6RQEu2lGbbcVeIE09Wsuj95GMZ7Y6iRKVFxk7hEeR92gKnj9GX3xn3K74IaLkZCVC/U0Eo7brjNbfaT5LCm/uFw8muaFDhOyIzfo4tngltV42tNOyfTiN0esdjp84TGWLFz0HnRGFKbu0oQ3mDcxGXt493GrCoXXAWuoWy9/KZClIvrllpKlZCYtXNOANtf2o6eCWf9C8sUkCFd7wJDWUkayyU1/NLHh3E2OP2EFngfBbBni2raJ2kh4U4+U4IJFLH7H0iAOtk+V6j6MrRjBG0QIDAQAB",
+  "permissions": [
+    "debugger",
+    "nativeMessaging",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Allow or stop Zov"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y"
+      }
+    }
+  }
+}

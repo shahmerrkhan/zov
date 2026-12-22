@@ -34,6 +34,9 @@ require_pkg python3        "Python 3 interpreter"
 require_pkg python3-venv   "venv module"
 require_pkg python3-dev    "Python headers"
 
+header "Code mode"
+require_pkg bubblewrap     "bwrap: the sandbox Code mode runs in"
+
 header "Qt runtime libraries (PyQt6)"
 require_pkg libxcb-cursor0 "Qt 6 xcb cursor plugin"
 require_pkg libxkbcommon0  "Qt keyboard handling"

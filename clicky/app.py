@@ -22,12 +22,14 @@ from .state import CompanionStateMachine
 from .ui.overlay import Overlay
 from .ui.panel import ControlPanel
 from .ui.tray import TrayController
-
+from .webhands.server import WebHandsServer, memory_path
+from .webhands.server import socket_path as web_hands_socket
 
 logger = logging.getLogger(__name__)
 
 
 _RESTART_TIMEOUT_S = 5.0
+DEVELOPER_FLAG = "--terminal-commands"  # "make dev" passes it; a tray Restart keeps it
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 _LOG_MAX_BYTES = 1_000_000
 _LOG_BACKUPS = 2  # clicky.log + .1 + .2
@@ -140,6 +142,11 @@ def main() -> int:
 
     talk_monitor = _setup_voice(state_machine, tray)
 
+    # The browser extension and the terminal reach Zov here (python -m clicky.webhands).
+    web_hands = _web_hands(state_machine, DEVELOPER_FLAG in sys.argv[1:])
+    if web_hands is not None:
+        loop.call_soon(lambda: asyncio.ensure_future(_start_web_hands(web_hands)))
+
     # Ctrl+C in the terminal, and SIGTERM (logout, pkill, the launcher), quit cleanly.
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
@@ -148,6 +155,8 @@ def main() -> int:
         hotkey_monitor.stop()
         if talk_monitor is not None:
             talk_monitor.stop()
+        if web_hands is not None:
+            await web_hands.close()
         await state_machine.aclose()
 
     exit_code = 0
@@ -162,6 +171,24 @@ def main() -> int:
     if restart.requested:
         restart.exec_now()
     return exit_code
+
+
+def _web_hands(state_machine: CompanionStateMachine, terminal_commands: bool) -> WebHandsServer | None:
+    path = web_hands_socket()
+    if path is None:
+        logger.warning("web hands are off: there is no XDG_RUNTIME_DIR for their socket")
+        return None
+    if terminal_commands:
+        logger.warning("developer mode: web hands take commands from the terminal")
+    return WebHandsServer(path, state_machine.report_hands, terminal_commands=terminal_commands,
+                          memory=memory_path())
+
+
+async def _start_web_hands(web_hands: WebHandsServer) -> None:
+    try:
+        await web_hands.start()
+    except OSError as exc:
+        logger.warning("web hands are off: their socket couldn't be opened (%s)", exc)
 
 
 class RestartRequest:

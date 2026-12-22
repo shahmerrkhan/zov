@@ -1,33 +1,26 @@
 """Claude Code subprocess client.
 
-Spawns the `claude` CLI in non-interactive `-p` mode and parses its
-`--output-format stream-json --include-partial-messages` output into a friendly
-async event stream that mirrors `ClaudeClient.stream_response` semantics: each
-yielded value is the *full accumulated bubble text so far*.
-
-The accumulated text interleaves assistant prose with compact "chips" that
-describe tool activity, e.g.
-
-    Looking at the README…
-
-    › Read README.md
-
-    The project is a Linux port of clicky.so …
-
-This lets the existing bubble widget render Claude Code's output with no UI
-changes — set_text(accumulated) is the only thing it has to know about.
+Spawns the `claude` CLI in non-interactive `-p` mode and reads its
+`--output-format stream-json --include-partial-messages` output. While Claude works,
+the stream yields only a short `Working` line ("searching files..."), made from fixed
+words; at the end it yields the final answer (Claude's text after its last tool call),
+tidied for a bubble that shows plain text. Tool calls are never shown.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator
+
+from ..config import DEFAULT_CODE_FOLDER, PROJECT_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -36,22 +29,69 @@ logger = logging.getLogger(__name__)
 # the user explicitly toggles "allow shell" in the input card.
 DEFAULT_DISALLOWED_TOOLS: tuple[str, ...] = ("Bash", "WebFetch", "WebSearch")
 
-# Map of Claude Code tool names → short display markers. Anything not listed
-# falls back to a plain "›" so unknown tools still render reasonably.
-_TOOL_MARKERS: dict[str, str] = {
-    "Read": "›",
-    "Edit": "✎",
-    "MultiEdit": "✎",
-    "Write": "✎",
-    "Bash": "$",
-    "Glob": "🔎",
-    "Grep": "🔎",
-    "Task": "→",
-    "WebFetch": "🌐",
-    "WebSearch": "🌐",
-    "TodoWrite": "☐",
-    "NotebookEdit": "✎",
+# Zov's own repo, symlinks resolved. Code mode never starts in it and can't write to it: a deny rule for
+# the edit tools, and a sandbox (_sandboxed) that holds for the shell and anything it starts.
+REPO = PROJECT_ROOT.resolve()
+# Denied whatever the switches say. One Edit rule also covers Write and NotebookEdit; "//" = absolute path.
+# EnterWorktree would make Claude Code itself add files under the repo's .git.
+REPO_DENY_RULES: tuple[str, ...] = (f"Edit(/{REPO}/**)", "EnterWorktree")
+
+IN_REPO_MESSAGE = "Code mode can't work in Zov's own folder. Pick a folder outside it, or leave out the @ path."
+NO_SANDBOX_MESSAGE = "Code mode didn't start: its protective sandbox (bwrap) "
+
+
+def inside_repo(folder: str | Path) -> bool:
+    """Whether the folder is Zov's repo or lies inside it, by any path that leads there."""
+    try:
+        real = Path(folder).expanduser().resolve()
+        return any(p == REPO or (p.exists() and os.path.samefile(p, REPO)) for p in (real, *real.parents))
+    except (OSError, RuntimeError, ValueError):
+        return False  # not a usable path: the run itself then fails on it
+
+
+def code_folder(folder: str) -> str:
+    """The saved or configured Code folder, or the default one if it points into Zov's repo."""
+    return str(DEFAULT_CODE_FOLDER) if inside_repo(folder) else folder
+
+
+def _sandboxed(bwrap: str, cmd: list[str], cwd: Path) -> list[str]:
+    """`cmd` inside bwrap: everything as usual, except that the repo is read-only, other programs are
+    out of sight (own process list) and the user's runtime folder (Zov's socket, D-Bus, systemd) is empty."""
+    runtime = {os.environ.get("XDG_RUNTIME_DIR") or "", f"/run/user/{os.getuid()}"}
+    hidden = sorted({os.path.realpath(d) for d in runtime if d and os.path.isdir(d)} - {"/"})
+    return [
+        bwrap,
+        "--dev-bind", "/", "/",
+        "--ro-bind", str(REPO), str(REPO),
+        "--unshare-pid", "--proc", "/proc",
+        *[part for d in hidden for part in ("--tmpfs", d)],
+        "--chdir", str(cwd.resolve()),
+        "--die-with-parent",
+        "--",
+        *cmd,
+    ]
+
+
+# Sent with every run. A request, not a guarantee: the model decides how it answers.
+ANSWER_STYLE = (
+    "Your final report (your message after the last tool call) is shown to the user in a small window "
+    "that draws no Markdown. Answer only what was asked, short and plain. Do not offer or suggest "
+    "further work. If code was asked for, give it in full. If a length for the final report is given "
+    "below, it wins over 'short'. This never limits the work itself."
+)
+
+# The line shown while Claude works. Fixed words only: nothing from the run goes into it.
+WORKING_LINE = "working..."
+_WORKING_LINES: dict[str, str] = {
+    **dict.fromkeys(("Glob", "Grep"), "searching files..."),
+    "Read": "reading files...",
+    **dict.fromkeys(("Edit", "MultiEdit", "Write", "NotebookEdit"), "editing files..."),
+    "Bash": "running a command...",
 }
+
+
+class Working(str):
+    """A line to show while Claude works: not part of the answer."""
 
 
 @dataclass
@@ -94,15 +134,34 @@ class ClaudeCodeClient:
         request: ClaudeCodeRequest,
         outcome: ClaudeCodeOutcome | None = None,
     ) -> AsyncIterator[str]:
+        if inside_repo(request.cwd):
+            raise ClaudeCodeError(IN_REPO_MESSAGE)
+        if request.cwd == DEFAULT_CODE_FOLDER:
+            try:
+                request.cwd.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise ClaudeCodeError(f"Couldn't create the folder {request.cwd}: {exc}") from exc
         if not request.cwd.exists():
             raise ClaudeCodeError(
                 f"Workspace directory does not exist: {request.cwd}"
             )
+        # From the system folders only: a "bwrap" planted earlier on PATH (by Code mode, say) is never used.
+        bwrap = shutil.which("bwrap", path=os.defpath)
+        if bwrap is None:
+            raise ClaudeCodeError(NO_SANDBOX_MESSAGE + "isn't installed. Install the bubblewrap package.")
+        not_found = (
+            f"`{self._binary}` not found on PATH. "
+            "Install Claude Code: https://docs.anthropic.com/en/docs/claude-code"
+        )
+        if shutil.which(self._binary) is None:
+            raise ClaudeCodeError(not_found)
 
-        cmd = self._build_command(request)
+        style = "\n\n".join(filter(None, (ANSWER_STYLE, request.append_system_prompt)))
+        cmd = self._build_command(dataclasses.replace(request, append_system_prompt=style))
         # Never the prompt itself: its length only.
         logger.info("spawn: %s with %d options, a prompt of %d characters (cwd=%s)", self._binary, len(cmd) - 3,
                     len(request.prompt), request.cwd)
+        cmd = _sandboxed(bwrap, cmd, request.cwd)
 
         env = dict(os.environ)
         # Stop Claude Code from probing for a TTY-friendly UI.
@@ -118,15 +177,13 @@ class ClaudeCodeClient:
                 env=env,
             )
         except FileNotFoundError as exc:
-            raise ClaudeCodeError(
-                f"`{self._binary}` not found on PATH. "
-                "Install Claude Code: https://docs.anthropic.com/en/docs/claude-code"
-            ) from exc
+            raise ClaudeCodeError(NO_SANDBOX_MESSAGE + "could not be started.") from exc
 
         parser = _StreamParser(outcome)
-        accumulated = ""
+        shown = Working(WORKING_LINE)
         assert proc.stdout is not None
         try:
+            yield shown
             async for raw in proc.stdout:
                 line = raw.decode(errors="replace").strip()
                 if not line:
@@ -137,11 +194,10 @@ class ClaudeCodeClient:
                     logger.debug("non-json output (%d characters)", len(line))
                     continue
 
-                fragment = parser.handle(event)
-                if not fragment:
-                    continue
-                accumulated += fragment
-                yield accumulated
+                parser.handle(event)
+                if parser.working != shown:
+                    shown = Working(parser.working)
+                    yield shown
 
             return_code = await proc.wait()
             stderr_bytes = b""
@@ -149,9 +205,14 @@ class ClaudeCodeClient:
                 stderr_bytes = await proc.stderr.read()
             if return_code != 0:
                 err = stderr_bytes.decode(errors="replace").strip()
+                if err.startswith("bwrap:"):  # it stopped before claude was started
+                    raise ClaudeCodeError(NO_SANDBOX_MESSAGE + f"can't run here ({err.splitlines()[0]})")
                 raise ClaudeCodeError(
                     f"claude exited with code {return_code}: {err or '(no stderr)'}"
                 )
+            answer = clean_answer(parser.answer())
+            if answer:
+                yield answer
         except asyncio.CancelledError:
             proc.terminate()
             try:
@@ -175,8 +236,7 @@ class ClaudeCodeClient:
         ]
 
         disallowed = [t for t in DEFAULT_DISALLOWED_TOOLS if not (request.allow_shell and t == "Bash")]
-        if disallowed:
-            cmd += ["--disallowedTools", *disallowed]
+        cmd += ["--disallowedTools", *disallowed, *REPO_DENY_RULES]
 
         if request.model:
             cmd += ["--model", request.model]
@@ -194,17 +254,27 @@ class _StreamParser:
     The interesting events are `stream_event` envelopes that carry Anthropic
     streaming primitives: `content_block_start`, `content_block_delta`,
     `content_block_stop`. We accumulate per-block state (a text block grows by
-    text_delta; a tool_use block grows by input_json_delta), then on
-    block_stop we emit a tool chip if the finished block was a tool_use.
-
-    Plain text deltas are emitted live so the bubble streams character by
-    character.
+    text_delta; a tool_use block grows by input_json_delta). `handle` returns
+    the new answer text, never anything about a tool.
     """
 
     def __init__(self, outcome: ClaudeCodeOutcome | None = None) -> None:
         self._blocks: dict[int, dict] = {}
-        self._outcome = outcome
+        self._outcome = outcome if outcome is not None else ClaudeCodeOutcome()
         self._closing: list[str] = []  # text blocks since the last tool call
+        self._last_text = ""
+        self.working = WORKING_LINE
+
+    def answer(self) -> str:
+        """The finished run's answer: the text after the last tool call, or, if none followed it,
+        the last thing Claude wrote."""
+        for block in self._blocks.values():  # text whose end never arrived still counts
+            if block["type"] == "text":
+                self._note_text(block["text"])
+        self._blocks.clear()
+        if not self._outcome.closing_text:
+            self._outcome.closing_text = self._last_text
+        return self._outcome.closing_text
 
     def handle(self, event: dict) -> str:
         if event.get("type") != "stream_event":
@@ -229,6 +299,8 @@ class _StreamParser:
             "text": "",
             "input_json": "",
         }
+        if block.get("type") == "tool_use":
+            self.working = _WORKING_LINES.get(block.get("name"), WORKING_LINE)
         return ""
 
     def _on_block_delta(self, inner: dict) -> str:
@@ -249,7 +321,7 @@ class _StreamParser:
 
     def _on_block_stop(self, inner: dict) -> str:
         idx = inner.get("index", 0)
-        state = self._blocks.get(idx)
+        state = self._blocks.pop(idx, None)
         if state is None:
             return ""
         if state.get("type") == "text":
@@ -263,17 +335,16 @@ class _StreamParser:
             tool_input = {}
         name = state.get("name") or "tool"
         self._note_tool(name, tool_input)
-        return _format_tool_chip(name, tool_input)
+        return ""
 
     def _note_text(self, text: str) -> None:
-        if self._outcome is None or not text.strip():
+        if not text.strip():
             return
+        self._last_text = text.strip()
         self._closing.append(text.strip())
         self._outcome.closing_text = "\n\n".join(self._closing)
 
     def _note_tool(self, name: str, tool_input: dict) -> None:
-        if self._outcome is None:
-            return
         self._closing = []
         self._outcome.closing_text = ""
         if name in _EDIT_TOOLS:
@@ -284,51 +355,58 @@ class _StreamParser:
 
 _EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 
-_TOOL_LINE = re.compile(
-    r"^\s*(?:" + "|".join(re.escape(m) for m in sorted(set(_TOOL_MARKERS.values()) | {"›"})) + r") [A-Za-z]\w*(?::.*)?$",
-    re.MULTILINE,
-)
+# The marks of a tool line ("› Read: x.py"), taken out before text is spoken.
+_TOOL_LINE = re.compile(r"^\s*(?:›|✎|\$|🔎|→|🌐|☐) [A-Za-z]\w*(?::.*)?$", re.MULTILINE)
 
 
 def strip_tool_lines(text: str) -> str:
-    """Claude Code bubble text without the tool chips (for speaking it aloud)."""
+    """Text without tool lines (for speaking it aloud)."""
     return re.sub(r"\n{3,}", "\n\n", _TOOL_LINE.sub("", text)).strip()
 
 
-def _format_tool_chip(name: str, tool_input: dict) -> str:
-    marker = _TOOL_MARKERS.get(name, "›")
-    detail = _summarize_tool_input(name, tool_input)
-    body = f"{name}{': ' + detail if detail else ''}"
-    return f"\n\n{marker} {body}\n"
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})[^`]*$")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+")
+# "**bold**", not the stars of a path pattern like src/**/*.py or of a power like 2 ** 3.
+_BOLD = re.compile(r"(?<![\w/*\\])\*\*(?=[^\s*/])(.+?)(?<=[^\s*/])\*\*(?![\w/*])")
 
 
-def _summarize_tool_input(name: str, inp: dict) -> str:
-    if name in {"Read", "Edit", "Write", "MultiEdit", "NotebookEdit"}:
-        return _shorten_path(inp.get("file_path") or inp.get("path") or "")
-    if name == "Bash":
-        cmd = inp.get("command") or ""
-        return cmd[:80] + ("…" if len(cmd) > 80 else "")
-    if name in {"Glob", "Grep"}:
-        bits = []
-        if inp.get("pattern"):
-            bits.append(str(inp["pattern"]))
-        if inp.get("path"):
-            bits.append(_shorten_path(str(inp["path"])))
-        return " in ".join(bits)
-    if name == "Task":
-        return str(inp.get("description") or inp.get("subagent_type") or "")[:60]
-    if name == "TodoWrite":
-        todos = inp.get("todos") or []
-        return f"{len(todos)} item(s)"
-    if name in {"WebFetch", "WebSearch"}:
-        return str(inp.get("url") or inp.get("query") or "")[:80]
-    return ""
+def _clean_line(line: str) -> str:
+    """One line of prose without Markdown marks; what stood between backticks is left as it was."""
+    spans: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        inner = match.group(2)
+        if len(inner) > 2 and inner[0] == inner[-1] == " ":
+            inner = inner[1:-1]
+        spans.append(inner)
+        return f"\0{len(spans) - 1}\0"
+
+    line = _CODE_SPAN.sub(keep, line.replace("\0", ""))
+    line = _BOLD.sub(r"\1", _HEADING.sub("", line).replace("`", ""))
+    return re.sub("\0(\\d+)\0", lambda m: spans[int(m.group(1))], line).rstrip()
 
 
-def _shorten_path(p: str) -> str:
-    if not p:
-        return ""
-    home = str(Path.home())
-    if p.startswith(home):
-        return "~" + p[len(home):]
-    return p
+def clean_answer(text: str) -> str:
+    """The answer for a plain-text bubble: no code fences, stray backticks, bold or heading marks,
+    and never two empty lines in a row. The code inside a fence is not touched."""
+    out: list[str] = []
+    fence = ""  # the mark that opened the code block we are in
+    blank = True  # nothing yet: leading empty lines are dropped
+    for line in text.splitlines():
+        mark = _FENCE.match(line)
+        if fence:
+            if mark and mark.group(1).startswith(fence) and line.strip() == mark.group(1):
+                fence = ""
+            else:
+                out.append(line)
+                blank = False
+            continue
+        if mark:
+            fence = mark.group(1)
+            continue
+        line = _clean_line(line)
+        if line or not blank:
+            out.append(line)
+        blank = not line
+    return "\n".join(out).rstrip()

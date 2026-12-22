@@ -47,6 +47,8 @@ from .llm.claude_code import (
     ClaudeCodeError,
     ClaudeCodeOutcome,
     ClaudeCodeRequest,
+    Working,
+    code_folder,
     strip_tool_lines,
 )
 from .llm.gemini import GeminiClient, GeminiReply, GeminiRequest, LabeledImage
@@ -199,6 +201,9 @@ HANDOFF_POLL_S = 0.25  # how often the clock and the percent of a running Write 
 TYPED_STATUS = "Draft typed into your window."  # the spoken status line of a draft typed in full
 
 
+HANDS_RETRY_S = 1.0
+
+
 class CompanionState(Enum):
     IDLE = auto()
     AWAITING_PROMPT = auto()
@@ -283,8 +288,8 @@ class CompanionStateMachine(QObject):
         backup (or strong first with the strong button) → streamed answer +
         [POINT] cursor animation.
       - code: question → spawn `claude -p` as a subprocess in a configured
-        workspace → stream Claude Code's progress (text + tool chips) into
-        the same bubble.
+        workspace → one "working" line in the same bubble, then Claude
+        Code's answer.
 
     Questions can be typed (input bar) or spoken (hold the talk key). Answers
     to spoken Vision questions are read aloud as they stream; with the input
@@ -328,10 +333,14 @@ class CompanionStateMachine(QObject):
         self._memory = ChatMemory()
 
         self._persisted: PersistedState = load_state()
-        if not self._persisted.claude_code_workspace:
-            self._persisted.claude_code_workspace = settings.claude_code_workspace
+        saved = self._persisted.claude_code_workspace
+        self._persisted.claude_code_workspace = code_folder(saved or settings.claude_code_workspace)
+        if saved and saved != self._persisted.claude_code_workspace:  # it pointed into Zov's own repo
+            save_state(self._persisted)
 
         self._state = CompanionState.IDLE
+        self._hands_lines: list[str] = []  # web-hands results not shown yet
+        self._hands_retry: asyncio.TimerHandle | None = None
         self._current_task: asyncio.Task | None = None
 
         # --- voice ---
@@ -461,6 +470,43 @@ class CompanionStateMachine(QObject):
         self.state_changed.emit(new_state)
 
     # --- entry points called by the app ---------------------------------------
+
+    def report_hands(self, text: str, ok: bool) -> None:
+        """A web-hands command's result, in the bubble (it never takes focus). While a question is
+        being asked, answered or waited on, the line waits until the bubble is free."""
+        self._hands_lines = [*self._hands_lines, text]  # every result is shown, none dropped
+        self._bubble_code("hands_ok" if ok else "hands_refused")
+        self._show_hands_lines()
+
+    def _show_hands_lines(self) -> None:
+        if not self._hands_lines:
+            return
+        busy = (
+            self._state not in (CompanionState.IDLE, CompanionState.RESPONDING)
+            or self._waiting is not None
+            or self._delivering is not None
+            or (self._reminder is not None and self._reminder.finishing is None)
+            or (self._current_task is not None and not self._current_task.done())
+            or self._overlay.input_visible()
+        )
+        if busy:
+            if self._hands_retry is None:
+                self._hands_retry = asyncio.get_running_loop().call_later(HANDS_RETRY_S, self._retry_hands_lines)
+            return
+        lines, self._hands_lines = self._hands_lines, []
+        self._overlay.set_bubble_mode(None)
+        self._overlay.set_bubble_math(False)
+        self._overlay.set_bubble_said("")
+        self._overlay.set_bubble_replies([])
+        self._overlay.set_bubble_hidden([])
+        self._overlay.update_bubble_footer("")
+        self._overlay.update_bubble_text("\n\n".join(lines))
+        self._explain("")
+        self._overlay.show_bubble()
+
+    def _retry_hands_lines(self) -> None:
+        self._hands_retry = None
+        self._show_hands_lines()
 
     def trigger_open_input(self) -> None:
         """Called when the hotkey fires or the tray icon is clicked."""
@@ -875,6 +921,13 @@ class CompanionStateMachine(QObject):
         logger.info("claude code shell access → %s", allow)
 
     def _on_workspace_changed(self, workspace: str) -> None:
+        if workspace and code_folder(workspace) != workspace:  # Zov's own repo was picked
+            workspace = code_folder(workspace)
+            self._overlay.apply_agent_mode(
+                self._persisted.agent_mode,
+                workspace=workspace,
+                allow_shell=self._persisted.claude_code_allow_shell,
+            )
         if not workspace or workspace == self._persisted.claude_code_workspace:
             return
         self._persisted.claude_code_workspace = workspace
@@ -3111,7 +3164,8 @@ class CompanionStateMachine(QObject):
         outcome = ClaudeCodeOutcome()  # edited files and Claude's closing text, for the speak switch
         accumulated = ""
         try:
-            workspace_str = workspace_override or self._persisted.claude_code_workspace or ""
+            # A typed @ path is used as it is (the client refuses one inside Zov's repo).
+            workspace_str = workspace_override or code_folder(self._persisted.claude_code_workspace or "")
             workspace = Path(workspace_str).expanduser()
 
             request = ClaudeCodeRequest(
@@ -3131,11 +3185,14 @@ class CompanionStateMachine(QObject):
                 else self._claude_code.stream_response(request)
             )
             async for chunk in stream:
-                accumulated = chunk
-                self._overlay.update_bubble_text(header + accumulated)
+                if isinstance(chunk, Working):  # gone as soon as the answer is shown
+                    self._overlay.update_bubble_text(header + chunk)
+                else:
+                    accumulated = chunk
+                    self._overlay.update_bubble_text(accumulated)
 
             if not accumulated.strip():
-                self._overlay.update_bubble_text(header + "(no output)")
+                self._overlay.update_bubble_text("(no output)")
             if speak:
                 await self._say_claude_code(outcome, accumulated)
             self._finish_question()
