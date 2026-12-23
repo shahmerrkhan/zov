@@ -47,9 +47,8 @@ to `NEEDS_SCREEN` if it opens a window. `run_all.sh` refuses `xephyr_*` and `rea
 
 | Suite | Why |
 |---|---|
-| `offline_privacy_gate` | 2 checks: of six flagged call sites, spots 1, 5 and 6 were approved on 2026-12-22 (in `bypass_sites.toml`); spots 2, 3 and 4 are still not approved |
+| `offline_privacy_gate` | 2 checks: of six flagged call sites, spots 1, 5 and 6 were approved on 2026-12-22 (in `bypass_sites.toml`); spots 2, 3 and 4 are still not approved. One line added since (`_sensitive_spans` in `privacy/ocr.py`) is also flagged and not reviewed |
 | `offline_privacy_ocr` | out of date: checks still expect the removed zoom re-read, and fake reads sit on blank pages that are now skipped; a rewrite is pending |
-| `offline_math_tex` | 1 check expects a very wide equation to break into at least 3 pictures; it breaks into 2, with no sideways bar |
 
 ## Live suite (by hand only)
 

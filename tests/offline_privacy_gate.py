@@ -1349,5 +1349,6 @@ check("R9 scan: no __new__ or __class__ change in clicky/", not [d for d in SCAN
 
 if not all(PASS):
     print("WHY the two 'approved sites' checks: of six flagged call sites, spots 1, 5 and 6 were approved on 2026-12-22; spots 2, 3 and 4 are still not approved")
+    print("WHY One line added since (`_sensitive_spans` in `privacy/ocr.py`) is also flagged and not reviewed")
 
 print(f"{sum(PASS)}/{len(PASS)} passed")
