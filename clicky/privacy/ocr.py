@@ -46,7 +46,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps
 from ..acting import words as word_lists
 from ..config import settings
 from ..writing.browsers import KNOWN_CLASSES as BROWSER_CLASSES
-from . import check, mask, patterns
+from . import check, mask, patterns, textfind
 
 logger = logging.getLogger(__name__)
 
@@ -466,7 +466,8 @@ BAND_PAD_PX = 3  # rows of that gap kept above and below each band
 CHUNK_PX = 1200  # a group of bands is closed once it is this tall (one tesseract run each)
 SIDE_PX = 12  # white space left and right of a band in the sheet
 DIGIT_RUN = re.compile(r"\d{4,}")  # a run of this many digits makes a doubtful line risky
-UNCLEAR_RULES = frozenset({"unreadable spot", "unclear text", "unclear number", "band not read", "window check crashed"})
+UNCLEAR_RULES = frozenset({"unreadable spot", "unclear text", "unclear number", "band not read", "window check crashed",
+                           "nothing read"})
 
 # Pack → the start of its letters' Unicode names.
 _ALPHABETS = {"Cyrillic": ("CYRILLIC",), "Greek": ("GREEK",), "Arabic": ("ARABIC",), "Hebrew": ("HEBREW",),
@@ -771,15 +772,18 @@ def _cell_groups(cells: list[Cell], which: list[int]) -> list[list[int]]:
 
 def _cell_sheet(image: Image.Image, boxes: list[Cell]) -> tuple[Image.Image, list[tuple[int, int]]]:
     """These cells stacked on white, a dark cell turned light: (the sheet, each cell's (top in the sheet,
-    height))."""
+    height)). Each cell's most common shade is made white too: a grey background next to the sheet's white
+    makes tesseract turn the whole cell solid black, text and all."""
     width = max(r - left for left, _, r, _ in boxes) + 2 * SIDE_PX
     sheet = Image.new("L", (width, sum(b - t for _, t, _, b in boxes) + BAND_GAP_PX * (len(boxes) + 1)), 255)
     where, top = [], BAND_GAP_PX
     for box in boxes:
         cut = image.crop(box).convert("L")
-        if statistics.median(cut.resize((32, 8)).getdata()) < 128:
-            cut = ImageOps.invert(cut)
-        sheet.paste(cut, (SIDE_PX, top))
+        counts = cut.histogram()
+        shade = counts.index(max(counts))
+        if shade < 128:
+            cut, shade = ImageOps.invert(cut), 255 - shade
+        sheet.paste(cut.point(lambda v, s=shade: min(255, v * 255 // s)), (SIDE_PX, top))
         where.append((top, box[3] - box[1]))
         top += box[3] - box[1] + BAND_GAP_PX
     return sheet, where
@@ -975,6 +979,10 @@ def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> t
             have[i] = tuple(per[i])
             _band_put(keys[i], have[i], job)
             _count("read")
+    # Every cell holds ink. One with no word of MIN_CHARS or more that was read surely (now or remembered)
+    # was not checked: check_region blacks it if it holds writing. Handed over per thread.
+    _stats_local.bare = [(c[0], c[1], c[2] - c[0], c[3] - c[1]) for i, c in enumerate(cells) if i in have
+                         and not any(_chars(w.text) >= MIN_CHARS and w.conf >= CONF_OK for w in have[i])]
     if cells and not have and last is not None and (not _slow(last) or picture):
         raise last  # tesseract can't run, or (picture) not one cell was read: nothing was checked, nothing is sent
     words: list[Word] = []
@@ -1170,6 +1178,8 @@ def _lowered(lines: list[_Line], rules: _Rules) -> bool:
 ASK_FAINT = "too faint to read"
 ASK_NUMBER = "long number it can't check"
 ASK_UNSURE = "not sure what it says"
+ASK_EMPTY = "nothing it can read"
+BARE = "nothing read"  # the rule name of a piece with writing blacked because no word in it was read
 
 
 def _touches(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
@@ -1197,6 +1207,47 @@ def _near_sensitive(rows: list[list[_Line]], rules: _Rules) -> set[int]:
     return out
 
 
+def _sensitive_spans(rows: list[list[_Line]], rules: _Rules) -> list[tuple[float, float]]:
+    """The heights (top, bottom) near a sensitive label or a row of dots, where a piece with nothing read is
+    not offered. It has no line of its own, so "near" is by height: `_near_sensitive`'s rows, stretched by
+    that many line spacings, which also covers the space under a label that is the last text there."""
+    out: list[tuple[float, float]] = []
+    for i, row in enumerate(rows):
+        if any(rules.dots.search(li.text) or {c for c, _ in word_lists.privacy_hits(li.text)} & rules.strong
+               for li in row):
+            near = [li for r in rows[max(0, i - rules.lines):i + rules.lines + 1] for li in r]
+            reach = rules.lines * APART * max(li.box[3] for li in row)
+            out.append((min(li.box[1] for li in near) - reach, max(li.box[1] + li.box[3] for li in near) + reach))
+    return out
+
+
+def _add_bare(bare: list[tuple[int, int, int, int]], lines: list[_Line], rows: list[list[_Line]], near: set[int],
+              rules: _Rules, boxes: list, asks: tuple, strong_boxes: list) -> tuple[list, tuple]:
+    """Black every piece with nothing read, and offer it like an unsure spot: one offer for the whole piece,
+    taking over the unsure offers inside it. A piece that looks private (near a sensitive label, its own
+    unsure text looks private, or something else blacks part of it) is not offered, nor is anything in it."""
+    spans = _sensitive_spans(rows, rules)
+    boxes, asks = list(boxes), list(asks)
+    for piece in bare:
+        left, top, width, height = piece
+        inside = [li for li in lines if left <= li.box[0] + li.box[2] / 2 < left + width
+                  and top <= li.box[1] + li.box[3] / 2 < top + height]
+        private = (any(id(li) in near or not _may_ask(li, rules) for li in inside)
+                   or any(top < b and top + height > a for a, b in spans))
+        touching = [b for b in boxes if _touches(b, piece)]
+        mine = [a for a in asks if a[0] in touching]
+        asks = [a for a in asks if a not in mine]
+        offered = {a[0] for a in mine}
+        solid = [b for b in touching if b not in offered] + [b for b in strong_boxes if _touches(b, piece)]
+        if private or solid:
+            boxes.append(piece)
+            continue
+        whole = _union([piece, *offered])
+        boxes = [b for b in boxes if b not in touching] + [whole]
+        asks.append((whole, mine[0][1] if mine else ASK_EMPTY, whole))
+    return boxes, tuple(asks)
+
+
 def _log_rules(by_rule: dict[str, list[int]], text_px: int = 0) -> None:
     """One numbers-only line: for each rule that blacked something, how many spots and how many pixels
     (and the text area they are measured against). It says which rule moved the hidden share."""
@@ -1221,6 +1272,37 @@ def _cover(box: tuple[int, int, int, int], cells: list[Cell], size: tuple[int, i
     return (left, top, right - left, bottom - top)
 
 
+def _with_writing(image: Image.Image, pieces: list[tuple[int, int, int, int]],
+                  deadline: float) -> list[tuple[int, int, int, int]]:
+    """Of the pieces with nothing read, those that hold writing, or that the detector can't tell about.
+    Plain shapes are left alone. Its yes or no is remembered by the piece's exact pixels."""
+    rgb = image.convert("RGB")
+    out, unknown = [], 0
+    for piece in pieces:
+        left, top, width, height = piece
+        cut = rgb.crop((left, top, left + width, top + height))
+        key = _pixel_key(cut, b"writing ")
+        with _cache_lock:
+            found = _writing_store.get(key)
+            if found is not None:
+                _writing_store.move_to_end(key)
+        if found is None:
+            found = textfind.has_writing(cut, deadline)
+            if found is None:
+                unknown += 1
+            else:
+                with _cache_lock:
+                    _writing_store[key] = found
+                    while len(_writing_store) > settings.ocr_band_cache_max:
+                        _writing_store.popitem(last=False)
+        if found is not False:
+            out.append(piece)
+    if pieces:
+        logger.info("privacy: nothing read in %d piece(s): %d with writing, %d couldn't be told, %d left",
+                    len(pieces), len(out) - unknown, unknown, len(pieces) - len(out))
+    return out
+
+
 def check_region(image: Image.Image, deadline: float, browser: bool = False, picture: bool = False) -> Region:
     """Read one window's pixels and say what to black and whether the whole window is private. `browser`:
     its top strip is read for the address. `picture`: the whole-picture check reads it (see `_read_cells`).
@@ -1229,7 +1311,9 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
     if not patterns.rules_readable():
         raise OcrError("the number rules couldn't be read")
     address, address_box = _address_hit(image, deadline, rules) if browser else ("", None)
+    _stats_local.bare = []
     lines, failed, crashed, cells = _read_cells(image, deadline, picture)
+    bare = _with_writing(image, list(_stats_local.bare), deadline)
     boxes: list[tuple[int, int, int, int]] = list(failed) + list(crashed)
     used: set[str] = {"band not read"} if failed else set()
     if crashed:
@@ -1255,10 +1339,15 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
     if address:
         strong_boxes.extend([_cover(address_box, cells, image.size)] if address_box else [])
         unboxed[0] += address_box is None
+    if bare:
+        used.add(BARE)
+        for piece in bare:
+            tally(BARE, piece)
     if not lines:
         _log_rules(by_rule)
+        boxes, asks = _add_bare(bare, [], [], set(), rules, boxes, (), strong_boxes)
         return Region(tuple(boxes), address, tuple(sorted(used)), 0, 0, lost_px, lost_px, tuple(strong_boxes),
-                      unboxed[0])
+                      unboxed[0], asks)
     rows = _rows(lines)
     lowered = _lowered(lines, rules)
     strip = rules.strip_px if browser else 0
@@ -1375,6 +1464,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
     asks = tuple(dict.fromkeys(
         (boxes[i], soft[i][1], soft[i][0].box) for i in sorted(offered)
         if not any(_touches(boxes[i], other) for other in clear)))
+    boxes, asks = _add_bare(bare, lines, rows, near, rules, boxes, asks, strong_boxes)
     return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)), len(lines),
                   len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px,
                   tuple(dict.fromkeys(strong_boxes)), unboxed[0], asks)
@@ -1386,12 +1476,14 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
 CACHE_WINDOWS = 20  # at most this many windows' last answers
 _cache: OrderedDict[int, tuple[tuple, Region]] = OrderedDict()  # frame id → (key, answer)
 _cache_lock = threading.Lock()
+_writing_store: OrderedDict[bytes, bool] = OrderedDict()  # a piece's pixel key → does it hold writing
 
 
 def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
         _band_store.clear()
+        _writing_store.clear()
         _early_tiles.clear()
 
 

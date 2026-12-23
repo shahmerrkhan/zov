@@ -343,7 +343,7 @@ O.check_region(PAGE, soon())
 got = [(c["argv"][3], c["argv"][c["argv"].index("--psm") + 1]) for c in calls()]
 check("real runner: pass 1, zoomed Latin, Cyrillic, Greek, script detection: one run each",
       got == [("Latin", "3"), ("Latin", "6"), ("Cyrillic", "6"), ("Greek", "6"), ("osd", "0")], got)
-check("the zoom is enlarged 3x", calls()[1]["bytes"] >= (40 + 6) * 3 * (12 + 6) * 3, calls()[1]["bytes"])
+check("the zoom is enlarged 3x", len(calls()) > 1 and calls()[1]["bytes"] >= (40 + 6) * 3 * (12 + 6) * 3, [c["bytes"] for c in calls()][:3])
 plan(out=HEADER, exit=1)
 check("a failed read: the check fails", bool(fails(lambda: O.check_region(PAGE, soon()))))
 
@@ -582,6 +582,101 @@ if os.path.exists("/usr/bin/tesseract") and os.path.exists(FONT):
     img, d, t = canvas("portal.example.com/home", ["Home"])
     t(200, 160, "Online banking", 30); t(200, 215, "Everyday 0048213377", 18); t(200, 250, "Balance $2,431.07", 18)
     hidden("online banking page with numbers", img, "Home - Opera")
+
+# ---------------------------------------------------------------- the stacked sheet, and pieces with nothing read
+import importlib
+from PIL import ImageChops, ImageDraw, ImageFont
+from clicky.privacy import check as K2
+from clicky.privacy import unsure as U
+O = importlib.reload(O)  # the real tesseract and clean module state, whatever the checks above replaced
+settings.ocr_timeout_s, settings.ocr_memory_cap_mb = 6.0, 400
+
+# grey panels on a dark page, light text: stacked on white, tesseract turned every piece solid black
+WORDS = ["orchard", "lantern", "harbour", "meadow", "copper", "window", "garden", "silver", "pocket", "bridge"]
+panels = Image.new("RGB", (1100, 640), (30, 30, 34))
+pen = ImageDraw.Draw(panels)
+font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 16)
+for i in range(5):
+    pen.rectangle((60, 30 + i * 122, 1040, 108 + i * 122), fill=(52, 52, 58))
+    pen.text((84, 58 + i * 122), f"{WORDS[2 * i]} {WORDS[2 * i + 1]}", font=font, fill=(232, 232, 232))
+text = " ".join(li.text for li in O._read_cells(panels, soon(), True)[0])
+found = sum(w in text for w in WORDS)
+check("stacked sheet: light text on grey panels on a dark page is read", found >= 9, f"{found}/10")
+
+WRITTEN = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 20)
+UNREAD = (("orchard", 40), ("copper", 200), ("garden", 360))  # three different pieces of writing, far apart
+def write(pen, word, y):
+    """Draws the word; its ink box, the last pixel included."""
+    pen.text((40, y), word, font=WRITTEN, fill=(0, 120, 200))
+    left, top, right, bottom = pen.textbbox((40, y), word, font=WRITTEN)
+    return left, top, right - 1, bottom - 1
+drawn = Image.new("RGB", (400, 460), "white")
+pen = ImageDraw.Draw(drawn)
+SHAPES = [write(pen, word, y) for word, y in UNREAD]
+blank = Image.new("RGB", (400, 460), (225, 225, 228))
+def all_black(img, box):
+    return img.crop((box[0], box[1], box[2] + 1, box[3] + 1)).getextrema() == ((0, 0), (0, 0), (0, 0))
+def rest_untouched(img):
+    changed = ImageChops.difference(img.convert("RGB"), drawn)
+    ImageDraw.Draw(changed).rectangle((30, 30, 140, 400), fill=(0, 0, 0))
+    return changed.getbbox() is None
+LOOK = K2.Look(verdicts=(K2.Verdict(1, 1, K2.CLEAR, box=(0, 0, 400, 460)),))
+
+reads = []
+O.read = lambda *a: (reads.append(1), [])[1]
+for name, run in (("one picture", lambda: O.check_picture(drawn, deadline=soon()).image),
+                  ("window check", lambda: O.check_screen(drawn, LOOK).image)):
+    O.clear_cache(); reads.clear()
+    first = run()
+    n = len(reads)
+    check(f"forced empty read, {name}: every drawn piece is black, blank space isn't",
+          n > 0 and all(all_black(first, b) for b in SHAPES) and rest_untouched(first))
+    again = run()
+    check(f"forced empty read, {name}: seen again, from memory, still black",
+          len(reads) == n and all(all_black(again, b) for b in SHAPES), len(reads) - n)
+    O._cache.clear()  # only the remembered read of each piece's pixels is left
+    again = run()
+    check(f"forced empty read, {name}: the remembered pieces alone keep it black",
+          len(reads) == n and all(all_black(again, b) for b in SHAPES), len(reads) - n)
+    O.clear_cache()
+    check(f"{name}: a truly blank image is left alone",
+          (O.check_picture(blank, deadline=soon()).image if name == "one picture"
+           else O.check_screen(blank, LOOK.__class__(verdicts=LOOK.verdicts)).image).tobytes() == blank.tobytes())
+
+def reading(*per_piece, image=drawn, tall=14):
+    """A fake read: the i-th drawn piece gives these (text, confidence) words."""
+    cells = O._cells(image)
+    tops = [O.BAND_GAP_PX]
+    for c in cells[:-1]:
+        tops.append(tops[-1] + c[3] - c[1] + O.BAND_GAP_PX)
+    O.read = lambda *a: [O.Word(t, (O.SIDE_PX + 5, tops[i] + 8, 60, tall), conf, (i, 0, j))
+                         for i, words in enumerate(per_piece) for j, (t, conf) in enumerate(words)]
+    O.clear_cache()
+    return O.check_region(image, soon(), picture=True)
+
+def covered(region, box):
+    return any(x <= box[0] and y <= box[1] and x + w > box[2] and y + h > box[3] for x, y, w, h in region.boxes)
+
+good = [("orchard", 95)]
+for name, words, black in (("two letters", [("OK", 96)], True), ("a lone 42", [("42", 96)], True),
+                           ("an unsure word", [("abc", 59)], True), ("short junk", [("@", 90), ("TY", 90)], True),
+                           ("three digits", [("128", 95)], False), ("a sure word of three", [("abc", 60)], False)):
+    got = reading(words, good, good)
+    check(f"no-words rule: {name} is {'blacked' if black else 'kept'}", covered(got, SHAPES[0]) == black, got.boxes)
+
+got = reading([], good, good)
+spots = U.collect(drawn, O.check_picture(drawn, deadline=soon()).asks)  # what the list is made from
+check("a blacked piece is offered for unhiding", len(got.asks) == 1 and len(spots) == 1
+      and spots[0].why == O.ASK_EMPTY, got.asks)
+labelled = Image.new("RGB", (400, 460), "white")  # a piece just under a label, and one far below
+pen = ImageDraw.Draw(labelled)
+under = [write(pen, word, y) for word, y in (("orchard", 40), ("copper", 100), ("garden", 360))][1]
+got = reading([("Card number", 96)], [], [], image=labelled, tall=24)
+check("just under a sensitive label: black and never offered, a piece far from it still is",
+      covered(got, under) and len(got.asks) == 1 and got.asks[0][0][1] > 300, got.asks)
+for name, words in (("private-looking unsure text", [("password", 40)]), ("a row of dots", [("••••••••", 40)])):
+    got = reading(words, good, good)
+    check(f"{name}: black and never offered", covered(got, SHAPES[0]) and not got.asks, got.asks)
 
 import shutil
 shutil.rmtree(TMP, ignore_errors=True)

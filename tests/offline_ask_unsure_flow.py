@@ -5,7 +5,7 @@ import asyncio, io, os, sys
 sys.argv = sys.argv[:3]
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness_bg import *  # noqa: F403
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QPushButton
 from clicky.privacy import capture as P
@@ -26,6 +26,7 @@ def page(spots=((40, 100, 60), (40, 300, 96))):
 SCREEN = [page()]
 UNSURE = [("blur gr xq", 40, 100, 40), ("Bus 4410 leaves", 40, 300, 70)]
 LINES = list(UNSURE)
+real_cells = O._read_cells
 O._read_cells = lambda image, deadline, picture=False: (
     [O._Line(t, (x, y, 200, 14), c, (i, 0)) for i, (t, x, y, c) in enumerate(LINES)], [], [], [])
 LOOK = C.Look(verdicts=(C.Verdict(1, 1, C.CLEAR, box=(0, 0, *SIZE)),))
@@ -186,6 +187,43 @@ for one in (False, True):
     until(lambda: r.sent and sm._current_task.done())
     check(f"{name}: a spoken question sends the unhidden pieces and lists them",
           seen(r) and seen(r, 40, 300) and listed() == 2)
+
+# --- a piece blacked because nothing in it was read: listed, unhidden and forgotten like an unsure spot
+O._read_cells, fake_cells = real_cells, O._read_cells
+real_read, O.read = O.read, lambda *a: []
+def unread_page(spots=((40, 100, "orchard"), (40, 300, "lantern harbour"))):
+    """Two rows of writing (a mark, a gap for `seen` and `black` to look at, a word) that the read gives nothing for."""
+    image = Image.new("RGB", SIZE, "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 16)
+    for x, y, word in spots:  # two words: the same pixels would count as one piece
+        draw.rectangle((x, y + 2, x + 7, y + 11), fill=(0, 150, 0))
+        draw.text((x + 14, y - 3), word, font=font, fill=(0, 150, 0))
+    return image
+for one in (False, True):
+    settings.one_picture = one
+    name = "one_picture on" if one else "one_picture off"
+    sm._unhidden.clear()
+    SCREEN[0] = unread_page()
+    r = question()
+    check(f"{name}: empty pieces go out black", black(r) and black(r, 40, 300))
+    check(f"{name}: and are listed", listed() == 2, listed())
+    click(ov._bubble._hidden_button); click(buttons("Unhide")[0]); spin(0.3)
+    check(f"{name}: unhiding an empty piece sends nothing yet", len(r.sent) == 1 and len(sm._unhidden) == 1)
+    r = question()
+    shown = [seen(r), seen(r, 40, 300)]
+    check(f"{name}: the next question sends that piece and only it", sorted(shown) == [False, True], shown)
+    r = question("writing", ("[NEED_SCREEN]", "a draft"))
+    until(lambda: len(r.sent) == 2)
+    check(f"{name}: Write never sends an unhidden empty piece", len(r.sent) == 2 and r.sent[1]
+          and all(green(d) == 0 for d in r.sent[1]), [green(d) for d in r.sent[-1]])
+    near = loop.run_until_complete(sm._closeup_image((70, 107)))
+    check(f"{name}: nor does Act's close-up, for an empty piece", near is not None and green(bytes(near)) == 0)
+    sm.clear_memory()
+    r = question()
+    check(f"{name}: clear memory forgets it", black(r) and black(r, 40, 300) and not sm._unhidden)
+    ov.dismiss(); spin(0.1)
+O._read_cells, O.read = fake_cells, real_read
 
 check("no screen text from the made-up lines is in the log", not logged("blur gr") and not logged("4410")
       and not logged("hunter"))
