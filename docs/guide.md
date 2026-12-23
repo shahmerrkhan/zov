@@ -1,6 +1,6 @@
 # Zov: how it works
 
-This is the detailed guide. For a quick overview and install steps, see the [README](../README.md).
+This is the detailed guide. For a quick overview, install steps, running the tests and sending a pull request, see the [README](../README.md).
 
 > Inside the code the program is still named `clicky` (the Python package, its folders and `python -m clicky`). Paths and commands below are written exactly as they are today. An app-menu entry installed earlier shows Zov after `make desktop-install` runs again.
 
@@ -12,6 +12,7 @@ This is the detailed guide. For a quick overview and install steps, see the [REA
 - [Write mode](#write-mode)
 - [Voice (hold to talk)](#voice-hold-to-talk)
 - [Code mode](#code-mode)
+- [Browser extension](#browser-extension)
 - [Usage estimates](#usage-estimates)
 - [The look and the bubble](#the-look-and-the-bubble)
 - [Running it as a desktop app](#running-it-as-a-desktop-app)
@@ -26,7 +27,7 @@ Zov has three modes. Switch between them on the input bar or with **Alt+1 / Alt+
 - **Write**: messy thoughts → a ready-to-send message, shown in the bubble and typed into the right boxes of the window you were in.
 - **Code**: prompt → `claude -p` ([Claude Code](https://docs.anthropic.com/en/docs/claude-code)) in a workspace you choose. Its progress (text and tool calls) streams into the same bubble.
 
-No proxy or server is needed: Zov calls the Gemini API directly, and the Groq API too when `GROQ_API_KEY` is set. Without a `GEMINI_API_KEY` or `TAVILY_API_KEY` Zov still starts (Code mode works), and a tray notification says what's off until the key is set.
+No proxy or server is needed: Zov calls the Gemini API directly, and the Groq API too when `GROQ_API_KEY` is set. Without a `GEMINI_API_KEY` or `TAVILY_API_KEY` Zov still starts (Code mode works), and a tray notification says what's off until the key is set. That notice only looks at the Gemini key: with just a Groq key, questions and drafts are still answered.
 
 ## Input bar buttons
 
@@ -34,7 +35,7 @@ There are no typed commands: what you type is sent exactly as typed (`/p` or `//
 
 ```
 [Vision|Code|Write]  ask anything…                                     ◫ area
-[strong] [search] [write]  [extra short|short|medium|long]       [speak: off]
+[strong] [search] [write]  [extra short|short|medium|long]  [clear memory] [speak: off]
 ```
 
 | Button | Key | Shown in | What it does |
@@ -62,7 +63,7 @@ There are no typed commands: what you type is sent exactly as typed (`/p` or `//
 
 ## Fast model, strong model, and the strong button
 
-Gemini is the main provider. With `GROQ_API_KEY` set (and `GROQ_FAST_MODEL` and `GROQ_MODEL` not empty), Groq is tried first where it can be.
+Zov uses two providers, Gemini and Groq. With `GROQ_API_KEY` set (and `GROQ_FAST_MODEL` and `GROQ_MODEL` not empty), Groq is tried first where it can be. Some jobs are always Gemini's: pointing, choosing where to type, checking a button before pressing it, and small helpers such as the memory summary and the spoken summary of a long answer. Without a Gemini key those are skipped.
 
 **Questions without a screenshot**
 
@@ -181,7 +182,7 @@ Hold **Fn+F5** (Linux key code 63, i.e. F5), say your question, let go. Zov tran
 - **Length words** anywhere in what you say ("briefly", "in detail", "tl;dr", "walk me through"…; the full list is in `clicky/llm/length.py`) only wake a check. They never set a length on their own. The fast model judges whether each one is an instruction about the answer or part of what you're saying ("tell Sam I'll explain briefly" doesn't count), text only, 3 s. If that fails (busy, limits, timeout, unreadable), the strong model tries (5 s); a model known to be daily-limited is skipped. If both fail, simple rules decide: after "tell X", "say that", "write that" or inside quotes it doesn't count; at the start or end, after "explain", "tell me", "give me", "can you"… or before "please" it does. If the rules can't tell, Vision uses the word anyway and Write and Code use the normal length. The bubble shows "checking length words…" meanwhile (usually under 2 s, worst case about 8 s), and the footer says what was applied: `length: short`, `length: short (checked by simple rules)`, `length: short (not double-checked)`, `length words not checked, so normal length`, or `heard two lengths, so normal length`. The check costs one extra fast-model request, only when a length word is heard, and isn't counted in the questions estimate.
 - **Code mode**: the transcript (keywords removed) lands in the input bar so you can fix misheard words. Length words light the matching length button (the hint line says how they were read), and you can change it. Enter runs it. The answer is spoken only with the **speak** switch on (edited files, then the closing report); otherwise it's silent.
 - **Stopping**: pressing the talk key again, Esc (from any app), closing the bubble, the input-bar hotkey, the tray's **Stop listening / speaking**, or quitting all stop the recorder, Whisper, Piper and playback.
-- **Silence**: if nothing is heard, the bubble says "didn't catch that" and there's no Gemini call. Silent stretches skip Whisper.
+- **Silence**: if nothing is heard, the bubble says "didn't catch that" and there's no model call. Silent stretches skip Whisper.
 - **No length limit.** There are safety nets instead: the key is re-checked once a second (a lost release stops listening), 2 minutes of pure silence stops it, less than 1 GB of free disk stops it, a piece Whisper can't finish in 60 s becomes `[part missing]`, and phrases Whisper repeats more than 3 times in a row are collapsed. Each piece's audio is deleted right after it's transcribed; no recording is kept.
 - **Memory**: voice and typed questions share one chat memory: the last 5 exchanges in full and a ~150-word summary of older ones, written by the fast model in the background after an answer.
 - The tray has a **Voice** on/off switch (remembered). `VOICE_ENABLED=false` in `.env` turns voice off completely.
@@ -196,13 +197,24 @@ The install commands for whisper.cpp and Piper are in the [README](../README.md#
 
 Click **Code** on the input bar's mode switch (or press **Alt+2**) to switch. In Code mode:
 
-- Your prompt is handed to a `claude -p` subprocess in the workspace shown under the input. Click the workspace chip to pick a different directory.
+- Your prompt is handed to a `claude -p` subprocess in the workspace shown under the input (`~/zov-code` until you choose another; it's created when first used). Click the workspace chip to pick a different directory.
+- Claude Code runs inside a `bwrap` sandbox. Zov's own folder, or one inside it, is never used as the workspace and can't be written to.
 - For one-off overrides, start your prompt with `@/path/to/dir ` (or `@"/path with spaces" `). That directory is used as the working directory for that single call.
 - The bubble streams Claude Code's prose and shows compact tool chips (`› Read foo.py`, `✎ Edit bar.py` and so on) so you can see what it's doing.
 - **Shell commands are blocked by default**. Flip the `shell: off` pill to `shell: on` to allow `Bash`. You'll get a confirmation dialog the first time, because this opens the door to `rm`, `git push`, package installs, and anything else the model decides to run. Turn it off when you don't need it.
 - File edits go through with `--permission-mode acceptEdits`; check `git diff` if you want to review what changed.
 
-Requirements: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) installed and signed in (`claude auth`). Zov calls the `claude` binary from PATH; override it with `CLAUDE_CODE_PATH` in `.env`. `CLAUDE_CODE_WORKSPACE`, `CLAUDE_CODE_MODEL` and `CLAUDE_CODE_MAX_TURNS` set the default workspace, the model and a turn cap.
+Requirements: the `bubblewrap` package, and [Claude Code](https://docs.anthropic.com/en/docs/claude-code) installed and signed in (`claude auth login`). Zov calls the `claude` binary from PATH; override it with `CLAUDE_CODE_PATH` in `.env`. `CLAUDE_CODE_WORKSPACE`, `CLAUDE_CODE_MODEL` and `CLAUDE_CODE_MAX_TURNS` set the default workspace, the model and a turn cap.
+
+## Browser extension
+
+`extension/` holds a Manifest V3 extension ("Zov hands") that lets Zov list, click, type, scroll and open pages in Google Chrome or Opera GX. Today only terminal commands drive it (`python -m clicky.webhands`); Vision, Write and Code don't use it. How to load it is in the [README](../README.md#browser-extension-for-development).
+
+- **Two locks.** The browser only obeys after you click the Zov icon or press **Ctrl+Shift+Y**, and that stays on until you click again or press Cancel on the browser's debugging bar. Zov only takes terminal commands when started with `make dev`.
+- **One locked tab.** `list` and `open` lock onto a tab and number what's on it; `click N` and `type N` use those numbers.
+- **Limits.** `type` only adds after the text already in a box. It never presses Enter and never types in a password box. Dropdown lists and file pickers aren't used.
+- **How it connects.** The browser starts a small relay (`clicky/webhands/host.py`, run by `/usr/bin/python3`) that talks to Zov over a private socket in `$XDG_RUNTIME_DIR`.
+- **Logs** hold the command, the result and the time taken, never page text, addresses or typed text.
 
 ## Usage estimates
 
@@ -221,7 +233,7 @@ Dark glass cards with Noto Sans type, and one colour per mode (**Vision** blue, 
 
 - **Input bar**: a Vision / Code / Write switch (click, or **Alt+1** / **Alt+2** / **Alt+3**), a box that grows with your text up to 8 lines and then scrolls (**Enter** sends, **Shift+Enter** adds a line, **Esc** closes), the ◫ area button, and a row of buttons under it (see [Input bar buttons](#input-bar-buttons)). In Code mode a third row shows the workspace and the `shell: off` switch.
 - **Listening pill**: while you hold the talk key, a small pill near the cursor shows a red dot and the time.
-- **Bubble**: up to 560 px wide, with the mode tag and × at the top, a quiet *you said: …* line for voice questions, the answer, and the footer. It never takes focus, so the window you were in stays focused.
+- **Bubble**: 600 px wide (`BUBBLE_MAX_WIDTH`), with the mode tag and × at the top, a quiet *you said: …* line for voice questions, the answer, and the footer. It never takes focus, so the window you were in stays focused.
   - Long answers scroll inside the bubble. It follows the streaming text and stays put when you scroll up to re-read.
   - Text is selectable: drag across it to copy.
   - **Drag** the bubble by its header or padding (any spot that isn't the answer text, scrollbar, footer links or × button). The cursor turns into a move handle when you can grab.
@@ -249,7 +261,7 @@ This writes two small files, with the repo's path filled in at install time: `~/
 - **GNOME 45+**: you need the [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) extension for the tray icon to show up.
 - **Screenshot size**: each monitor is resized to a 1600 px long edge before sending, to keep payloads small. The model points on a 0–1000 scale, so the downscale never affects where the cursor lands.
 - **Cursor**: Zov never moves the real system cursor. It draws its own blue pointer on a transparent overlay.
-- **System libraries**: `make check-system` checks the Qt runtime libraries and prints the `sudo apt install` line for anything missing (you run it yourself).
+- **System libraries**: `make check-system` checks Python, bubblewrap and the Qt runtime libraries and prints the `sudo apt install` line for anything missing (you run it yourself). The rest of the packages Zov needs are listed in the [README](../README.md#1-system-packages).
 
 ## How it fits together
 
@@ -315,4 +327,5 @@ Convert to screen pixels (clamped) → pointer animation
 | Usage estimates (daily Gemini, monthly Tavily) | `clicky/usage_store.py` |
 | Saved settings (workspace, shell switch, voice and speak switches, your name; the mode is never saved) | `clicky/state_store.py` |
 | Only one copy runs | `clicky/single_instance.py` |
+| Browser extension and its relay | `extension/`, `clicky/webhands/` |
 | Desktop launcher | `scripts/clicky-launch` |
