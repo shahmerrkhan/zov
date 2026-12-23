@@ -152,6 +152,8 @@ calls = []
 def fake_region(pixels, deadline, browser=False):
     calls.append(pixels.size); return O.Region()
 real_region, O.check_region = O.check_region, fake_region
+# These checks are about one early look: the job's later re-looks (up to 2 min) are off here.
+real_total, C.WARM_TOTAL_S = C.WARM_TOTAL_S, 0
 C.OCR_CHECK = REAL_OCR_CHECK  # the real OCR step and cache, with only the tesseract read faked
 try:
     O.clear_cache()
@@ -180,6 +182,7 @@ try:
     check("early: the dot moving and the keyboard going to Clicky's bar: the job still ends well",
           job.done.wait(20) and job.ok)
 finally:
+    C.WARM_TOTAL_S = real_total
     C.OCR_CHECK = ocr_ok
     O.check_region = real_region
     O.clear_cache()

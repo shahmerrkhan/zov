@@ -46,6 +46,7 @@ async def atspi_focus(cmd, pid, *args, **k):
 F.atspi = atspi_focus
 TWO = [field("0:1", "editor", multi=True, y=60), field("0:2", "notes", multi=True, y=500)]
 class BoxGem(ns["Gem"]):
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """The plan's box by a word in the request: pears -> box 2, anything else -> box 1."""
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         if "belongs to a web browser" in system_prompt: return '{"browser": false}'

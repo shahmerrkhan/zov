@@ -84,6 +84,7 @@ def api_error(code, details=None):
     return errors.APIError(code, {"error": {"code": code, "message": "x", "status": "S", "details": details or []}})
 
 class FakeModels:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Per-model behaviour: a reply string, an exception, or ('sleep', seconds)."""
     def __init__(self, **by_model):
         self.by_model, self.calls = by_model, []
@@ -96,7 +97,7 @@ class FakeModels:
         return b
 
 def run(t, mode, models, limits=None, ft=0.3, stt=0.5):
-    return asyncio.run(L.decide_length(t, mode, models, "fast", "strong", limits or Limits(), ft, stt))
+    return asyncio.run(L.decide_length(__import__("gate_fakes").words(t), mode, models, "fast", "strong", limits or Limits(), ft, stt))
 
 m = FakeModels(fast="1: content")
 d = run("what is this", "vision", m)
@@ -173,7 +174,7 @@ check("no Gemini client → rules", d.decided_by == "rules" and d.length == "lon
 
 async def cancelled():
     m = FakeModels(fast=("sleep", 5))
-    task = asyncio.ensure_future(L.decide_length("explain in detail", "vision", m, "fast", "strong", Limits(), 3, 5))
+    task = asyncio.ensure_future(L.decide_length(__import__("gate_fakes").words("explain in detail"), "vision", m, "fast", "strong", Limits(), 3, 5))
     await asyncio.sleep(0.05); task.cancel()
     try:
         await task; return False
@@ -212,7 +213,7 @@ st.EscGrab = FakeEsc
 st.active_window_target = lambda: None
 async def fake_clip(text): return True
 st.set_clipboard_text = fake_clip
-shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)
+shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)
 st.cleared_screens = lambda i: [shot]
 st.cleared_region = lambda *a: shot
 st._monitor_index_at_cursor = lambda: 1
@@ -228,6 +229,7 @@ class Router:
         self.calls.append((request, system_prompt)); on_text(self.text)
         return RoutedAnswer(GeminiReply(text=self.text, finish_reason=types.FinishReason.STOP), ModelChoice("fast", FASTM, "low", 10), 1, None)
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Judge replies per model; a search-query request gets a query."""
     def __init__(self, fast="1: instruction", strong="1: instruction", delay=0.0):
         self.by = {FASTM: fast, STRONGM: strong}; self.delay = delay; self.calls = []
@@ -240,10 +242,12 @@ class Gem:
         return b
     async def aclose(self): pass
 class Claude:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self): self.requests = []
     async def stream_response(self, request, outcome=None):
         self.requests.append(request); yield "Done."
 class Search:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self): self.queries = []
     async def search(self, q):
         from clicky.llm import web_search as W

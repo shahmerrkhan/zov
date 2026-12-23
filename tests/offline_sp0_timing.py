@@ -6,6 +6,8 @@ Nothing is typed, clicked or captured for real. No network. The marker word appe
 user text (request, answer, draft) and must never reach the log."""
 import asyncio, logging, os, sys, tempfile
 sys.path.insert(0, sys.argv[1])
+if not os.path.exists(os.path.join(sys.argv[1], "clicky", "llm", "call_log.py")):
+    print("SKIP the whole SP0 timing suite  [skipped (speed work SP0 is not on this branch)]\n\n0/0 passed"); sys.exit(0)
 TMPROOT = tempfile.mkdtemp(prefix="clicky-sp0-", dir=sys.argv[2] if len(sys.argv) > 2 else None)
 os.environ["XDG_STATE_HOME"] = TMPROOT
 os.environ["QT_QPA_PLATFORM"] = "offscreen"

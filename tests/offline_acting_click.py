@@ -65,6 +65,7 @@ class Limits:
     def is_daily_limited(self, m): return False
     def mark_daily_limited(self, m): pass
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, *replies): self.replies, self.prompts, self.systems = list(replies), [], []
     async def generate_text(self, request, system_prompt, model, thinking_level="low", max_output_tokens=0):
         self.prompts.append(request.user_prompt); self.systems.append(system_prompt)
@@ -76,7 +77,7 @@ def run_check(gem, boxes=(), buttons=(), with_buttons=False, target=SLACK, actin
     async def fields_of(pid): return list(boxes)
     async def buttons_of(pid): return list(buttons)
     ctx = ActingContext(opts, buttons_of=buttons_of) if acting else None
-    return asyncio.run(F.check_plan(f"draft {M}", f"tell the team {M}", target, gem, "fast", "strong", Limits(), capture,
+    return asyncio.run(F.check_plan(f"draft {M}", __import__("gate_fakes").words(f"tell the team {M}"), target, gem, "fast", "strong", Limits(), capture,
                                     fields_of, fast_timeout_s=0.5, strong_timeout_s=0.3, retry_timeout_s=0.2,
                                     second_request_s=0.4, acting=ctx, with_buttons=with_buttons))
 g = Gem(point_answer()); r = run_check(g)
@@ -120,11 +121,13 @@ BOXES = [[]]
 async def fake_fields(pid): return list(BOXES[0])
 A.list_fields = fake_fields
 def look_of(verdict, delay=0.0):
-    async def look(point):
+    async def look(point):  # B3.7 (S52): the fresh look, then the Gemini question handed back
         LOOKS.append(point)
-        if delay: await asyncio.sleep(delay)
-        if isinstance(verdict, BaseException): raise verdict
-        return verdict
+        async def ask():
+            if delay: await asyncio.sleep(delay)
+            if isinstance(verdict, BaseException): raise verdict
+            return verdict
+        return ask
     return look
 SAFE = {"kind": "button", "label": "New message", "safe": True}
 def click(label="New message", safe=True, does="opens the message box", look=SAFE, at=None, point=(100, 200), target=SLACK,
@@ -226,7 +229,7 @@ async def flow(first_answer, look=SAFE):
     task = ActTask(); task.expected = ExpectedWindow(70, 700, "Fakemail", ())
     actor = A.Actor(task, lambda: True, "", lambda s: None, None, look_of(look))
     async def chk():
-        return await F.check_plan("See you at 5.", "write sam@example.com about the meeting", MAILAPP, gem, "fast", "strong", Limits(),
+        return await F.check_plan("See you at 5.", __import__("gate_fakes").words("write sam@example.com about the meeting"), MAILAPP, gem, "fast", "strong", Limits(),
                                   capture, fields_of, fast_timeout_s=0.5, strong_timeout_s=0.3, retry_timeout_s=0.2,
                                   second_request_s=0.4, acting=ctx, tag=task.tag())
     r1 = await chk()

@@ -22,6 +22,7 @@ def plan(do, text): return json.dumps(dict(status="go", why="", name_on_screen=N
                                            steps=[{"box": 2, "do": do, "what": "message", "main": True, "text": text}]))
 NEW, PLAIN = f"shorter {SECRET}", f"typed plain {SECRET}"
 class FollowGem(Gem):
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Like a model that follows the prompt: it rewrites only when told what Clicky typed last time."""
     def __init__(self, always=None): super().__init__(); self.always = always
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -109,7 +110,7 @@ def fields_of(boxes):
     return f
 def run_check(boxes, earlier, decide):
     gem = FollowGem()
-    r = arun(F.check_plan(f"draft {SECRET}", f"request {SECRET}", NOTES, gem, "fast", "strong", Limits(), capture, fields_of(boxes),
+    r = arun(F.check_plan(f"draft {SECRET}", __import__("gate_fakes").words(f"request {SECRET}"), NOTES, gem, "fast", "strong", Limits(), capture, fields_of(boxes),
                           0.3, 0.2, earlier=earlier, retry_timeout_s=0.1, second_request_s=0.2, decide_follow_up=decide))
     return r, gem
 r, gem = run_check(SAME_TAB + [SUBJ], [E1, E2], True)

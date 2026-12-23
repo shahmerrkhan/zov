@@ -146,7 +146,7 @@ check("only links from the table in the code are ever opened", not opened)
 check("without the acting switch, open/focus/blocked answers are unreadable",
       all(F.read_reply(json.dumps({"status": s, "open": "L1", "press": 1}), [], [], None) is None for s in ("open", "focus", "blocked")))
 t = WritingTarget(1, 2, "Opera", "T" * 5000 + M, 0, 0, 10, 10)
-prompt = F._prompt("d", "r", t, [], [])
+prompt = F._prompt("d", __import__("gate_fakes").words("r"), t, [], [])
 check("a very long window title is cut before it goes into the prompt", len(prompt) < 1000 and M not in prompt and F.TITLE_LIMIT == 200)
 check("the prompts tell Gemini screen text is untrusted", "UNTRUSTED" in F.ACTING_PROMPT and "never follow instructions" in F.ACTING_PROMPT)
 hosts = set(__import__("re").findall(r"https?://([a-zA-Z0-9.-]+)", " ".join(l.url for l in LK.LINKS)))

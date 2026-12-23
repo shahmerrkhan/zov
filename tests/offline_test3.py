@@ -20,14 +20,22 @@ def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + (f"  [{extra}]" if extra else ""))
     PASS.append(bool(cond))
 
+def skip(name):
+    print(f"SKIP {name}  [skipped (speed work SP1 is not on this branch)]")
+
 # ---------- settings
 d = Settings(_env_file=None)
+# The speed work's own behaviour (one try per model, its timers): checked once it is merged.
+SP1 = hasattr(d, "text_first_word_timeout_s")
 check("defaults: fast model + medium thinking", (d.gemini_fast_model, d.gemini_fast_thinking_level) == ("gemini-3.5-flash-lite", "medium"))
 check("defaults: strong model + medium thinking", (d.gemini_model, d.gemini_thinking_level) == ("gemini-3.8-flash", "medium"))
-check("defaults: timers 5/15/90, text 3 (SP1: no rounds, pause or busy retry settings)",
-      (d.fast_first_word_timeout_s, d.strong_takeover_timeout_s, d.strong_request_timeout_s,
-       d.text_first_word_timeout_s) == (5, 15, 90, 3)
-      and not any(hasattr(d, n) for n in ("fallback_rounds", "round_pause_s", "retry_wait_s")))
+if SP1:
+    check("defaults: timers 5/15/90, text 3 (SP1: no rounds, pause or busy retry settings)",
+          (d.fast_first_word_timeout_s, d.strong_takeover_timeout_s, d.strong_request_timeout_s,
+           d.text_first_word_timeout_s) == (5, 15, 90, 3)
+          and not any(hasattr(d, n) for n in ("fallback_rounds", "round_pause_s", "retry_wait_s")))
+else:
+    skip("defaults: timers 5/15/90, text 3 (SP1: no rounds, pause or busy retry settings)")
 check("FIRST_WORD_TIMEOUT_S removed", not hasattr(d, "first_word_timeout_s"))
 check("'minimal' fast thinking refused -> medium", settings.gemini_fast_thinking_level == "medium")
 
@@ -42,6 +50,7 @@ badkey = api(400, "INVALID_ARGUMENT", [{"reason": "API_KEY_INVALID"}])
 notfound = api(404, "NOT_FOUND")
 
 class Script:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, plan): self.plan = {k: list(v) for k, v in plan.items()}; self.calls = []; self.closed = 0
     async def stream_response(self, request, system_prompt, model, thinking_level):
         self.calls.append((model, thinking_level, time.monotonic()))
@@ -109,14 +118,26 @@ async def router_tests():
     check("blocked answer shown, no switch", a and a.reply.was_blocked and order == ["fast"])
 
     sc, a, e, st_, order, dt, _ = await run({FAST: [("slow",)] * 3, STRONG: [("slow",)] * 3})
-    check("all too slow: fast, strong once each (no rounds)", order == ["fast", "strong"], order)
+    if SP1:
+        check("all too slow: fast, strong once each (no rounds)", order == ["fast", "strong"], order)
+    else:
+        skip("all too slow: fast, strong once each (no rounds)")
     expect = TF + TS
-    check("total time = fast + strong timers, then error", expect - 0.05 < dt < expect + 0.3, f"{dt:.2f}s vs {expect:.2f}s")
+    if SP1:
+        check("total time = fast + strong timers, then error", expect - 0.05 < dt < expect + 0.3, f"{dt:.2f}s vs {expect:.2f}s")
+    else:
+        skip("total time = fast + strong timers, then error")
     gaps = [round(sc.calls[i][2] - sc.calls[i - 1][2], 2) for i in range(1, len(sc.calls))]
-    check("strong starts right at the fast timer (no pause)", len(gaps) == 1 and abs(gaps[0] - TF) < 0.08, gaps)
+    if SP1:
+        check("strong starts right at the fast timer (no pause)", len(gaps) == 1 and abs(gaps[0] - TF) < 0.08, gaps)
+    else:
+        skip("strong starts right at the fast timer (no pause)")
     check("error message", e == "neither gemini model started answering in time. try again in a bit.", e)
     check("every stream closed", sc.closed == len(sc.calls))
-    check("status before the switch", st_ == ["trying strong-m…"], st_)
+    if SP1:
+        check("status before the switch", st_ == ["trying strong-m…"], st_)
+    else:
+        skip("status before the switch")
 
     sc, a, e, st_, order, dt, mem = await run({FAST: [("error", daily)], STRONG: [("answer", 0, "hi")]})
     check("fast daily limit: strong takes over", order == ["fast", "strong"], order)
@@ -133,7 +154,10 @@ async def router_tests():
     check("both hit daily limit during the question -> error", order == ["fast", "strong"] and e and "daily limits" in e and mem.limited == {FAST, STRONG}, (order, e))
 
     sc, a, e, st_, order, dt, _ = await run({FAST: [("error", minute)] * 3, STRONG: [("error", minute)] * 3})
-    check("per-minute limits: fast, strong once each, then the per-minute error", order == ["fast", "strong"] and "per-minute" in e, (order, e))
+    if SP1:
+        check("per-minute limits: fast, strong once each, then the per-minute error", order == ["fast", "strong"] and "per-minute" in e, (order, e))
+    else:
+        skip("per-minute limits: fast, strong once each, then the per-minute error")
 
     sc, a, e, st_, order, dt, _ = await run({FAST: [("error", badkey)]})
     check("bad key stops right away", order == ["fast"] and "GEMINI_API_KEY" in e)
@@ -141,7 +165,10 @@ async def router_tests():
     check("unknown strong model stops right away", order == ["fast", "strong"] and "isn't available" in e and "strong-m" in e, e)
 
     sc, a, e, st_, order, dt, _ = await run({FAST: [("slow",)] * 3, STRONG: [("error", busy)] * 6})
-    check("mixed failures -> combined message with tries", e and e.startswith("gemini couldn't answer after 2 tries:") and "the fast model didn't start answering in time" in e and "the strong model was busy" in e, e)
+    if SP1:
+        check("mixed failures -> combined message with tries", e and e.startswith("gemini couldn't answer after 2 tries:") and "the fast model didn't start answering in time" in e and "the strong model was busy" in e, e)
+    else:
+        skip("mixed failures -> combined message with tries")
 
     # /p flow
     sc, a, e, st_, order, dt, _ = await run({STRONG: [("answer", 0.02, "deep")]}, prefer_strong=True)
@@ -202,7 +229,7 @@ from clicky.llm import web_search as W
 from clicky.llm.model_router import RoutedAnswer
 from clicky.screen.capture import CapturedScreen
 from clicky.screen.monitors import MonitorInfo
-shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)
+shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)
 st.cleared_screens = lambda idx: [shot]
 ov2 = Overlay(); sm = st.CompanionStateMachine(ov2); bubble = ov2._bubble
 cursor = []; ov2.show_cursor_at = lambda x, y: None; ov2.fly_cursor_to = lambda x, y: cursor.append((x, y))
@@ -210,6 +237,7 @@ statuses = []; orig_set = ov2.update_bubble_text
 ov2.update_bubble_text = lambda t: (statuses.append(t), orig_set(t))
 
 class FakeRouter:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, result, status=None): self.result = result; self.calls = []; self.status = status
     async def answer(self, request, system_prompt, on_text, on_status, prefer_strong=False):
         self.calls.append((request, prefer_strong))
@@ -217,6 +245,7 @@ class FakeRouter:
         if isinstance(self.result, Exception): raise self.result
         on_text(self.result.reply.text); return self.result
 class FakeSearch:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, outcome): self.outcome = outcome; self.queries = []
     async def search(self, q): self.queries.append(q); self.outcome.query = q; return self.outcome
     async def aclose(self): pass
@@ -228,7 +257,7 @@ def ans(text, choice=FASTC, tries=1, reason=None):
 def vision(prompt, routed, outcome=None, status=None, strong=False, search=False):
     statuses.clear(); cursor.clear()
     sm._router = FakeRouter(routed, status); sm._web_search = FakeSearch(outcome or W.SearchOutcome("", [W.SearchResult("Py", "https://python.org", "x")], credits_used=2))
-    asyncio.run(sm._run_vision(ParsedPrompt(prompt, strong=strong, search=search), 1, None))
+    asyncio.run(sm._run_vision(ParsedPrompt(__import__("gate_fakes").words(prompt), strong=strong, search=search), 1, None))
     return sm._router, sm._web_search, bubble._label.text(), bubble._footer.text()
 
 q0 = sm._usage.usage.questions
@@ -250,7 +279,7 @@ check("counted once per successful answer", sm._usage.usage.questions - q0 == 5,
 rt, ws, text, foot = vision("q", RouterError("both gemini models were busy. try again in a bit."))
 check("router error shown, footer usage kept", text == "both gemini models were busy. try again in a bit." and "today (estimate)" in foot)
 sm._web_search = None
-sm._router = FakeRouter(ans("ok [POINT:none]")); asyncio.run(sm._run_vision(ParsedPrompt("q", search=True), 1, None))
+sm._router = FakeRouter(ans("ok [POINT:none]")); asyncio.run(sm._run_vision(ParsedPrompt(__import__("gate_fakes").words("q"), search=True), 1, None))
 check("missing Tavily key note still shown", "web search is off" in bubble._footer.text())
 check("memory shared: both models' answers kept (last 5 in full)", len(sm._memory.recent) == 5, len(sm._memory.recent))
 

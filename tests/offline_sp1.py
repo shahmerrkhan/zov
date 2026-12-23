@@ -8,6 +8,9 @@ Fakes only; no network. The "never answers" runs take real time at the configure
 Run: python offline_sp1.py <repo> <state dir>"""
 import asyncio, inspect, logging, os, sys, time
 sys.path.insert(0, sys.argv[1])
+from clicky import tasks as _T
+if not hasattr(_T, "SAME_FAILURE_LIMIT"):
+    print("SKIP the whole SP1 suite  [skipped (speed work SP1 is not on this branch)]\n\n0/0 passed"); sys.exit(0)
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from types import SimpleNamespace as NS

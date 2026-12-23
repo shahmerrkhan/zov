@@ -98,7 +98,7 @@ sm._tasks._wall = real_wall
 
 # ---- two tasks, and the label
 setup(idle=0.0, delay=0.05); ask(BG_REQ); until(lambda: logged("draft ready"))
-other = sm._tasks.start(f"second very long {MARK}", st.WritingTarget(88, 5151, "Thunderbird", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(f"second very long {MARK}"))
+other = sm._tasks.start(__import__("gate_fakes").words(f"second very long {MARK}"), st.WritingTarget(88, 5151, "Thunderbird", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words(f"second very long {MARK}")))
 sm._tasks._tasks[0].label = "email to Taaha"
 ask(FG_REQ)
 check("the reminder names the task with Gemini's own label when there is one", ov._bubble.text() == "You still have an unfinished task: email to Taaha.", ov._bubble.text())

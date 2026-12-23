@@ -199,7 +199,7 @@ C.OCR_CHECK = ocr_ok
 slow = run(C.look(Fake([tree], grab_delay=0.6).sources(), limit_s=0.3))
 check("look time limit: a look past the limit sends nothing (black, not sendable, note)",
       not slow.sendable and slow.local_image().getbbox() is None and C.NOTE_TOO_SLOW in slow.note())
-check("the look time limit is 8 s (S45)", C.LOOK_LIMIT_S == 8.0)
+check("the look time limit is 15 s (the OCR backstop)", C.LOOK_LIMIT_S == 15.0)
 C.OCR_CHECK = ocr_fail
 check("production OCR step is the real check", C.ocr_check.__name__ == "ocr_check")
 

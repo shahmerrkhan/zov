@@ -1,8 +1,9 @@
 """The automatic handoff of a slow Write request to the background.
 Part 1: the steps, the percent and the pausable clock alone (clicky/progress.py).
 Part 2: through Clicky's state machine with fakes (harness_bg.py)."""
-import sys
+import os, sys
 sys.path.insert(0, sys.argv[1])
+os.environ["GEMINI_API_KEY"] = "fake"  # no .env needed (harness_bg is only imported in part 2)
 from clicky import progress as P
 PASS1 = []
 def check1(name, cond, extra=""):
@@ -88,6 +89,7 @@ if "--part1" in sys.argv:
     print(f"\n{sum(PASS1)}/{len(PASS1)} passed"); sys.exit(0 if all(PASS1) else 1)
 sys.argv = [a for a in sys.argv if a != "--part1"]
 from harness_bg import *
+st.HIDE_FOR_LOOK_S = 0  # R5: these checks time the handoff on fixed marks; the hide still happens, without the compositor wait
 PASS.extend(PASS1)
 
 # ====================== Part 2: through Clicky (marks scaled down: 30 s -> 0.3 s, 90 s -> 0.9 s)
@@ -177,8 +179,8 @@ setup(fg_delay=0.6); sm._writing_target = TERM; CURRENT[0] = TERM; ask(FG_REQ)
 ok = until(lambda: sm._state == st.CompanionState.IDLE and sm._typer.calls != [], 4.0)
 check("G. a terminal request is never handed off (it is typed plainly, in the foreground)", ok and handoffs() == [] and sm.background_count() == 0)
 setup(delay=3.0, fg_delay=0.6)
-for i in range(3): sm._tasks.start(f"filler {i} very long", st.WritingTarget(200 + i, 5151, "Mousepad", "x", 0, 0, 10, 10),
-                                  payload=st.ParsedPrompt(f"filler {i} very long")).reminded = True
+for i in range(3): sm._tasks.start(__import__("gate_fakes").words(f"filler {i} very long"), st.WritingTarget(200 + i, 5151, "Mousepad", "x", 0, 0, 10, 10),
+                                  payload=st.ParsedPrompt(__import__("gate_fakes").words(f"filler {i} very long"))).reminded = True
 ask(FG_REQ)
 ok = until(lambda: sm._state == st.CompanionState.IDLE and sm._typer.calls != [], 4.0)
 check("G. with 3 background tasks already running there is no room: the request stays in the foreground and finishes",

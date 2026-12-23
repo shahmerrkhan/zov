@@ -195,6 +195,7 @@ from google.genai import types
 
 class Provider:
     """A fake provider: records what it was handed and whether the door had sealed it."""
+    CHECKS_SEAL = True  # stands in for GeminiClient (R2: the door calls only declared providers)
     def __init__(self, reply="an answer"):
         self.got, self.reply = [], reply
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -208,6 +209,7 @@ class Provider:
         self.got.append(("warm", model)); return True
     async def aclose(self): pass
 class Search:
+    CHECKS_SEAL = True  # stands in for WebSearch (R2)
     def __init__(self): self.got = []
     async def search(self, query):
         self.got.append((query, G.is_sealed(query)))
@@ -227,7 +229,6 @@ check("door: the provider got a checked copy with the API key hidden", KEYS[0] n
 check("door: the reply comes back as model text from this session", type(out) is G.ModelText and G.from_this_session(out))
 check("door: the reply is kept as written (D7 runs on the way out, not in)", out == "an answer")
 
-D._LENIENT = False
 n = len(prov.got)
 for name, req, sp_ in [("a plain-string prompt", GeminiRequest(user_prompt="q"), SPD),
                        ("a plain-string system prompt", gate_req(), "sys"),
@@ -267,7 +268,6 @@ check("door.search (D8): a planted IBAN in a result title and a card number in a
 check("door.warm_up: passes the model name only", run(door.warm_up("fast-m")) and prov.got[-1] == ("warm", "fast-m"))
 
 # the providers refuse unsealed requests (strict, as from 3.8)
-GM._ACCEPT_UNSEALED = WS._ACCEPT_UNSEALED = False
 gc = GM.GeminiClient(api_key="fake")
 seen = {}
 async def fake_gc(**kw):
@@ -286,7 +286,6 @@ async def tav_ok(query, **kw):
 ws._client.search = tav_ok
 check("tavily client: an unsealed query is refused, nothing sent", raises(lambda: run(ws.search("weather")), WS.UnsealedQuery) and not tav)
 check("tavily client: a door-sealed query is sent", run(D.Door(lambda: None, lambda: ws).search(G.user_words("weather"))).ok and tav == ["weather"])
-GM._ACCEPT_UNSEALED = WS._ACCEPT_UNSEALED = True
 
 # =================================================================================================
 # 3.3 the four missed callers, the system prompt, search results, Code mode's text, restored drafts
@@ -334,7 +333,7 @@ class L:
     def is_daily_limited(self, m): return False
     def mark_daily_limited(self, m): pass
 p_len = Rec("1: instruction")
-dec = run(LEN.decide_length(f"explain this in detail, my iban is {IBAN} and my password", "vision", D.Door(lambda: p_len), "f", "s", L()))
+dec = run(LEN.decide_length(G.user_words(f"explain this in detail, my iban is {IBAN} and my password"), "vision", D.Door(lambda: p_len), "f", "s", L()))
 check("length judge: the request went through the door sealed", p_len.got and p_len.got[-1][2])
 check("length judge: a spoken IBAN is [hidden]", IBAN not in last_prompt(p_len) and "[hidden]" in last_prompt(p_len))
 check("length judge: 'password' in the transcript is left alone", "my password" in last_prompt(p_len))
@@ -343,16 +342,16 @@ check("length judge: still decides from the reply", dec.decided_by == "fast")
 # name reply
 p_name = Rec('{"kind": "name", "name": "Sam"}')
 hist = [ConversationTurn(G.user_words("hi"), ans("hello"))]
-nr = run(NAME.read_name_reply(f"I'm Sam, card {CARD}", hist, D.Door(lambda: p_name), "f", "s", L()))
+nr = run(NAME.read_name_reply(G.user_words(f"I'm Sam, card {CARD}"), hist, D.Door(lambda: p_name), "f", "s", L()))
 check("name reply: the request went through the door sealed, history as model text", p_name.got[-1][2] and nr.kind == NAME.NAME)
 check("name reply: a planted card number is [hidden]", CARD not in last_prompt(p_name))
-bad_nr = run(NAME.read_name_reply("Sam", [ConversationTurn(G.user_words("hi"), "hello")], D.Door(lambda: p_name), "f", "s", L()))
+bad_nr = run(NAME.read_name_reply(G.user_words("Sam"), [ConversationTurn(G.user_words("hi"), "hello")], D.Door(lambda: p_name), "f", "s", L()))
 check("name reply: a hand-built history answer is refused (nothing sent, reply unknown)",
       len(p_name.got) == 1 and bad_nr.kind == NAME.UNKNOWN)
 
 # search query
 p_q = Rec('"best pizza nyc".')
-q, by_model = run(SQ.write_search_query(D.Door(lambda: p_q), "f", f"best pizza, card {CARD}", []))
+q, by_model = run(SQ.write_search_query(D.Door(lambda: p_q), "f", G.user_words(f"best pizza, card {CARD}"), []))
 check("search query: the request went through the door sealed; the card number hidden", p_q.got[-1][2] and CARD not in last_prompt(p_q))
 check("search query: the tidied query keeps the model-text type", by_model and q == 'best pizza nyc"' and type(q) is G.ModelText)
 srch2 = Search()
@@ -392,7 +391,7 @@ check("Write prompt: a card number in box text is [hidden]", CARD not in pr)
 check("Write prompt: an IBAN in box text is [hidden]; the rest of the box text stays", IBAN not in pr and "thanks" in pr)
 check("Write prompt: box text holding a list phrase is hidden whole", "Enter your password" not in pr)
 check("Write prompt: a card number in the user's own words is [hidden]", pr.count("[hidden]") >= 3)
-check("Write prompt: the whole prompt is gate text", isinstance(F._prompt("d", "r", NOTES_T, [box("Notes")], []), G.Prompt))
+check("Write prompt: the whole prompt is gate text", isinstance(F._prompt("d", G.user_words("r"), NOTES_T, [box("Notes")], []), G.Prompt))
 check("service notes: a private title gives no note", F.service_note("Firefox", F.window_title("Sign in - My Bank")) is None)
 check("service notes: the note comes from the cleaned title", F.service_note("Firefox", F.window_title("Inbox (3) - you@example.com - Gmail")) is not None)
 pm = Rec('{"piece": 1}')
@@ -409,7 +408,8 @@ rr = F.read_reply(plan, [box("Notes")], [])
 check("plan reply: a piece read from a gated answer stays model text", type(rr.steps[0].text) is G.ModelText and rr.steps[0].text == "Hi {MY_NAME}")
 from clicky.writing import my_name as MN
 filled = MN.fill_name(rr.steps[0].text, "Sam")
-check("name fill keeps the piece's type", type(filled) is G.ModelText and filled == "Hi Sam" and G.from_this_session(filled))
+check("name fill: the user's name inside a model-text piece gives a Prompt holding both kinds (B3R R2: fill_slot keeps both)",
+      type(filled) is G.Prompt and filled == "Hi Sam" and G._kinds_of(filled) == {"model text", "user words"}, (type(filled), G._kinds_of(filled)))
 shown = FL.shown_text([F.Step(G.model_reply("Hi", G._new_serial()), G.model_reply("subject", G._new_serial())),
                        F.Step(G.model_reply("Body", G._new_serial()), G.model_reply("message", G._new_serial()), main=True)])
 check("shown text of a gated plan is a gate Prompt, accepted back as a history answer", type(shown) is G.Prompt and shown == "Subject: Hi\n\nBody"
@@ -487,6 +487,867 @@ gem = hns["Gem"](**{hns["FAST"]: [need]})
 check("D5: 'needs the screen' → not typed", hns["write"](gem) == [] and all(c["images"] == 0 for c in gem.calls))
 import gate_fakes; gate_fakes.install(ST)
 
-D._LENIENT = True
+# =================================================================================================
+# 3.7 Close-up timing (S52): the fresh look first (its own limit), CLOSEUP_LIMIT_S around Gemini only
+import time as _t
+from clicky.acting import closeup as CU, guard as GD
+class SlowClient:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
+    def __init__(self, delay, reply): self.delay, self.reply, self.calls = delay, reply, 0
+    async def generate_text(self, request, system_prompt, model, thinking_level="low", max_output_tokens=256):
+        self.calls += 1; await asyncio.sleep(self.delay); return self.reply
+LOOK_S = [0.0]; SHOTS = []
+def slow_closeup(box, spot):
+    SHOTS.append(box); _t.sleep(LOOK_S[0])
+    return None if LOOK_S[0] < 0 else G.encode(G.from_mask(Image.new("RGB", (box[2], box[3]), (20, 20, 20)), (0, 0), True), 85)
+real_cc, real_mon, real_client, real_atspi = ST.cleared_closeup, ST.enumerate_monitors, HB.sm._client, F.atspi
+ST.cleared_closeup, ST.enumerate_monitors = slow_closeup, lambda: [MonitorInfo(1, 0, 0, 1920, 1080)]
+async def nothing_at(*a): return {"ok": True, "found": False}
+F.atspi = nothing_at
+SPOT_T = WritingTarget(61, 6161, "Mousepad", "notes.txt - Mousepad", 0, 0, 1200, 800)
+def spot(look_s, gem_s, reply='{"text_box": true}'):
+    LOOK_S[0] = look_s; c = SlowClient(gem_s, reply); HB.sm._client = lambda: c
+    t0 = _t.monotonic(); why = run(F.spot_check(SPOT_T, (300, 300), HB.sm._closeup_says_text_box))
+    return why, _t.monotonic() - t0, c
+check("close-up timing: the 2 s limit is unchanged", GD.CLOSEUP_LIMIT_S == 2.0 and CU.LOOK_WAIT_S > PC.LOOK_LIMIT_S)
+why, took, c = spot(3.0, 1.0)
+check("S52 text box: a 3 s look then a 1 s answer → allowed (the look isn't counted)", why is None and c.calls == 1 and took >= 3.9, (why, took))
+why, took, c = spot(0.5, 2.5)
+check("S52 text box: a 0.5 s look then a 2.5 s answer → no click, cut 2 s after the look", why is not None and "in time" in why and 2.4 <= took < 3.0, (why, took))
+why, took, c = spot(-1, 0.0)
+check("close-up: no image may leave → no click, Gemini never asked", why is not None and c.calls == 0, why)
+SAFE_B = '{"kind": "button", "label": "New message", "safe": true}'
+def button(look_s, gem_s):
+    LOOK_S[0] = look_s; c = SlowClient(gem_s, SAFE_B); HB.sm._client = lambda: c
+    try: return run(CU.ask_in_time(HB.sm._closeup_look_at_button, (300, 300), GD.CLOSEUP_LIMIT_S))
+    except asyncio.TimeoutError: return "timed out"
+check("S52 button: a 3 s look then a 1 s answer → read", button(3.0, 1.0) == {"kind": "button", "label": "New message", "safe": True})
+check("S52 button: a 0.5 s look then a 2.5 s answer → timed out (no click)", button(0.5, 2.5) == "timed out")
+check("close-up: each question took its own fresh look", len(SHOTS) == 5, len(SHOTS))
+import inspect
+from clicky.acting import actor as AC
+check("both callers time the close-up with ask_in_time (no wait_for around the look)",
+      "ask_in_time(self._button_look" in inspect.getsource(AC.Actor.click_point) and "ask_in_time(closeup" in inspect.getsource(F.spot_check)
+      and "asyncio.wait_for" not in inspect.getsource(AC.Actor.click_point) and "asyncio.wait_for" not in inspect.getsource(F.spot_check))
+ST.cleared_closeup, ST.enumerate_monitors, HB.sm._client, F.atspi = real_cc, real_mon, real_client, real_atspi
+
+# =================================================================================================
+# 3.8 Strict gate: the lenient paths are gone; no bypass (static scan); a leak test on what leaves the door
+import ast, pathlib
+from clicky.llm import gemini as GM2, web_search as WS2
+ROOT = pathlib.Path(sys.argv[1]) / "clicky"
+check("strict: the door has no lenient path left, the providers no unsealed path",
+      not hasattr(D, "_LENIENT") and not hasattr(GM2, "_ACCEPT_UNSEALED") and not hasattr(WS2, "_ACCEPT_UNSEALED")
+      and "let through" not in open(D.__file__).read())
+# B3R R6: the no-bypass scan walks every name and attribute reference in clicky/ (bypass_scan.py); the
+# approved sites live in bypass_sites.toml. A new site fails here until it is added there on purpose.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bypass_scan as BS
+SCAN = BS.scan(ROOT)
+def scan_check(key, name):
+    got, ok = SCAN[key], BS.approved(key)
+    check(name, got == ok, sorted(got ^ ok))
+scan_check("names", "no bypass: every reference to a sensitive name (makers, seal, _KEY, _same, _image, sendable, local_copy, "
+           "provider classes and methods) is at an approved site, aliases and bound methods included")
+scan_check("templates", "fixed text: every non-literal template is on the approved list, however the gate is imported")
+scan_check("dynamic", "no bypass: no getattr / setattr / __dict__ / vars / __import__ on a sensitive or computed name outside the gate")
+scan_check("spawn", "no bypass: every process start in clicky/ is on the list with its program")
+scan_check("forbidden", "no bypass: no curl, wget, nc or python -c in any process start")
+scan_check("network", "no bypass: sockets, ssl, HTTP and provider SDKs are imported or opened only by the providers")
+scan_check("pixels", "no bypass: pixels are read only in clicky/privacy/ and screen/capture.py raw_grab (one named exception)")
+scan_check("requests", "no bypass: every model request object (GeminiRequest) is built only at the approved sites")
+seals_ = {(r, f) for r, f, w in SCAN["names"] if w.endswith(".seal") or w.endswith("import seal")}
+check("only the door seals", {r for r, _ in seals_} == {"clicky/llm/door.py"}, sorted(seals_))
+check("R6: own_pixels lives in privacy/pixels.py; acting/windows.py reads no pixels",
+      not hasattr(__import__("clicky.acting.windows", fromlist=["x"]), "own_pixels")
+      and hasattr(__import__("clicky.privacy.pixels", fromlist=["x"]), "own_pixels"))
+check("R6: the scan has no receiver filter left (no 're' / '_' prefix skip)",
+      'startswith(("_", "re"))' not in open(BS.__file__).read())
+check("R6: the gate docstring says the scan finds every template call however the gate is imported",
+      "however the gate is" in G.__doc__ and "imported or renamed" in G.__doc__)
+
+# planted bypasses: each small fake module is scanned and must be caught
+FAKE = "clicky/fake/planted.py"
+PLANTED = {
+    "an alias import of a maker": ("names", "from ..privacy.gate import user_words as uw\nx = uw(text)\n"),
+    "an aliased gate module calling a maker": ("names", "from ..privacy import gate as g\nx = g.restored(text)\n"),
+    "a getattr call on a maker": ("dynamic", "from ..privacy import gate\nf = getattr(gate, 'user_words')\n"),
+    "a getattr with a computed name": ("dynamic", "from ..privacy import gate\nf = getattr(gate, name)\n"),
+    "a bound-method call": ("names", "def go(client, r):\n    gen = client.generate_text\n    return gen(r)\n"),
+    "a provider call on a receiver starting with 're'": ("names", "async def go(request):\n    await request.generate_text(1)\n"),
+    "a provider call on a receiver starting with '_'": ("names", "async def go(_c):\n    await _c.answer(1)\n"),
+    "an _image edit": ("names", "def go(px, img):\n    px._image = img\n"),
+    "setting sendable": ("names", "def go(px):\n    px.sendable = True\n"),
+    "object.__setattr__ on a look": ("dynamic", "def go(px):\n    object.__setattr__(px, 'x', 1)\n"),
+    "a __dict__ edit": ("dynamic", "def go(px):\n    px.__dict__['y'] = 1\n"),
+    "the gate key": ("names", "from ..privacy import gate\nk = gate._KEY\n"),
+    "a curl subprocess": ("forbidden", "import subprocess\ndef go(u):\n    subprocess.run(['curl', '-s', u])\n"),
+    "a curl through the typer wrapper": ("forbidden", "from ..writing.typer import _run\nasync def go(u):\n    await _run('curl', u)\n"),
+    "python -c": ("forbidden", "import asyncio, sys\nasync def go():\n    await asyncio.create_subprocess_exec(sys.executable, '-c', 'x')\n"),
+    "a new subprocess (any program)": ("spawn", "from subprocess import Popen as P\ndef go():\n    P(['ls'])\n"),
+    "open_connection": ("network", "import asyncio\nasync def go():\n    await asyncio.open_connection('h', 443)\n"),
+    "a socket import": ("network", "import socket\n"),
+    "an http library import": ("network", "from urllib import request\n"),
+    "a get_image call": ("pixels", "def go(px):\n    return px.get_image(0, 0, 1, 1, 2, 0)\n"),
+    "an own_pixels import outside privacy/": ("pixels", "from ..privacy.pixels import own_pixels\n"),
+    "a raw_grab call outside privacy/": ("pixels", "from ..screen import capture\nimg = capture.raw_grab(0, 0, 1, 1)\n"),
+    "a template from a renamed gate import": ("templates", "from ..privacy import gate as g\np = g.fixed(text)\n"),
+    "a template from an aliased maker": ("templates", "from ..privacy.gate import fixed as f\np = f(text)\n"),
+    "a template used as a value": ("templates", "from ..privacy import gate\nm = map(gate.fixed, texts)\n"),
+    "a star import": ("dynamic", "from ..privacy.gate import *\n"),
+    # B3R R9
+    "R9 a ClearedImage made around the key (bytes.__new__)": ("dynamic", "from ..privacy import gate\ndef go(raw):\n    return bytes.__new__(gate.ClearedImage, raw)\n"),
+    "R9 gate text made around the key (str.__new__)": ("dynamic", "from ..privacy import gate\ndef go(t):\n    return str.__new__(gate.UserWords, t)\n"),
+    "R9 a __class__ change": ("dynamic", "from ..privacy import gate\ndef go(t):\n    t.__class__ = gate.FixedText\n"),
+    "R9 setattr of __class__": ("dynamic", "from ..privacy import gate\ndef go(t):\n    setattr(t, '__class__', gate.FixedText)\n"),
+    "R9 the pixel facts table": ("names", "from ..privacy import gate\ndef go(px):\n    gate._pixel_facts[px] = (px, True)\n"),
+    "R9 the passed-serials table": ("names", "from ..privacy import gate as g\ndef go():\n    g._passed.add(1)\n"),
+    "R9 a prompt's kinds set by hand": ("names", "def go(p):\n    p._kinds = frozenset({'fixed text'})\n"),
+    "R9 a model text's origin set by hand": ("names", "def go(m):\n    m._origin = 1\n"),
+    "R9 a private gate name imported": ("names", "from ..privacy.gate import _made\n"),
+}
+for what, (key, src) in PLANTED.items():
+    got = BS.scan_source(FAKE, src)
+    check(f"R6 planted bypass caught: {what}", got[key], {k: sorted(v) for k, v in got.items() if v})
+clean = BS.scan_source(FAKE, "import re\n_P = re.compile('x')\ndef go(t):\n    return _P.search(t) or re.search('y', t)\n")
+check("R6: a regex .search on a compiled-pattern constant or on re is told apart (not a provider call)",
+      not any(clean.values()), {k: sorted(v) for k, v in clean.items() if v})
+lit = BS.scan_source(FAKE, "from ..privacy import gate as g\np = g.fixed('a literal') or g.fill(TEMPLATE, x=1)\n")
+check("R6: a renamed gate's template with a literal or a constant is fine", not lit["templates"], sorted(lit["templates"]))
+
+# the word scan's index gives exactly the hits of trying every entry (B3.6 speed-up, same results)
+from clicky.acting import words as WD
+ents = WD.privacy_entries()
+def every_entry(text):
+    norm = WD.normalize(text); ws_, joined, aw = norm.split(), norm.replace(" ", ""), WD.with_accents(text).split()
+    return [p.entry.raw for p in ents if WD._privacy_match(p, text, ws_, joined, aw)]
+lines_ = [l.strip().lstrip("=") for f in (WD.SENSITIVE_FILE, WD.BLOCKED_PAGE_FILE) for l in pathlib.Path(f).read_text(encoding="utf-8").splitlines()
+          if l.strip() and not l.strip().startswith(("#", "["))]
+samples_ = lines_ + [l + "en" for l in lines_] + [l + "s" for l in lines_] + ["x " + l[:-1] for l in lines_] + ["Notes - Mousepad", "€ 5", "", "é"]
+diff_ = [s for s in samples_ if [p.entry.raw for p in WD._scan((s,), ents)] != every_entry(s)]
+check(f"word scan index: same hits as trying every entry, on {len(samples_)} texts (every list line, with endings, near misses)", not diff_, diff_[:3])
+
+# ---- the leak test: what goes on the wire, with private data planted on the screen side
+# B3R R7: the recorder sits at the transport (transport_fakes.py), not the door: the real Gemini client,
+# router and Tavily client run, only google-genai's and Tavily's transports are recorded, so a call that
+# got around the door would show up here as a leak.
+asyncio.set_event_loop(HB.loop)  # the 3.7 checks ran their own loops
+from clicky.acting import options as O
+import transport_fakes as TF
+REQ_SAVED = hns["REQ"]
+real_seal_m, real_check_query = D.Door._seal, G.check_query  # later sections record at the door with these
+SAVED_CLIENTS = (HB.sm._gemini, HB.sm._router, HB.sm._web_search, hns["Router"])
+MEM_SAVED = {k: list(v) if isinstance(v, list) else v for k, v in vars(HB.sm._memory).items() if k != "_cleared"}  # put back at the end
+TR = TF.Transport(TF.replies(hns["DRAFT"], hns["TEXT_PLAN"]),
+                  lambda q: [{"title": "Rates", "url": "https://example.org/rates", "content": f"pay to {IBAN} today"}])
+HB.sm._gemini = HB.sm._router = None
+HB.sm._ensure_clients()
+WIRE_GEM, WIRE_ROUTER = TR.gemini(HB.sm._gemini), HB.sm._router
+WIRE_WS = TR.tavily(WS2.WebSearch(api_key="tvly-fake"))
+hns["Router"] = lambda: WIRE_ROUTER  # Write's draft goes through the real router too
+check("leak test: the real Gemini client, router and Tavily client, only their transports recorded",
+      type(WIRE_GEM) is GM2.GeminiClient and type(WIRE_ROUTER) is R.ModelRouter and type(WIRE_WS) is WS2.WebSearch)
+def wire(calls=None): return ["\n".join([c.all_text(), *c.labels]) for c in (TR.calls if calls is None else calls)]
+PRIVATE_TITLE = "Sign in - My Bank"
+PLANTED = ["My Bank", CARD, IBAN, "Card number", "Enter your password", "Online banking login", KEYS[0]]
+def leaked(calls=None): return [p for p in PLANTED if any(p in t for t in wire(calls))]
+def unchecked(): return [(c.path, c.kind) for c in TR.unchecked()]
+def wgem(): return WIRE_GEM
+ST.windows.list_windows = lambda limit=20: [WN.WindowInfo(66, 6666, "Firefox", PRIVATE_TITLE, 0, 0, 800, 600)]
+planted_boxes = [hns["field"]("0:1", "Card number", text=f"{CARD} Enter your password"),
+                 hns["field"]("0:2", "editor", multi=True, focused=True, text=f"ref {IBAN} and {KEYS[0]}")]
+hns["REQ"] = f"note that card {CARD} and {IBAN} were used"
+# Write check with a screenshot (clear target, OCR clean)
+target_is(PK.CLEAR, "", True); TR.calls.clear(); TR.path = "Write check"
+hns["write"](wgem(), boxes=planted_boxes)
+check("leak test: the Write check (screenshot path) sent requests", len(TR.calls) >= 2, len(TR.calls))
+check("leak test: Write check: no planted card, IBAN, key, private title, list-phrase label or box text went on the wire", not leaked(), leaked())
+check("leak test: the recorder sees the prompts (a clear title and the cleared box list are in them)", any("notes.txt" in t and "editor" in t for t in wire()))
+first_left = len(TR.calls)
+# Write follow-up: the earlier exchange is in history now
+TR.path = "Write follow-up"
+hns["write"](wgem(), boxes=planted_boxes, last_fill=HB.sm._last_fill)
+check("leak test: Write follow-up (history included): nothing planted went on the wire", len(TR.calls) > first_left and not leaked(), leaked())
+# Write's text-only request (D5: confirmed box, no screenshot allowed)
+target_is(PK.CLEAR, "", False); TR.calls.clear(); TR.path = "Write text-only"
+hns["write"](wgem(), boxes=planted_boxes)
+check("leak test: Write text-only (D5): requests went, none holds anything planted, no image", TR.calls and not leaked()
+      and not any(c.images for c in TR.calls), leaked())
+# Write's window list (the places to open): a private window only as "private window"
+ctx = O.ActingContext([O.OpenOption("W1", O.WINDOW, "Firefox — x", "", "", WN.WindowInfo(66, 6666, "Firefox", PRIVATE_TITLE, 0, 0, 800, 600)),
+                       O.OpenOption("L1", O.LINK, "Gmail: write a new email")])
+wl = str(F._prompt(G.model_reply("d", G._new_serial()), G.user_words("r"), NOTES_T, [box("Notes")], [], [], ctx))
+check("leak test: Write window list: a private window shows only as 'app — private window'", "My Bank" not in wl and '"private window"' in wl and "Gmail" in wl, wl[-300:])
+# Vision typed (no screenshot may leave from this look: N2) and area select
+from clicky.llm.prefixes import ParsedPrompt
+real_cs, real_cr, real_cc = ST.cleared_screens, ST.cleared_region, ST.cleared_closeup
+ST.cleared_screens = lambda *a, **k: PC.Screens()
+ST.cleared_region = lambda *a, **k: PC.Withheld(PC.NOTE_NOT_CHECKED)
+TR.calls.clear(); TR.path = "Vision typed"; HB.sm._persisted.agent_mode = "vision"
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(G.user_words(f"is {CARD} or {IBAN} on my screen?")), None, None))
+check("leak test: Vision typed: the question went, its card number and IBAN [hidden], no image",
+      TR.calls and not leaked() and any(c.kind == "stream" and "[hidden]" in c.texts[-1] and not c.images for c in TR.calls), leaked())
+from PyQt6.QtCore import QRect
+TR.calls.clear(); TR.path = "Vision area select"
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(G.user_words(f"what about {KEYS[0]} here?")), None, QRect(10, 10, 300, 200)))
+check("leak test: Vision area select: nothing planted went on the wire (the key [hidden])", TR.calls and not leaked(), leaked())
+# Vision spoken and voice search (speech stubbed: as if the voice files were missing, so nothing plays)
+real_spoken = HB.sm._new_spoken_answer
+HB.sm._new_spoken_answer = lambda kind="voice": None
+HB.sm._web_search = WIRE_WS
+said_ = G.user_words(f"search what card {CARD} and key {KEYS[0]} are")
+TR.calls.clear(); TR.path = "voice search"
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(said_, search=True), None, None,
+                                             ST.VoiceQuestion(said_, ParsedPrompt(said_, search=True), PC.Screens())))
+queries = [c.texts[0] for c in TR.calls if c.kind == "search"]
+check("leak test: voice search: a query went to Tavily's transport sealed, with the card and key [hidden]",
+      queries and CARD not in queries[-1] and KEYS[0] not in queries[-1] and all(c.checked for c in TR.calls if c.kind == "search"), queries)
+check("leak test: Vision spoken + search: requests went; no planted text (incl. the IBAN in a search snippet) went on the wire",
+      len(TR.calls) >= 3 and not leaked(), (len(TR.calls), leaked()))
+# R7 additions: the browser check, the click-wait match, the memory summary
+TR.calls.clear(); TR.path = "browser check"
+HB.loop.run_until_complete(HB.sm._browser_check("leakbrowser-r7", PRIVATE_TITLE))
+check("leak test: browser check: a private title is never asked", not TR.calls)
+HB.loop.run_until_complete(HB.sm._browser_check("leakbrowser2-r7", f"Start page {CARD}"))
+check("leak test: browser check: a title holding a card number is never asked", not TR.calls)
+HB.loop.run_until_complete(HB.sm._browser_check("leakbrowser3-r7", "Start page"))
+check("leak test: browser check: a clean title is asked, sealed, and nothing planted went with it",
+      TR.calls and all(c.checked for c in TR.calls) and any("Start page" in t for t in wire()) and not leaked(), leaked())
+from clicky.writing import fill as FL7
+CLICKED = hns["field"]("0:3", "Card number", text=f"pay {CARD} Enter your password")
+async def cw7(steps, poll, replies, match, type_into, on_status, wait_s):
+    await match(steps, CLICKED, SIGNIN); return FL7.WaitOutcome(rest=list(steps), ended="done")
+real_cw = ST.click_wait; ST.click_wait = cw7
+TR.calls.clear(); TR.path = "click-wait match"
+HB.loop.run_until_complete(HB.sm._click_wait(pieces, F.CheckResult(F.UNSURE, steps=pieces)))
+ST.click_wait = real_cw
+check("leak test: click-wait match: the match went; no private title, card number or list-phrase label on the wire",
+      TR.calls and not leaked(), leaked())
+TR.calls.clear(); TR.path = "memory summary"
+async def mem7():
+    for i in range(MEM.KEEP_FULL + 2):
+        HB.sm._memory.add(G.user_words(f"turn {i}: card {CARD}, iban {IBAN}"), G.model_reply(f"noted {i}", G._new_serial()))
+    await HB.sm._memory.wait_idle()
+HB.loop.run_until_complete(mem7())
+check("leak test: memory summary: the summary request went; the planted card and IBAN in earlier turns [hidden]",
+      TR.calls and not leaked() and "[hidden]" in "".join(wire()), leaked())
+
+# ---- images (R7): OCR passing, a fake desktop with a private window; every image on the wire decoded
+DESK7 = TF.Desk(); undo7 = DESK7.use()
+ST.cleared_screens, ST.cleared_region, ST.cleared_closeup = PC.cleared_screens, PC.cleared_region, PC.cleared_closeup
+MON7, NOTES_BOX7 = DESK7.monitor, DESK7.notes
+def images_of(calls): return [im for c in calls for im in c.decoded()]
+def labels_clean(calls): return not [p for p in PLANTED + [DESK7.private_title] if any(p in l for c in calls for l in c.labels)]
+def no_private_colour(img):
+    pc = DESK7.colour[60]
+    return not any(all(abs(a - b) <= 12 for a, b in zip(px_, pc)) for px_ in img.getdata())
+TR.calls.clear(); TR.path = "images: Vision typed"
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(G.user_words("what is on my screen?")), None, None))
+imgs = images_of(TR.calls)
+check("leak test (images): Vision typed sent the screen's image (the path is live)", len(imgs) == 1, len(imgs))
+check("leak test (images): Vision typed: the private window is ≤ 8 per channel in what went on the wire",
+      imgs and DESK7.dark_in(imgs[0], MON7) and no_private_colour(imgs[0]))
+check("leak test (images): control: the clear window shows its own colour", imgs and DESK7.shows(imgs[0], MON7, (100, 600), 50))
+check("leak test (images): Vision typed: the image labels hold no planted text", labels_clean(TR.calls))
+AREA7 = (500, 50, 800, 600)
+TR.calls.clear(); TR.path = "images: area select"
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(G.user_words("what is here?")), None, QRect(*AREA7)))
+imgs = images_of(TR.calls)
+check("leak test (images): area select: the area's image went; the private window in it is ≤ 8 per channel",
+      len(imgs) == 1 and DESK7.dark_in(imgs[0], AREA7) and no_private_colour(imgs[0]) and labels_clean(TR.calls), len(imgs))
+said7 = G.user_words("what is on my screen")
+screens7 = PC.cleared_screens(); asyncio.set_event_loop(HB.loop)
+TR.calls.clear(); TR.path = "images: Vision spoken"
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(said7), None, None, ST.VoiceQuestion(said7, ParsedPrompt(said7), screens7)))
+imgs = images_of(TR.calls)
+check("leak test (images): Vision spoken: the key-release look went; the private window ≤ 8 per channel",
+      len(imgs) == 1 and DESK7.dark_in(imgs[0], MON7) and no_private_colour(imgs[0]) and labels_clean(TR.calls), len(imgs))
+HB.sm._persisted.agent_mode = "writing"
+target_is(PK.CLEAR, "", True); TR.calls.clear(); TR.path = "images: Write check"
+hns["write"](wgem(), boxes=[hns["field"]("0:1", "subject", y=20), hns["field"]("0:2", "editor", multi=True, focused=True, y=60)])
+imgs = images_of(TR.calls)
+check("leak test (images): Write check: the window's image went; the private window over it is ≤ 8 per channel",
+      imgs and all(DESK7.dark_in(im, NOTES_BOX7) and no_private_colour(im) for im in imgs) and labels_clean(TR.calls), len(imgs))
+check("leak test (images): Write check: control: the clear part of the window shows its own colour",
+      imgs and DESK7.shows(imgs[0], NOTES_BOX7, (100, 600), 50))
+from clicky.acting import closeup as CU7
+SPOT7 = (600, 350)  # left of the private window: its close-up holds a strip of it, away from the ring
+CBOX7 = (SPOT7[0] - CU7.CLOSEUP_W // 2, SPOT7[1] - CU7.CLOSEUP_H // 2, CU7.CLOSEUP_W, CU7.CLOSEUP_H)
+async def closeup7():
+    ask = await HB.sm._closeup_says_text_box(SPOT7); return await ask() if ask else None
+TR.calls.clear(); TR.path = "images: Write close-up"
+HB.loop.run_until_complete(closeup7())
+imgs = images_of(TR.calls)
+check("leak test (images): Write close-up: the ringed close-up went; the private strip in it is ≤ 8 per channel",
+      len(imgs) == 1 and DESK7.dark_in(imgs[0], CBOX7) and no_private_colour(imgs[0]) and labels_clean(TR.calls), len(imgs))
+check("leak test (images): no image call skipped the seal check", not unchecked(), unchecked())
+# Act's observe (not sent yet; H9 will send it): its screenshot is a gate image cut from the masked look,
+# with the gate's number badges on it; the private window is black there
+from clicky.hands import desktop as HD
+from clicky.screen.monitors import MonitorInfo as MI7
+NOTES_W7 = WN.WindowInfo(51, 5151, "Mousepad", "notes.txt - Mousepad", *NOTES_BOX7)
+EL7 = [{"id": "0:0", "role": "entry", "name": "Card number", "kind": "box", "focused": True, "x": 100, "y": 100, "w": 300, "h": 40},
+       {"id": "0:1", "role": "push button", "name": "Save", "kind": "control", "focused": False, "x": 100, "y": 600, "w": 120, "h": 40}]
+async def atspi7(cmd, pid, *a, **k):
+    return {"ok": True, "complete": True, "pid": 5151, "window": NOTES_W7.title, "frame": list(NOTES_BOX7), "elements": EL7}
+saved7 = (HD.workspaces, HD.list_windows, HD.win.active_window_id, HD.win.window_info, HD.win.frame_box, HD.atspi, HD._monitor_for, HD.look_screen)
+HD.workspaces, HD.list_windows = lambda: (0, 1), lambda: (HD.window_ref(NOTES_W7),)
+HD.win.active_window_id, HD.win.window_info, HD.win.frame_box = lambda: 51, lambda wid: NOTES_W7 if wid == 51 else None, lambda wid: NOTES_BOX7
+HD.atspi, HD._monitor_for = atspi7, lambda point: MI7(1, *MON7)
+HD.look_screen = lambda src: PC.look(DESK7.sources())
+obs7 = asyncio.run(HD.Desktop().observe()); asyncio.set_event_loop(HB.loop)
+(HD.workspaces, HD.list_windows, HD.win.active_window_id, HD.win.window_info, HD.win.frame_box, HD.atspi, HD._monitor_for,
+ HD.look_screen) = saved7
+shot7 = obs7.marked_screenshot
+img7 = Image.open(__import__("io").BytesIO(bytes(shot7))).convert("RGB") if shot7 else Image.new("RGB", (1600, 900), (255, 255, 255))
+check("leak test (Act observe): the screenshot is a gate image (ClearedImage), cut from the masked look", type(shot7) is G.ClearedImage, type(shot7))
+check("leak test (Act observe): the private window is ≤ 8 per channel in it", DESK7.dark_in(img7, MON7) and no_private_colour(img7))
+check("leak test (Act observe): its marks are the gate's number badges, one per element (drawn on the clear window)",
+      [e.number for e in obs7.elements] == [1, 2] and not DESK7.shows(img7, MON7, (100 + 120 // 2, 600 + 40 // 2), 50)
+      and DESK7.shows(img7, MON7, (700, 700), 50), [e.number for e in obs7.elements])
+undo7()
+ST.cleared_screens, ST.cleared_region, ST.cleared_closeup = real_cs, real_cr, real_cc
+check("leak test: no transport call in the whole leak test skipped the provider's seal check", not unchecked(), unchecked())
+HB.sm._new_spoken_answer = real_spoken
+HB.sm._gemini, HB.sm._router, HB.sm._web_search, hns["Router"] = SAVED_CLIENTS
+HB.sm._persisted.agent_mode = "writing"; hns["REQ"] = REQ_SAVED
+HB.sm._memory.clear(); vars(HB.sm._memory).update(MEM_SAVED)  # the chat memory as the sections below expect it
+import gate_fakes; ST.windows.list_windows = lambda limit=20: []
+
+# =================================================================================================
+# B3R R2: the gate can't be talked round
+# ---- frozen pixels, a fingerprint, the sendable table
+px_ok = G.from_mask(Image.new("RGB", (40, 30), (50, 60, 70)), (10, 20), True)
+px_no = G.from_mask(Image.new("RGB", (40, 30), (50, 60, 70)), (10, 20), False)
+check("R2 pixels: untouched sendable pixels still encode", type(G.encode(px_ok)) is G.ClearedImage)
+check("R2 pixels: setting sendable is refused", raises(lambda: setattr(px_no, "sendable", True), AttributeError) and px_no.sendable is False)
+check("R2 pixels: setting sendable through object.__setattr__ is refused too (no attribute decides it)",
+      raises(lambda: object.__setattr__(px_no, "sendable", True), AttributeError) and G.encode(px_no) is None)
+check("R2 pixels: setting the image or the origin is refused", raises(lambda: setattr(px_ok, "_image", None), AttributeError)
+      and raises(lambda: setattr(px_ok, "origin", (0, 0)), AttributeError))
+swapped = G.from_mask(Image.new("RGB", (40, 30), (1, 1, 1)), (0, 0), True)
+check("R2 pixels: the image can't be swapped even with object.__setattr__ (it is made from the gate's bytes)",
+      raises(lambda: object.__setattr__(swapped, "_image", Image.new("RGB", (40, 30))), AttributeError))
+object.__setattr__(swapped, "_data", Image.new("RGB", (40, 30), (200, 10, 10)).tobytes())  # swapped pixel bytes (bypassing the guard)
+check("R2 pixels: swapped pixel bytes are refused by encode, crop, resize and mark",
+      all(raises(lambda f=f: f(swapped), G.Refused) for f in (G.encode, lambda x: G.crop(x, (0, 0, 5, 5)), lambda x: G.resize(x, 10),
+                                                              lambda x: G.mark(x, G.RING, x=1, y=1))))
+pasted = G.from_mask(Image.new("RGB", (40, 30), (1, 1, 1)), (0, 0), True)
+before_paste = G.encode(pasted)
+pasted._image.paste((255, 255, 255), (0, 0, 5, 5))  # an attempted edit in place
+check("R2 pixels: an edit in place can't reach them (each use gets its own copy; what is sent is unchanged)",
+      G.encode(pasted) == before_paste and pasted._image.getpixel((1, 1)) == (1, 1, 1))
+check("R2 pixels: made by hand they're refused (not the gate's)", raises(lambda: G.ClearedPixels(Image.new("RGB", (2, 2)), (0, 0), True), TypeError))
+cropped = G.crop(px_ok, (10, 20, 10, 10))
+check("R2 pixels: a crop gets its own fingerprint and keeps sendable", cropped.sendable and type(G.encode(cropped)) is G.ClearedImage)
+# ---- the seal digest
+p_r2 = Rec("ok"); door_r2 = D.Door(lambda: p_r2)
+run(door_r2.generate_text(gate_req(), SPD, "m", "low"))
+sealed_r2, sys_r2 = p_r2.got[-1][0], p_r2.got[-1][1]
+check("R2 seal: a fresh sealed request is sealed", G.is_sealed(sealed_r2, sys_r2) and G.is_sealed(sealed_r2))
+sealed_r2.user_prompt = G.user_words("something else")
+check("R2 seal: a sealed request whose prompt changed is no longer sealed", not G.is_sealed(sealed_r2))
+check("R2 seal: Gemini's own check refuses it", raises(lambda: GM._require_sealed(sealed_r2, sys_r2), GM.UnsealedRequest))
+run(door_r2.generate_text(gate_req(), SPD, "m", "low"))
+again_r2 = p_r2.got[-1][0]
+again_r2.history.append(ConversationTurn(G.user_words("q"), G.model_reply("a", G._new_serial())))
+check("R2 seal: appending to a sealed request's history unseals it", not G.is_sealed(again_r2))
+run(door_r2.generate_text(gate_req(), SPD, "m", "low"))
+img_r2 = p_r2.got[-1][0]
+img_r2.images[0] = LabeledImage(b"\xff\xd8 not cleared", G.fixed("screen1"))
+check("R2 seal: swapping an image in a sealed request unseals it", not G.is_sealed(img_r2))
+n_r2 = len(p_r2.got)
+check("R2 door: a changed sealed request is checked again (a plain image in it is refused, nothing sent)",
+      raises(lambda: run(door_r2.generate_text(img_r2, sys_r2, "m", "low")), G.Refused) and len(p_r2.got) == n_r2)
+run(door_r2.generate_text(gate_req(), SPD, "m", "low"))
+fine_r2 = p_r2.got[-1][0]; fine_r2.user_prompt = G.user_words("a new gate-typed prompt")
+run(door_r2.generate_text(fine_r2, sys_r2, "m", "low"))
+check("R2 door: a changed sealed request that is still all gate text passes the full check again and is sealed anew",
+      p_r2.got[-1][2] and p_r2.got[-1][0] is not fine_r2)
+q_r2 = G.user_words("weather"); G.seal(q_r2)
+check("R2 seal: a sealed search query stays sealed (text can't change)", G.is_sealed(q_r2))
+# ---- history answers and the system prompt
+def hist_ok(answer):
+    try:
+        G.check_request(GeminiRequest(user_prompt=G.user_words("q"), history=[ConversationTurn(G.user_words("q0"), answer)]), SPD)
+        return True
+    except G.Refused:
+        return False
+mt = lambda t: G.model_reply(t, G._new_serial())
+check("R2 history: Gemini's answer, a restored draft and a plan's shown text (answers, short labels, the name) are accepted",
+      hist_ok(mt("a")) and hist_ok(G.restored("draft")) and hist_ok(G.prompt(G.cleared("Subject"), G.fixed(": "), mt("Hi"), G.fixed("\n\n"), mt("Body")))
+      and hist_ok(G.prompt(mt("Hi "), G.user_words("Sam"))))
+check("R2 history: a Prompt holding long screen text is refused", not hist_ok(G.prompt(mt("a"), G.cleared("x " * 60))))
+check("R2 history: a Prompt holding cleared text with a line break is refused", not hist_ok(G.prompt(G.cleared("two\nlines"))))
+check("R2 history: a Prompt holding search results is refused", not hist_ok(G.prompt(mt("a"), G.search_text("result"))))
+check("R2 history: a Prompt holding code text is refused", not hist_ok(G.prompt(G.code_text("closing"))))
+check("R2 history: a Prompt whose parts are unknown is refused", not hist_ok(G._same(G.Prompt, "x")))
+check("R2 history: kinds survive the gate's helpers (a cut, a quote of a screen-text Prompt is still refused)",
+      not hist_ok(G.quote(G.cut(G.prompt(G.cleared("y " * 60)), 0, 30))))
+check("R2 system prompt: Clicky's own text and Gemini's answers are accepted",
+      G._kinds_of(G.system_prompt(G.fixed("rules "), mt("summary"), G.prompt(G.fixed("a"), mt("b")))) == {"fixed text", "model text"})
+check("R2 system prompt: a Prompt holding cleared, search or user text is refused",
+      all(raises(lambda part=part: G.system_prompt(G.fixed("x"), G.prompt(part)), G.Refused)
+          for part in (G.cleared("Subject"), G.search_text("r"), G.user_words("u"))))
+check("R2 system prompt: a SystemPrompt with unknown parts is refused at the door",
+      raises(lambda: G.check_request(GeminiRequest(user_prompt=G.user_words("q")), G._same(G.SystemPrompt, "x")), G.Refused))
+check("R2 system prompt: a filled template keeps its kinds (fixed text + its values)",
+      G._kinds_of(G.fill("a {x} b", x=mt("m"))) == {"fixed text", "model text"})
+# ---- fill_slot keeps both kinds
+piece = mt("Hi {MY_NAME},")
+both = G.fill_slot(piece, "{MY_NAME}", G.user_words("Sam"))
+check("R2 fill_slot: another type inside gives a Prompt holding both kinds", type(both) is G.Prompt and both == "Hi Sam," and G._kinds_of(both) == {"model text", "user words"})
+check("R2 fill_slot: the same type keeps the type", type(G.fill_slot(piece, "{MY_NAME}", mt("Sam"))) is G.ModelText)
+check("R2 fill_slot: no value keeps the type", type(G.fill_slot(piece, "{MY_NAME}", None)) is G.ModelText)
+check("R2 fill_slot: the filled piece is still a fine history answer", hist_ok(both))
+# ---- the provider rule
+class Undeclared(Provider):
+    CHECKS_SEAL = False
+class UndeclaredSearch:
+    def __init__(self): self.got = []
+    async def search(self, q): self.got.append(q); return WS.SearchOutcome(q, [], 0)
+und, und_s = Undeclared(), UndeclaredSearch()
+door_u = D.Door(lambda: und, lambda: und_s)
+check("R2 provider rule: a model provider whose class doesn't declare CHECKS_SEAL is refused before it is called",
+      raises(lambda: run(door_u.generate_text(gate_req(), SPD, "m", "low")), G.Refused) and und.got == [])
+check("R2 provider rule: ...for streaming and warm-up too",
+      raises(lambda: run(door_u.stream_response(gate_req(), SPD, "m", "low").__anext__()), G.Refused)
+      and raises(lambda: run(door_u.warm_up("m")), G.Refused) and und.got == [])
+check("R2 provider rule: a search provider that doesn't declare it is refused, nothing searched",
+      raises(lambda: run(door_u.search(G.user_words("weather"))), G.Refused) and und_s.got == [])
+class InstanceOnly(Provider):
+    CHECKS_SEAL = False
+inst = InstanceOnly(); inst.CHECKS_SEAL = True
+check("R2 provider rule: declaring it on the object (not its class) doesn't count",
+      raises(lambda: run(D.Door(lambda: inst).generate_text(gate_req(), SPD, "m", "low")), G.Refused) and inst.got == [])
+check("R2 provider rule: the real clients declare it", GM.GeminiClient.CHECKS_SEAL is True and WS.WebSearch.CHECKS_SEAL is True)
+
+# =================================================================================================
+# B3R R3: plain text never turns into gate text
+from clicky.llm.prefixes import AskOptions
+from clicky.llm import length as LEN, search_query as SQ
+from clicky.writing import my_name as MN3
+p_r3 = Rec('{"answer": "yes"}'); d_r3 = D.Door(lambda: p_r3)
+def nothing_sent(fn):
+    n = len(p_r3.got)
+    try:
+        run(fn()) if asyncio.iscoroutinefunction(fn) or getattr(fn, "_is_coro", False) else fn()
+        return False
+    except G.Refused:
+        return len(p_r3.got) == n
+check("R3 _said: the user's words and a restored request pass as they are",
+      type(ST._said(G.user_words("hi"))) is G.UserWords and type(ST._said(G.restored("hi"))) is G.RestoredText)
+check("R3 _said: plain text is refused, never turned into the user's words", raises(lambda: ST._said("hi"), G.Refused))
+check("R3 _said: other gate text (model, cleared, search) is refused too",
+      all(raises(lambda t=t: ST._said(t), G.Refused) for t in (G.model_reply("x", G._new_serial()), G.cleared("x"), G.search_text("x"))))
+TRIG = LEN.find_triggers(G.user_words("make it short please"))
+check("R3 length judge prompt: plain text is refused", raises(lambda: LEN._judge_prompt("make it short please", TRIG), G.Refused))
+check("R3 length judge prompt: the user's words still work", type(LEN._judge_prompt(G.user_words("make it short please"), TRIG)) is G.Prompt)
+class Lim3:
+    def is_daily_limited(self, m): return False
+    def mark_daily_limited(self, m): pass
+async def dl_plain(): return await LEN.decide_length("make it short please", "vision", d_r3, "f", "s", Lim3())
+check("R3 decide_length: plain text is refused and nothing is sent", nothing_sent(dl_plain) if False else
+      (raises(lambda: run(dl_plain()), G.Refused) and not p_r3.got))
+async def sq_plain(): return await SQ.write_search_query(d_r3, "f", "weather in paris", [])
+check("R3 write_search_query: plain text is refused and nothing is sent", raises(lambda: run(sq_plain()), G.Refused) and not p_r3.got)
+async def nr_plain(): return await MN3.read_name_reply("Sam", [], d_r3, "f", "s", Lim3())
+check("R3 read_name_reply: plain text is refused and nothing is sent", raises(lambda: run(nr_plain()), G.Refused) and not p_r3.got)
+check("R3 fields._prompt: a plain request is refused", raises(lambda: F._prompt(G.model_reply("d", G._new_serial()), "plain request", NOTES_T, [box("Notes")], []), G.Refused))
+check("R3 fields._prompt: the user's words and a restored request still work",
+      isinstance(F._prompt(G.model_reply("d", G._new_serial()), G.user_words("r"), NOTES_T, [box("Notes")], []), G.Prompt)
+      and isinstance(F._prompt(G.model_reply("d", G._new_serial()), G.restored("r"), NOTES_T, [box("Notes")], []), G.Prompt))
+async def no_fields(pid): return [box("Notes")]
+async def no_capture(): return []
+cp = run(F.check_plan(G.model_reply("d", G._new_serial()), "plain request", NOTES_T, d_r3, "f", "s", Lim3(), no_capture, no_fields))
+check("R3 check_plan: a plain request comes back FAILED with the fixed reason, nothing sent (the draft then goes to the bubble)",
+      cp.status == F.FAILED and cp.why == F.REFUSED_WHY and not p_r3.got, (cp.status, cp.why))
+door_res = run(D.Door(lambda: None, lambda: srch).search(G.user_words("weather")))
+check("R3 format_for_model: results the door made are framed as a Prompt", type(WS.format_for_model(door_res)) is G.Prompt)
+plain_res = WS.SearchOutcome(G.user_words("weather"), [WS.SearchResult("Title", "https://example.com/x", "snippet")], 1)
+check("R3 format_for_model: plain results (not from the door) are refused, never made search text", raises(lambda: WS.format_for_model(plain_res), G.Refused))
+plain_q = WS.SearchOutcome("weather", door_res.results, 1)
+check("R3 format_for_model: a plain query is refused", raises(lambda: WS.format_for_model(plain_q), G.Refused))
+st_ = G.site_of(G.search_text("https://www.Example.com:8080/path?q=1#x"))
+check("R3 site_of: the site name keeps the search-text mark", type(st_) is G.SearchText and st_ == "example.com", st_)
+check("R3 site_of: a user part, no scheme, a plain host", G.site_of(G.search_text("https://me@docs.python.org/3/")) == "docs.python.org"
+      and G.site_of(G.search_text("python.org/about")) == "python.org")
+check("R3 site_of: plain text and other gate text are refused",
+      raises(lambda: G.site_of("https://example.com"), G.Refused) and raises(lambda: G.site_of(G.user_words("https://example.com")), G.Refused))
+check("R3 site_of: a card number in an address still comes out [hidden] (D7 kept)", "4111" not in G.site_of(G.search_text(f"https://{CARD.replace(' ', '')}.example.com")))
+# chat memory and the length check fail closed in Clicky
+asyncio.set_event_loop(HB.loop)  # the checks above ran their own loops
+HB.sm._remember("plain request zq3", G.model_reply("answer", G._new_serial()))
+check("R3 memory: an exchange whose request is plain text is left out",
+      not any("plain request zq3" in t.user_text for t in HB.sm._memory.recent + HB.sm._memory._waiting))
+HB.sm._remember(G.user_words("typed zq3"), G.model_reply("answer", G._new_serial()))
+check("R3 memory: the user's words are remembered", HB.sm._memory.recent and HB.sm._memory.recent[-1].user_text == "typed zq3"
+      and type(HB.sm._memory.recent[-1].user_text) is G.UserWords)
+vl = HB.loop.run_until_complete(HB.sm._voice_length("make it short please", "vision"))
+check("R3 voice length: a plain question gets today's length, no request", vl.length is None)
+# through Clicky's real entry: typed Write, typed Vision, typed /s — every request's prompt carries the user's words
+PROMPTS = []
+real_seal_r3 = D.Door._seal
+def seal_r3(self, request, system):
+    out = real_seal_r3(self, request, system)
+    if hasattr(out[0], "user_prompt"):
+        PROMPTS.append(G._kinds_of(out[0].user_prompt))
+    return out
+D.Door._seal = seal_r3
+target_is(PK.CLEAR, "", True)
+typed_w = hns["write"](hns["Gem"](**{hns["FAST"]: [hns["TEXT_PLAN"]]}))
+check("R3 through Clicky: a typed Write request is drafted and typed", len(typed_w) == 1, typed_w)
+check("R3 through Clicky: ...its draft request held the user's words", any("user words" in (k or ()) for k in PROMPTS), PROMPTS)
+real_cs3 = ST.cleared_screens
+ST.cleared_screens = lambda *a, **k: PC.Screens()
+srch3 = Search(); HB.sm._web_search = srch3
+for search_on in (False, True):
+    PROMPTS.clear(); HB.sm._persisted.agent_mode = "vision"
+    HB.ov.prompt_submitted.emit("what is on my screen", None, AskOptions(search=search_on)); HB.app.processEvents()
+    HB.loop.run_until_complete(asyncio.gather(HB.sm._current_task, return_exceptions=True)); HB.app.processEvents()
+    name = "typed /s Vision" if search_on else "typed Vision"
+    check(f"R3 through Clicky: {name} sent its question as the user's words", any("user words" in (k or ()) for k in PROMPTS), PROMPTS)
+check("R3 through Clicky: the /s search went to the provider sealed, as the user's words", srch3.got and srch3.got[-1][1] and type(srch3.got[-1][0]) is G.UserWords)
+ST.cleared_screens = real_cs3; HB.sm._web_search = None; HB.sm._persisted.agent_mode = "writing"; D.Door._seal = real_seal_r3
+check("R3 voice: the voice transcript is marked as the user's words right after its prefixes are parsed (state)",
+      "parsed = replace(parsed, question=gate.user_words(parsed.question))" in inspect.getsource(ST.CompanionStateMachine))
+# the makers' sites (R3), read from the R6 scan (every reference, aliases included)
+MAKERS_OK = {"user_words": {("clicky/state.py", "_on_prompt_submitted"), ("clicky/state.py", "_finish_voice"), ("clicky/state.py", "_ask_name"),
+                            ("clicky/writing/my_name.py", "fill_name")},
+             "restored": {("clicky/state.py", "_task_from"), ("clicky/state.py", "_restored_label")},
+             "search_text": {("clicky/llm/door.py", "search")}, "code_text": {("clicky/state.py", "_say_claude_code")},
+             "model_reply": {("clicky/llm/door.py", "answer"), ("clicky/llm/door.py", "stream_response"), ("clicky/llm/door.py", "generate_text")},
+             "from_mask": {("clicky/privacy/capture.py", "look"), ("clicky/privacy/capture.py", "_look")}}
+for maker, ok in MAKERS_OK.items():
+    found = {(r, f) for r, f, w in SCAN["names"] if w.rsplit(".", 1)[-1] == maker or w.endswith(f"import {maker}")}
+    check(f"R3 makers: {maker} is referenced only at its approved sites", found == ok, sorted(found ^ ok))
+
+
+# =================================================================================================
+# B3R R4: the look holds its 15 s limit when OCR is slow, through Write's real target check and capture
+import time as _t4
+D.Door._seal, G.check_query = real_seal_m, real_check_query  # the leak recorder above is done
+OUT4 = []  # every request that passed the door's seal: (images, labels)
+def seal_r4(self, request, system):
+    out = real_seal_m(self, request, system); OUT4.append((len(out[0].images), [i.label for i in out[0].images])); return out
+D.Door._seal = seal_r4
+LOOKS4 = []  # every look Write took: (seconds, sendable, note)
+real_look4 = PC.look
+async def timed_look(sources=None, limit_s=None):
+    t0 = _t4.monotonic(); shot = await real_look4(sources, limit_s)
+    LOOKS4.append((_t4.monotonic() - t0, shot.sendable, shot.note())); return shot
+NOTES4 = hns["NOTES"]
+TREE4 = (xt(NOTES4.window_id - 1, NOTES4.title, pid=NOTES4.pid),)
+HELP4 = [None]
+real_src4, real_ocr4, real_lim4 = PC.Sources, PC.OCR_CHECK, PC.LOOK_LIMIT_S
+PC.Sources = lambda **k: real_src4(**k) if k else srcs(TREE4, HELP4[0])
+OCR_PLAN = []  # seconds each OCR run takes, in order (the last repeats); all say "clean" when they finish
+def planned_ocr(image, look):
+    i = len(OCR4); OCR4.append(i); _t4.sleep(OCR_PLAN[min(i, len(OCR_PLAN) - 1)]); return PC.OcrResult(True)
+OCR4 = []
+saved4 = (ST.check_target, ST.cleared_region, ST.cleared_screens)
+ST.check_target, ST.cleared_region, ST.cleared_screens = PC.check_target, PC.cleared_region, PC.cleared_screens
+PC.look, PC.OCR_CHECK = timed_look, planned_ocr
+asyncio.set_event_loop(HB.loop)
+def write4(plan, replies, helper=None, limit=0.5):
+    OCR_PLAN[:] = plan; OCR4.clear(); LOOKS4.clear(); OUT4.clear(); HELP4[0] = helper; PC.LOOK_LIMIT_S = limit
+    gem = hns["Gem"](**{hns["FAST"]: list(replies)}); t0 = _t4.monotonic()
+    typed = hns["write"](gem, extra=0.1)
+    return typed, gem, _t4.monotonic() - t0
+NEED4 = json.dumps(dict(status="need_screen", why=""))
+# 1. the real limit: one Write try whose target look meets an OCR stuck for 17 s
+typed, gem, took = write4([17.0], [hns["TEXT_PLAN"]], limit=15.0)
+check("R4 Write (real 15 s limit): OCR stuck 17 s → the target check's look is cut off by about 15 s",
+      len(LOOKS4) == 1 and 14.9 <= LOOKS4[0][0] < 15.6 and not LOOKS4[0][1] and PC.NOTE_TOO_SLOW in LOOKS4[0][2], LOOKS4)
+check("R4 Write (real 15 s limit): inside not read, look cut off → nothing typed, the check never asked, no image through the door"
+      " (the one sealed request is the draft's own, text only, written before the look)",
+      typed == [] and gem.calls == [] and [n for n, _ in OUT4] == [0], (typed, len(gem.calls), OUT4))
+check("R4 Write (real 15 s limit): the line says Clicky couldn't check it; the draft is on the clipboard",
+      FL.NOT_CHECKED_LINE in HB.sm._explanation and hns["DRAFT"] in hns["clip"][-1], HB.sm._explanation)
+# 2. three tries in a row, every OCR slow: each try's looks cut off, nothing typed, nothing sent
+per_try = []
+for _ in range(3):
+    typed, gem, took = write4([2.0], [hns["TEXT_PLAN"]])
+    per_try.append((len(LOOKS4), [round(l[0], 2) for l in LOOKS4], any(l[1] for l in LOOKS4), typed, len(gem.calls), list(OUT4)))
+check("R4 Write per try: three tries, each try's look cut off at the limit (0.5 s here), none sendable",
+      all(n >= 1 and all(s < 0.9 for s in secs) and not sendable for n, secs, sendable, *_ in per_try), per_try)
+check("R4 Write per try: no try typed, asked the check or sent an image (only each draft's text request was sealed)",
+      all(t == [] and calls == 0 and [n for n, _ in out] == [0] for *_, t, calls, out in per_try), per_try)
+# 3. confirmed box (D5), every OCR slow: Write still works text only, no image ever leaves
+helper4 = {"ok": True, "complete": True, "pid": NOTES4.pid, "window": NOTES4.title, "frame": [0, 0, 1200, 800],
+           "elements": [], "address": ""}
+typed, gem, took = write4([2.0], [hns["TEXT_PLAN"]], helper=helper4)
+check("R4 Write D5: confirmed box, look cut off → typed from the text-only plan",
+      len(typed) == 1 and LOOKS4 and not LOOKS4[0][1], (typed, LOOKS4))
+check("R4 Write D5: every request through the door was text only (no image left)",
+      OUT4 and all(n == 0 for n, _ in OUT4) and all(c["images"] == 0 for c in gem.calls), OUT4)
+# 4. (since R5) one look per try: the window shot is cut from the try's clean look, so a second, slow OCR
+# never runs; a slow first look gives no image at all (cases 1–3 above)
+typed, gem, took = write4([0.0, 2.0], [NEED4, hns["TEXT_PLAN"]])
+check("R4/R5 Write screenshot look: one look per try (one OCR run), clean and in time",
+      len(LOOKS4) == 1 and LOOKS4[0][1] and OCR4 == [0], (LOOKS4, OCR4))
+check("R4/R5 Write screenshot look: the one image that left is the window shot cut from that look",
+      [n for n, _ in OUT4].count(1) == 1 and [c["images"] for c in gem.calls].count(1) == 1, (OUT4, [c["images"] for c in gem.calls]))
+# 5. control: both looks fast → the window shot does go (so 4 proves the cut-off, not a broken path)
+typed, gem, took = write4([0.0], [NEED4, hns["TEXT_PLAN"]])
+check("R4 Write control: both looks in time → the window shot leaves through the door, once",
+      [n for n, _ in OUT4].count(1) == 1 and all(l[1] for l in LOOKS4), (OUT4, LOOKS4))
+# 6. Vision typed, OCR stuck: text only, with the too-slow note in the bubble footer, nothing visual left
+from clicky.llm.prefixes import ParsedPrompt as PP4
+OCR_PLAN[:] = [2.0]; OUT4.clear(); LOOKS4.clear(); PC.LOOK_LIMIT_S = 0.5; HB.sm._persisted.agent_mode = "vision"
+t0 = _t4.monotonic()
+HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(G.user_words("what is on my screen?")), None, None))
+check("R4 Vision: OCR stuck → the look is cut off, the question goes text only",
+      LOOKS4 and not LOOKS4[0][1] and LOOKS4[0][0] < 0.9 and OUT4 and all(n == 0 for n, _ in OUT4), (LOOKS4, OUT4))
+PC.look, PC.OCR_CHECK, PC.Sources, PC.LOOK_LIMIT_S = real_look4, real_ocr4, real_src4, real_lim4
+ST.check_target, ST.cleared_region, ST.cleared_screens = saved4
+D.Door._seal = real_seal_m
+check("R4: the look limit is back to 15 s and the OCR step to the failing one", PC.LOOK_LIMIT_S == 15.0 and PC.OCR_CHECK is ocr_fail)
+
+# =================================================================================================
+# B3R R4b: through Clicky's real typed Vision (the real cleared_screens, the real look and mask), with OCR
+# passing: every image that leaves the door is decoded; the private parts must be black there
+import io as _io4b
+from PIL import ImageDraw as _ID4b
+IMGS4b = []  # the decoded images of every request that passed the door's seal
+def seal_r4b(self, request, system):
+    out = real_seal_m(self, request, system)
+    IMGS4b.extend(Image.open(_io4b.BytesIO(bytes(i.data))).convert("RGB") for i in out[0].images); return out
+def xb(fid, x, y, w, h, title, types=NORMALT, pid=None):
+    return WN.XWindow(fid, fid + 1, viewable=True, x=x, y=y, width=w, height=h, depth=24, extents=(0, 0, 0, 0),
+                      pid=pid or 7000 + fid, app_class="App", title=title, workspace=0, types=types)
+COL4b = {}
+def col4b(fid): return COL4b.setdefault(fid, ((fid * 47) % 150 + 90, (fid * 91) % 150 + 90, (fid * 13) % 150 + 90))
+DESK4b = xb(1, 0, 0, 1920, 1080, "Desktop", (PK.DESKTOP_TYPE,))
+NOTES4b = xb(10, 100, 100, 900, 600, "notes.txt - Mousepad")
+BANK4b = xb(20, 1100, 100, 600, 500, "Sign in - My Bank")
+DESK2_4b = xb(30, 600, 400, 300, 200, "Desktop", (PK.DESKTOP_TYPE,))  # a second "desktop" over NOTES4b
+TREE4b = (DESK4b, NOTES4b, BANK4b, DESK2_4b)
+CTL4b = {"id": "0:1", "role": "push button", "name": "Sign in", "kind": "control", "focused": False,
+         "x": 200, "y": 200, "w": 120, "h": 40}
+HELP4b = {"ok": True, "complete": True, "pid": NOTES4b.pid, "window": NOTES4b.title, "frame": [100, 100, 900, 600],
+          "elements": [CTL4b], "address": ""}
+def src4b(trees, owner=None, helper=HELP4b):
+    n = [0]; now = [trees[0]]
+    def tree(d):
+        t = trees[min(n[0], len(trees) - 1)]; n[0] += 1; now[0] = t; return t
+    def paint(t, size, origin=(0, 0)):
+        img = Image.new("RGB", size, (200, 200, 200)); d = _ID4b.Draw(img)
+        for w in t:
+            d.rectangle((w.x - origin[0], w.y - origin[1], w.x - origin[0] + w.width - 1, w.y - origin[1] + w.height - 1), fill=col4b(w.frame_id))
+        return img
+    def pixels(d, fid, w, h, name_only=False):
+        return None if name_only else Image.new("RGB", (w, h), col4b(fid))
+    return PC.Sources(monitors=lambda: [MonitorInfo(1, 0, 0, 1920, 1080)], open_display=lambda: None, tree=tree,
+                      owner=lambda d: owner, active=lambda: NOTES4b.client_id, helper=lambda pid: asyncio.sleep(0, result=helper),
+                      grab=lambda x, y, w, h: paint(now[0], (w, h), (x, y)), pixels=pixels)
+def dark(img, box, inset=6):
+    """Every sampled pixel inside `box` (desktop pixels, inset) is ≤ 8 per channel in the sent image."""
+    sx, sy = img.size[0] / 1920, img.size[1] / 1080; x, y, w, h = box
+    pts = [(x + inset + i * (w - 2 * inset) // 6, y + inset + j * (h - 2 * inset) // 6) for i in range(7) for j in range(7)]
+    return all(max(img.getpixel((min(int(px_ * sx), img.size[0] - 1), min(int(py_ * sy), img.size[1] - 1)))) <= 8 for px_, py_ in pts)
+def shows(img, x, y, fid):
+    sx, sy = img.size[0] / 1920, img.size[1] / 1080
+    return all(abs(a - b) <= 12 for a, b in zip(img.getpixel((int(x * sx), int(y * sy))), col4b(fid)))
+real_src4b, real_cs4b = PC.Sources, ST.cleared_screens
+ST.cleared_screens = PC.cleared_screens
+PC.OCR_CHECK = lambda image, look: PC.OcrResult(True)
+D.Door._seal = seal_r4b
+asyncio.set_event_loop(HB.loop); HB.sm._persisted.agent_mode = "vision"
+def vision4b(sources):
+    PC.Sources = lambda **k: real_src4b(**k) if k else sources
+    IMGS4b.clear()
+    HB.loop.run_until_complete(HB.sm._run_vision(ParsedPrompt(G.user_words("what is on my screen?")), None, None))
+    return list(IMGS4b)
+for owner in (None, 999):
+    path = "own pixels" if owner else "fallback"
+    sent = vision4b(src4b([TREE4b], owner))
+    check(f"R4b Vision ({path}): one screenshot left the door (the path is live)", len(sent) == 1, len(sent))
+    img = sent[0] if sent else Image.new("RGB", (1600, 900), (255, 255, 255))
+    check(f"R4b Vision ({path}): the matching 'Sign in' button's box is black in what left", dark(img, (CTL4b["x"], CTL4b["y"], CTL4b["w"], CTL4b["h"]), 10))  # 10 px in: JPEG rings at a small box edge
+    check(f"R4b Vision ({path}): a second 'desktop' window above the clear one is black in what left", dark(img, (DESK2_4b.x, DESK2_4b.y, DESK2_4b.width, DESK2_4b.height)))
+    check(f"R4b Vision ({path}): the private window is black in what left", dark(img, (BANK4b.x, BANK4b.y, BANK4b.width, BANK4b.height)))
+    check(f"R4b Vision ({path}): control: the rest of the clear window shows its own colour",
+          shows(img, 150, 150, NOTES4b.frame_id) and shows(img, 500, 300, NOTES4b.frame_id) and shows(img, 950, 650, NOTES4b.frame_id))
+    noctl = dict(HELP4b, elements=[dict(CTL4b, name="OK")])
+    img2 = (vision4b(src4b([TREE4b], owner, noctl)) or [Image.new("RGB", (1600, 900))])[0]
+    check(f"R4b Vision ({path}): control: a button named 'OK' isn't blacked (so the black above is the match)",
+          shows(img2, 260, 220, NOTES4b.frame_id))
+    boxless = dict(HELP4b, elements=[{k: v for k, v in CTL4b.items() if k not in ("x", "y", "w", "h")}])
+    img3 = (vision4b(src4b([TREE4b], owner, boxless)) or [Image.new("RGB", (1600, 900), (255, 255, 255))])[0]
+    check(f"R4b Vision ({path}): a matching control with no box → the whole clear window black in what left",
+          dark(img3, (NOTES4b.x, NOTES4b.y, NOTES4b.width, NOTES4b.height)))
+    moved = tuple(_dc4b.replace(w, states=("_NET_WM_STATE_ABOVE",)) if w.frame_id == NOTES4b.frame_id else w
+                  for w in TREE4b) if (_dc4b := __import__("dataclasses")) else ()
+    sent = vision4b(src4b([TREE4b, moved, TREE4b, moved], owner))
+    check(f"R4b Vision ({path}): a window state changing twice during the look → no visible pixel left the door",
+          all(im.getbbox() is None or max(max(px_) for px_ in im.getdata()) <= 8 for im in sent), len(sent))
+PC.Sources, ST.cleared_screens, PC.OCR_CHECK, D.Door._seal = real_src4b, real_cs4b, ocr_fail, real_seal_m
+HB.sm._persisted.agent_mode = "writing"
+check("R4b: the OCR step, the sources and the door are back as they were", PC.OCR_CHECK is ocr_fail and D.Door._seal is real_seal_m)
+
+# =================================================================================================
+# B3R R5: Write takes one look per try (the real check_target and look, on fake sources), the try's
+# screenshot is cut from it, and the target check uses that look's proof
+import dataclasses as _dc5
+NOTES5 = hns["NOTES"]
+LOOK_COLOURS5 = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (200, 200, 40), (40, 200, 200), (200, 40, 200)]
+LOOKS5, EV5, FRESH5 = [], [], []  # every look Write took; overlay and look events; fresh looks outside a try
+ALL5 = []  # every look of the section (never cleared): look n gets colour n
+def src5(window, owner=None, name_fails=False):
+    def grab(x, y, w, h):  # each look gets its own colour, so an image that left tells which look it came from
+        return Image.new("RGB", (w, h), LOOK_COLOURS5[(len(ALL5) - 1) % len(LOOK_COLOURS5)])
+    def pixels(d, fid, w, h, name_only=False):
+        if name_fails: raise RuntimeError("not redirected")
+        return None if name_only else Image.new("RGB", (w, h), LOOK_COLOURS5[(len(ALL5) - 1) % len(LOOK_COLOURS5)])
+    return PC.Sources(monitors=lambda: [MonitorInfo(1, 0, 0, 1920, 1080)], open_display=lambda: None, tree=lambda d: (window,),
+                      owner=lambda d: owner, active=lambda: None, helper=lambda pid: asyncio.sleep(0, result=None), grab=grab, pixels=pixels)
+real_look5, real_src5, real_ocr5 = PC.look, PC.Sources, PC.OCR_CHECK
+async def look5(sources=None, limit_s=None):
+    LOOKS5.append("look"); ALL5.append("look"); EV5.append("look"); return await real_look5(sources, limit_s)
+SRC5 = [None]
+PC.Sources = lambda **k: real_src5(**k) if k else SRC5[0]
+PC.look, PC.OCR_CHECK = look5, (lambda image, look: PC.OcrResult(True))
+saved5 = (ST.check_target, ST.cleared_region, ST.cleared_screens)
+ST.check_target = PC.check_target
+ST.cleared_region = lambda *a, **k: FRESH5.append("region") or PC.Withheld("")
+ST.cleared_screens = lambda *a, **k: FRESH5.append("screens") or PC.Screens()
+ovl = HB.sm._overlay
+saved_ov5 = (ovl.hide_bubble, ovl.restore_bubble)
+ovl.hide_bubble = lambda *a, **k: (EV5.append("hide"), saved_ov5[0](*a, **k))[1]
+ovl.restore_bubble = lambda *a, **k: (EV5.append("restore"), saved_ov5[1](*a, **k))[1]
+D.Door._seal = seal_r4b
+asyncio.set_event_loop(HB.loop)
+WIN5 = xt(NOTES5.window_id - 1, NOTES5.title, pid=NOTES5.pid)
+def write5(replies, window=WIN5, owner=None, name_fails=False):
+    SRC5[0] = src5(window, owner, name_fails); LOOKS5.clear(); EV5.clear(); FRESH5.clear(); IMGS4b.clear()
+    gem = hns["Gem"](**{hns["FAST"]: list(replies)})
+    return hns["write"](gem, extra=0.1), gem
+def near(c, want): return all(abs(a - b) <= 12 for a, b in zip(c, want))
+# 1. three tries on the text-only path, three on the screenshot path: exactly one look each
+per = []
+for replies in ([hns["TEXT_PLAN"]],) * 3 + ([NEED4, hns["TEXT_PLAN"]],) * 3:
+    typed, gem = write5(replies)
+    per.append((len(LOOKS5), list(FRESH5), len(typed), [c["images"] for c in gem.calls], list(IMGS4b), len(ALL5) - 1))
+check("R5 one look per try: three text-only tries → three looks, one each, all typed",
+      [p[0] for p in per[:3]] == [1, 1, 1] and all(p[2] == 1 and p[3] == [0] for p in per[:3]), [p[:4] for p in per[:3]])
+check("R5 one look per try: three screenshot tries → three looks, one each (no second look for the window shot)",
+      [p[0] for p in per[3:]] == [1, 1, 1] and all(p[2] == 1 and p[3] == [0, 1] for p in per[3:]), [p[:4] for p in per[3:]])
+check("R5 one look per try: no fresh look (cleared_region / cleared_screens) during any try", all(p[1] == [] for p in per), [p[1] for p in per])
+# 2. the screenshot is cut from that try's look: its colour is the colour of the try's one look
+cols = [p[4][0].getpixel((p[4][0].size[0] // 2, p[4][0].size[1] // 2)) if p[4] else None for p in per[3:]]
+check("R5 the screenshot that left the door is cut from the try's own look (its colour, its size)",
+      all(c is not None and near(c, LOOK_COLOURS5[p[5] % len(LOOK_COLOURS5)]) for c, p in zip(cols, per[3:]))
+      and len({p[5] % len(LOOK_COLOURS5) for p in per[3:]}) == 3 and all(p[4][0].size[0] <= ST.PLACE_SHOT_LONG_SIDE for p in per[3:]),
+      cols)
+# 3. Clicky's windows are hidden during the try's look and back after
+ev = EV5[:]
+check("R5 Clicky's bubble is hidden for the try's look and restored after it",
+      "look" in ev and "hide" in ev[:ev.index("look")] and "restore" in ev[ev.index("look"):], ev)
+# 4. a see-through target: the look's proof decides
+SEE5 = _dc5.replace(WIN5, depth=32)
+typed, gem = write5([hns["TEXT_PLAN"]], SEE5, owner=999, name_fails=True)
+check("R5 see-through target, fallback with a compositor running (not proven) → nothing typed, nothing asked, no image",
+      typed == [] and gem.calls == [] and not IMGS4b and FL.NOT_CHECKED_LINE in HB.sm._explanation, (typed, len(gem.calls)))
+check("R5 ...and the target check still took just its one look", len(LOOKS5) == 1 and FRESH5 == [], (LOOKS5, FRESH5))
+typed, gem = write5([hns["TEXT_PLAN"]], SEE5, owner=None)
+check("R5 see-through target, no compositor (X draws it opaque: proven) → typed", len(typed) == 1, typed)
+typed, gem = write5([NEED4, hns["TEXT_PLAN"]], SEE5, owner=999)
+check("R5 see-through target on the own-pixels path (proven) → typed, its screenshot cut from that look",
+      len(typed) == 1 and len(IMGS4b) == 1 and len(LOOKS5) == 1, (typed, len(IMGS4b), LOOKS5))
+tc_ = run(PC.check_target(WIN5.client_id, WIN5.pid, src5(SEE5, 999, True)))
+check("R5 check_target: see-through, not proven → unchecked, the look is on the result (not sendable for typing)",
+      tc_.verdict == PK.UNCHECKED and not tc_.may_type and tc_.shot is not None, tc_)
+tc_ = run(PC.check_target(WIN5.client_id, WIN5.pid, src5(xt(60, "Sign in - My Bank"), None)))
+check("R5 check_target: a private title ends the check before any look (no shot)", tc_.private and tc_.shot is None)
+# 5. the user's rule (R5): hide Clicky's windows for the try's look only when one of them covers the target
+asyncio.set_event_loop(HB.loop)  # the check_target checks above ran their own loops
+real_overlaps5 = ovl.overlaps
+AREAS5 = []
+def covers5(answer):
+    def f(*area):
+        AREAS5.append(area)
+        if isinstance(answer, Exception): raise answer
+        return answer
+    return f
+ovl.overlaps = covers5(False); AREAS5.clear()
+t0 = _t4.monotonic(); typed, gem = write5([hns["TEXT_PLAN"]]); took5 = _t4.monotonic() - t0
+check("R5 hide rule: nothing of Clicky's over the target → the look runs at once (no hide, no restore)",
+      len(typed) == 1 and "look" in EV5 and "hide" not in EV5 and "restore" not in EV5, EV5)
+check("R5 hide rule: the overlap was asked about the target window's on-screen area",
+      AREAS5 and all(len(a) == 4 for a in AREAS5), AREAS5)
+ovl.overlaps = covers5(True)
+typed, gem = write5([NEED4, hns["TEXT_PLAN"]])
+ev = EV5[:]
+check("R5 hide rule: the bubble covers the target → hidden for the look, back after, the shot still cut from it",
+      len(typed) == 1 and ev.index("hide") < ev.index("look") < ev.index("restore") and len(IMGS4b) == 1 and FRESH5 == [], ev)
+ovl.overlaps = covers5(RuntimeError("geometry unreadable"))
+typed, gem = write5([hns["TEXT_PLAN"]])
+check("R5 hide rule: overlap can't be told → hidden (a clean screenshot)", "hide" in EV5[:EV5.index("look")], EV5)
+ovl.overlaps = real_overlaps5
+# the real Overlay.overlaps: whole windows on screen now, shadow included; hidden windows never count
+ovl.update_bubble_text("an answer"); ovl.show_bubble(); HB.app.processEvents()
+g = ovl._bubble.frameGeometry()
+far = (g.x() + g.width() + 400, g.y() + g.height() + 400, 50, 50)
+check("R5 Overlay.overlaps: an area inside the shown bubble's window → True; one far from every Clicky window → False",
+      ovl._bubble.isVisible() and ovl.overlaps(g.x() + 2, g.y() + 2, 10, 10) and not ovl.overlaps(*far), (g.getRect(), far))
+check("R5 Overlay.overlaps: the bubble's shadow edge counts (its whole window, not just the card)",
+      ovl.overlaps(g.x(), g.y(), 1, 1) and not ovl._bubble.card_rect().contains(g.x(), g.y()), (g.getRect(), ovl._bubble.card_rect().getRect()))
+ovl.hide_bubble(); HB.app.processEvents()
+check("R5 Overlay.overlaps: a hidden bubble doesn't count", not ovl.overlaps(g.x() + 2, g.y() + 2, 10, 10))
+ovl.restore_bubble(); HB.app.processEvents()
+check("R5 Overlay.overlaps: reading it shows, hides or focuses nothing (the bubble is as it was)", ovl._bubble.isVisible())
+ovl.dismiss(); HB.app.processEvents()
+check("R5 the hide wait is a named constant, 0.15 s in production", ST.HIDE_FOR_LOOK_S == 0.15)
+PC.look, PC.Sources, PC.OCR_CHECK = real_look5, real_src5, real_ocr5
+ST.check_target, ST.cleared_region, ST.cleared_screens = saved5
+ovl.hide_bubble, ovl.restore_bubble = saved_ov5
+D.Door._seal = real_seal_m
+check("R5: the look, the sources, the OCR step and the door are back as they were",
+      PC.look is real_look5 and PC.OCR_CHECK is ocr_fail and D.Door._seal is real_seal_m)
+
+
+# ---------------------------------------------------------------- B3R R9: the fresh-session re-review's fixes
+# 1. fill_slot keeps both prompts' kinds: screen text can't be filled into a prompt and come out as Clicky's own
+screen9 = G.prompt(G.cleared("long screen text " * 8))
+filled9 = G.fill_slot(G.prompt(G.fixed("hello {S}")), "{S}", screen9)
+check("R9 fill_slot: a prompt filled with a screen-text prompt records both kinds",
+      G._kinds_of(filled9) == frozenset({G.FixedText.kind, G.SCREEN_KIND}), G._kinds_of(filled9))
+check("R9 fill_slot: that prompt is refused as a system prompt part", raises(lambda: G.system_prompt(filled9), G.Refused))
+check("R9 fill_slot: and refused as a history answer", raises(lambda: G.check_request(
+    GeminiRequest(user_prompt=G.user_words("q"), history=[ConversationTurn(G.user_words("a"), filled9)]), SP), G.Refused))
+ok9 = G.fill_slot(G.prompt(G.fixed("hi {S}")), "{S}", G.prompt(G.fixed("there")))
+check("R9 fill_slot: two prompts of Clicky's own text still make a system prompt", type(G.system_prompt(ok9)) is G.SystemPrompt)
+# 2. gate types made around the key, or retyped, are refused
+forged_text = str.__new__(G.FixedText, "made around the key")
+class _S9(str): pass
+swapped = _S9("retyped"); swapped.__class__ = G.UserWords
+made9 = G.cleared("a gate-made cleared text"); made9.__class__ = G.FixedText
+for what, v in [("str.__new__ fixed text", forged_text), ("a __class__-swapped str", swapped),
+                ("a gate text retyped to another gate type", made9)]:
+    check(f"R9 the door refuses {what} as the prompt",
+          raises(lambda v=v: G.check_request(GeminiRequest(user_prompt=v), SP), G.Refused))
+    check(f"R9 the helpers refuse {what}", raises(lambda v=v: G.trim(v), G.Refused) and raises(lambda v=v: G.prompt(v), G.Refused))
+check("R9 system_prompt refuses a forged fixed text", raises(lambda: G.system_prompt(forged_text), G.Refused))
+check("R9 a forged system prompt is refused", raises(lambda: G.check_request(
+    GeminiRequest(user_prompt=G.user_words("q")), str.__new__(G.SystemPrompt, "x")), G.Refused))
+fm9 = str.__new__(G.ModelText, "x"); fm9._origin = G._new_serial()
+check("R9 a forged model text carrying a passed serial isn't from this session", not G.from_this_session(fm9))
+raw9 = bytes.__new__(G.ClearedImage, b"\xff\xd8 raw screen bytes")
+check("R9 the door refuses a ClearedImage made around the key (bytes.__new__)", raises(lambda: G.check_request(
+    GeminiRequest(user_prompt=G.user_words("q"), images=[LabeledImage(raw9, G.fixed("screen"))]), SP), G.Refused))
+good9 = G.encode(G.from_mask(Image.new("RGB", (8, 8), (9, 9, 9)), (0, 0), True))
+checked9, _ = G.check_request(GeminiRequest(user_prompt=G.user_words("q"), images=[LabeledImage(good9, G.fixed("screen"))]), SP)
+check("R9 a gate-encoded image is still accepted", checked9.images[0].data is good9)
+check("R9 ordinary gate text still passes the door", G.check_request(GeminiRequest(user_prompt=G.prompt(G.fixed("a"), G.user_words("b"))), SP)[0].user_prompt == "ab")
+check("R9 a copy or pickle of gate text is still plain (refused)", raises(lambda: G.check_request(
+    GeminiRequest(user_prompt=copy.copy(G.user_words("x"))), SP), G.Refused))
+# 3. the scan: the gate's private tables can't be reached from clicky/ (planted cases above), and none is today
+priv9 = sorted(w for r, f, w in SCAN["names"] if w.split(".")[-1].startswith("_") and "_KEY" not in w)
+check("R9 scan: no gate-private table or attribute is used anywhere in clicky/", not priv9, priv9)
+check("R9 scan: no __new__ or __class__ change in clicky/", not [d for d in SCAN["dynamic"] if "__new__" in d[2] or "__class__" in d[2]])
+
+if not all(PASS):
+    print("WHY the two 'approved sites' checks: of six flagged call sites, spots 1, 5 and 6 were approved on 2026-12-22; spots 2, 3 and 4 are still not approved")
 
 print(f"{sum(PASS)}/{len(PASS)} passed")

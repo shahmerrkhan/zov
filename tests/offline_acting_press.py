@@ -113,12 +113,15 @@ async def fields_helper(cmd, pid, *args, text=""):
     return {"ok": False}
 F.atspi = fields_helper
 looks = []
-def look_with(answer, delay=0.0, boom=False):
-    async def look(point):
+def look_with(answer, delay=0.0, boom=False, look_s=0.0):
+    async def look(point):  # B3.7 (S52): the fresh look, then the Gemini question handed back
         looks.append(point)
-        await asyncio.sleep(delay)
-        if boom: raise RuntimeError("gemini failed")
-        return answer
+        await asyncio.sleep(look_s)
+        async def ask():
+            await asyncio.sleep(delay)
+            if boom: raise RuntimeError("gemini failed")
+            return answer
+        return ask
     return look
 clicked = lambda: any("click" in c for c in runs)
 def click(spot, look=None):
@@ -177,6 +180,7 @@ img = Image.open(io.BytesIO(marked)).convert("RGB")
 r, g, b = img.getpixel((120 + CU.RING_RADIUS - 1, 80))
 check("the spot is ringed in red on the close-up", r > 180 and g < 120 and b < 120, (r, g, b))
 class Client:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, reply=None, boom=False): self.reply, self.boom, self.calls = reply, boom, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         self.calls.append(dict(model=model, thinking=thinking_level, images=len(request.images), prompt=system_prompt))

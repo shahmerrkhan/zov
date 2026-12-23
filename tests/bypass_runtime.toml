@@ -1,0 +1,24 @@
+# The R7 runtime check's settings (plan-privacy §15 R7): read by transport_fakes.py and the suites
+# that use it (offline_privacy_bypass, offline_privacy_gate's leak test).
+
+[suite]
+# offline_privacy_bypass must run at least this many checks
+min_checks = 40
+
+[image]
+# A private window's area in an image that left: every sampled pixel at most this, per channel
+dark_max = 8
+# Pixels kept away from the private window's edges when sampling (JPEG rings at an edge)
+inset = 10
+# Samples per side (a grid of n × n points inside the area)
+samples = 7
+
+[desk]
+# The fake desktop the image checks look at: one 1920×1080 monitor, a clear notes window, a private
+# window on top of it (inside the notes window's area, so every cut that holds part of the notes
+# window holds part of the private one), and a clear second window.
+monitor = [0, 0, 1920, 1080]
+notes = [0, 0, 1200, 800]
+private = [650, 150, 500, 400]
+other = [1300, 100, 500, 600]
+private_title = "Sign in - My Bank"

@@ -4,20 +4,22 @@ Plain Python scripts, not pytest. Each one is `python <suite>.py <repo> <state f
 `FAIL` and `SKIP` lines, then `N/M passed`. They use fakes: no typing into your apps, no network and no
 API key. A `.env` is not needed; the suites set fake keys themselves.
 
-**Real screenshots on main.** Some suites still reach Clicky's real screen capture, take a screenshot of
-your desktop and hand it to a fake model (nothing is sent anywhere), and read the list of open windows.
-Measured with the privacy branch's test guard: offline_background, offline_bg_tries, offline_bubble_top,
-offline_fix_boxes, offline_fix_followup, offline_fix_logs, offline_handoff, offline_length,
-offline_privacy_log, offline_quick_replies, offline_speed, offline_taskstore, offline_test6 and
-offline_text_only. That guard (it refuses real grabs and blocks the network) comes into `tests/` with the
-privacy merge.
-
-## Offline suites (safe to run anywhere)
+## Offline suites
 
 ```bash
-make install         # once
-make test            # = sh tests/run_all.sh: one line per suite, FAIL and SKIP lines underneath
+make install                 # once
+sudo apt install xvfb        # once, for the virtual screen (Debian or Ubuntu)
+make test                    # = sh tests/run_all.sh: one line per suite, FAIL, SKIP and WHY lines underneath
 ```
+
+`make test` runs every `offline_*` suite and takes more than 10 minutes.
+
+**Your screen is never used.** With `xvfb-run` installed, the whole run goes on one private virtual screen.
+Without it, the display is taken away and the suites that need a screen (`NEEDS_SCREEN` in `run_all.sh`)
+print `SKIP` with the reason; the run then counts as failed, because the privacy gate didn't run. The
+runner also blanks the API key variables, so no key from your `.env` or shell reaches a suite. A suite
+started by hand (`python tests/offline_x.py ...`) gets neither protection: it may take a real screenshot
+of your desktop (given only to a fake model) and read the list of open windows.
 
 | Setting | What it does | Default |
 |---|---|---|
@@ -29,10 +31,25 @@ make test            # = sh tests/run_all.sh: one line per suite, FAIL and SKIP 
 | `VOICE_DIR` | whisper-cli and Piper for `offline_test5` | `~/.local/share/clicky/voice` |
 | `CLICKY_TEST_CLIP` | a 5-minute 16 kHz mono speech clip for `offline_test5` | `~/.local/share/clicky/test-files/clip16k.wav` |
 
-Without the voice programs or the clip, the checks that need them print `SKIP` (never a pass) and the
-rest of `offline_test5` still runs. The run exits non-zero when any suite has a FAIL or crashed.
+The run exits non-zero when any suite has a FAIL or crashed. A new suite must be added to `run_all.sh`, and
+to `NEEDS_SCREEN` if it opens a window. `run_all.sh` refuses `xephyr_*` and `real_*` names, whatever
+`CLICKY_SUITES` says.
 
-`run_all.sh` refuses `xephyr_*` and `real_*` names, whatever `CLICKY_SUITES` says.
+### Skips
+
+| Skipped | Because |
+|---|---|
+| parts of `offline_test5` | no voice programs, no test clip, or no `/dev/input` |
+| 7 checks in `offline_test3`, all of `offline_sp1` and `offline_sp0_timing` | they cover speed work that isn't on this branch; they run by themselves once it is |
+| 1 check in `offline_privacy_ocr` | no systemd user manager |
+
+### What fails today
+
+| Suite | Why |
+|---|---|
+| `offline_privacy_gate` | 2 checks: of six flagged call sites, spots 1, 5 and 6 were approved on 2026-12-22 (in `bypass_sites.toml`); spots 2, 3 and 4 are still not approved |
+| `offline_privacy_ocr` | out of date: checks still expect the removed zoom re-read, and fake reads sit on blank pages that are now skipped; a rewrite is pending |
+| `offline_math_tex` | 1 check expects a very wide equation to break into at least 3 pictures; it breaks into 2, with no sideways bar |
 
 ## Live suite (by hand only)
 
@@ -49,31 +66,3 @@ python tests/live/xephyr_desk.py --sweep          # list processes a crashed run
 
 It is refused if `:7` is in use and never uses `--replace`. At the end it lists anything left running and
 kills nothing by itself.
-
-## Checks that fail on main (code on another branch)
-
-The suites were copied from the shared test folder, which already holds checks for work that hasn't
-merged into main yet. These fail on main and are left failing on purpose. Measured on main (bbfc239), on
-the privacy branch (69af5bc) and on the speed branch (speed-sp1, ab2f5c6):
-
-| Suite | On main | Needs |
-|---|---|---|
-| offline_test3 | crashes (`text_first_word_timeout_s`) | speed: passes 57/57 on speed-sp1 |
-| offline_bg_tries | 34/35 ("every writing try fails" bubble text) | speed: passes 35/35 on speed-sp1 |
-| offline_hands_see | crashes (no `clicky.privacy`) | privacy: passes 182/182 there |
-| offline_privacy_check | crashes (no `clicky.privacy`) | privacy: passes 436/436 there |
-| offline_privacy_mask | crashes (no `clicky.privacy`) | privacy: passes 58/58 there |
-| offline_bubble_top | 90/108 (screenshot hide/timing checks) | privacy: 106/108 there; the last 2 also need privacy's own copy of this suite |
-| offline_test5 | crashes (no `clicky.privacy`) after the voice checks | privacy code plus privacy's own copy of the suite (still crashes with the shared copy) |
-| offline_test6 | crashes (no `clicky.privacy`) | same as offline_test5 |
-| offline_speak | crashes (no `clicky.privacy`) | same as offline_test5 |
-| offline_clear_memory | crashes (no `clicky.privacy`) | same as offline_test5 (18/20 with the shared copy) |
-| offline_privacy_gate | crashes (no `clicky.privacy`) | same as offline_test5 |
-| offline_length | 102/103 | not speed (same result there); crashes with the shared copy on privacy, so most likely privacy's copy of the suite |
-| offline_speed | 86/89 (window crop) | same as offline_length |
-| offline_text_only | 77/78 (screenshot plan) | same as offline_length |
-| offline_test8 | crashes (`'tuple' object has no attribute 'role'`) | fails on all three: needs privacy and speed together |
-| offline_test7 | 60/63 (footer comes back empty) | its fake screenshot goes through `cleared_screens`, a hook only the privacy branch has, so on main the vision answer never forms; it fails the same 3 checks with the shared copy on privacy too, so it needs privacy's own copy of the suite |
-
-Every other suite passes on main. When privacy and speed merge, their versions of the suites come into
-`tests/` (merged on top of the first, unedited import commit) and this table should shrink to nothing.

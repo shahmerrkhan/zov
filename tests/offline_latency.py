@@ -36,6 +36,7 @@ class Limits:
     def is_daily_limited(self, m): return False
     def mark_daily_limited(self, m): pass
 class Stream:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """A fake client: records the thinking level per call; answers after `first_s`, in two chunks."""
     def __init__(self, first_s=0.05, fail=()): self.calls, self.first_s, self.fail = [], first_s, list(fail)
     async def stream_response(self, request, system_prompt, model, thinking_level):
@@ -93,6 +94,7 @@ check("that upload is at least a quarter lighter on a text-heavy screen", new < 
 
 # ---------- 4. common desktop apps never cost a browser question
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self): self.calls = 0
     async def generate_text(self, *a, **k): self.calls += 1; return '{"browser": true}'
 gem = Gem(); bc = B.BrowserCheck(lambda: gem, "fast", Limits())
@@ -109,11 +111,12 @@ async def capture(): return screens()
 box = F.Field("0:1", "text", "editor", "", True, True, 20, 60, 600, 400, True, f"old {M}", 4 + len(M))
 async def fields_of(pid): return [box]
 class Plan:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         return '{"status": "go", "why": "", "steps": [{"box": 1, "do": "add_end", "what": "message", "main": true, "text": "hi"}]}'
 RECORDS.clear()
 t = WritingTarget(51, 5151, "Mousepad", f"notes {M}", 0, 0, 1200, 800)
-r = asyncio.run(F.check_plan(f"draft {M}", f"req {M}", t, Plan(), "fast", "strong", Limits(), capture, fields_of))
+r = asyncio.run(F.check_plan(f"draft {M}", __import__("gate_fakes").words(f"req {M}"), t, Plan(), "fast", "strong", Limits(), capture, fields_of))
 check("the check logs how long the boxes took", any("the boxes were listed in" in x for x in RECORDS))
 check("the check logs the screenshot's size and time", any("screenshot (4 KB) and buttons ready in" in x for x in RECORDS), [x for x in RECORDS if "screenshot" in x])
 check("the check logs its total time and outcome", any("the check took" in x and "(go)" in x for x in RECORDS))

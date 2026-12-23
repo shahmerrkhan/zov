@@ -47,6 +47,7 @@ class Limits:
 def api_error(code, details=None):
     return errors.APIError(code, {"error": {"code": code, "message": "x", "status": "S", "details": details or []}})
 class Models:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, **by): self.by, self.calls = by, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         self.calls.append(dict(model=model, thinking=thinking_level, prompt=request.user_prompt, system=system_prompt,
@@ -60,7 +61,7 @@ WIN = WritingTarget(77, 4242, "Google-chrome", "Inbox - Gmail", 0, 0, 1920, 1080
 REQ = "write a reply saying I'll be there by 5"
 DRAFT = "I'll be there by 5."
 def run(models, capture=None, fields_of=None, limits=None, target=WIN, ft=0.3, st=0.5, draft=DRAFT, rt=0.2):
-    return asyncio.run(F.check_plan(draft, REQ, target, models, "fast", "strong",
+    return asyncio.run(F.check_plan(draft, __import__("gate_fakes").words(REQ), target, models, "fast", "strong",
                                     limits or Limits(), capture or capture_ok(), fields_of or fields_ok(), ft, st,
                                     retry_timeout_s=rt))
 import json as _json
@@ -132,7 +133,7 @@ m = Models(fast="x"); r = run(m, fields_of=fields_none)
 check("no field list → failed, no model call", r.status == F.FAILED and "couldn't list the text boxes" in r.why and m.calls == [])
 r = run(Models(fast="x"), target=None)
 check("no remembered window → failed", r.status == F.FAILED and r.why == "there was no window to type into")
-r = asyncio.run(F.check_plan(DRAFT, "q", WIN, None, "fast", "strong", Limits(), capture_ok(), fields_ok()))
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words("q"), WIN, None, "fast", "strong", Limits(), capture_ok(), fields_ok()))
 check("Gemini not set up → failed", r.status == F.FAILED)
 check("the failure text", F.FAILED_TEXT == "Couldn't find a suitable place to type or paste the text in. Here is what you can type in it:")
 
@@ -175,7 +176,7 @@ check("both too slow → unsure (click wait) after fast + strong + retry timeout
 check("real timeouts are 3 s, 3 s and a 2 s retry (click-wait match: 4 s)",
       F.FAST_TIMEOUT_S == 3.0 and F.STRONG_TIMEOUT_S == 3.0 and F.RETRY_TIMEOUT_S == 2.0 and F.MATCH_TIMEOUT_S == 4.0)
 async def cancelled():
-    t = asyncio.ensure_future(F.check_plan(DRAFT, "q", WIN, Models(fast=("sleep", 5)), "fast", "strong", Limits(), capture_ok(), fields_ok()))
+    t = asyncio.ensure_future(F.check_plan(DRAFT, __import__("gate_fakes").words("q"), WIN, Models(fast=("sleep", 5)), "fast", "strong", Limits(), capture_ok(), fields_ok()))
     await asyncio.sleep(0.05); t.cancel()
     try: await t; return False
     except asyncio.CancelledError: return True
@@ -304,14 +305,14 @@ F.logger.removeHandler(grab)
 BODY_NOW = field("0:3", "Message Body", multi=True, y=290, h=400, text="Hey Sam,\n\nThere by 5.\n\n-- \nsig")
 EARLIER = [F.Earlier("Hey Sam,\n\nThere by 5.", "message", "Message Body", field("", "Message Body", multi=True, y=300, h=380))]
 m = Models(fast=go({"box": 3, "do": "rewrite", "what": "message", "main": True, "text": "Hey Sam, by 5."}))
-r = asyncio.run(F.check_plan(DRAFT, "make it shorter", WIN, m, "fast", "strong", Limits(), capture_ok(),
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words("make it shorter"), WIN, m, "fast", "strong", Limits(), capture_ok(),
                              fields_ok([GMAIL[0], GMAIL[1], BODY_NOW]), 0.3, 0.5, earlier=EARLIER))
 p = m.calls[0]["prompt"]
 check("follow-up prompt: says what Clicky typed last time and into which box",
       'what clicky typed last time in this window' in p and '- into "Message Body" (message): "Hey Sam,\\n\\nThere by 5."' in p, p)
 check("...and marks that box in the list", '3. "Message Body" (text, multi-line, clicky typed into it last time)' in p, p)
 check("...'rewrite' is read as a step for that box", r.status == F.GO and r.steps[0].do == F.REWRITE and r.steps[0].place.field.name == "Message Body")
-p0 = F._prompt(DRAFT, REQ, WIN, GMAIL, screens())
+p0 = F._prompt(DRAFT, __import__("gate_fakes").words(REQ), WIN, GMAIL, screens())
 check("no follow-up: no 'last time' section, no mark", "last time" not in p0)
 check("the instructions explain rewrite and follow-ups (each piece in its own box, no 'Subject:' in the message)",
       '"rewrite"' in F.PLAN_SYSTEM_PROMPT and 'never put a label like "Subject:" into the message' in F.PLAN_SYSTEM_PROMPT)

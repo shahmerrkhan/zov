@@ -68,6 +68,7 @@ class PlanGem(ns["Gem"]):
     """The where-to-type check. `script`: one entry per check request, the last one repeats:
     None (a plan that types into the editor box), a reply string, an exception, (delay, any of those),
     or a function returning one of them."""
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, script=None): super().__init__(); self.prompts, self.script = [], list(script or [None])
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         if "belongs to a web browser" in system_prompt: return '{"browser": false}'

@@ -112,7 +112,7 @@ check("through Clicky: Gemini fails once to write the draft, the second try is t
       ok and sm._typer.calls == [f"BG typed {MARK}"] and len(sm._router.calls) == 2 and len(logged("writing the draft again")) == 1, sm._router.calls)
 setup(errors=99); ask(BG_REQ); ok = until(lambda: logged("bubble: showed background_no_draft"), 4.0)
 check("through Clicky: every writing try fails: the bubble says the draft couldn't be written, nothing is typed",
-      ok and len(sm._router.calls) == 2 and sm._typer.calls == [] and clip == []
+      ok and len(sm._router.calls) == 1 + len(T.DRAFT_GAPS_S) == 6 and sm._typer.calls == [] and clip == []
       and "The draft couldn't be written: Gemini is busy right now" in bubble_text(), (len(sm._router.calls), bubble_text()))
 check("the retry log lines have no request text", MARK not in "".join(LOG))
 

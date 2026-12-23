@@ -27,7 +27,7 @@ BOX = field("0:1", "editor", multi=True, focused=True, y=60)
 DRAFT, REQ = f"Lunch moved {SECRET}.", f"note that lunch moved {SECRET}"
 def run(gem, target=CHROME, boxes=(BOX,), limits=None, acting=None, with_buttons=False, ft=0.3, stt=0.2, rt=0.15, second=0.15):
     LOG.clear()
-    return arun(F.check_plan(DRAFT, REQ, target, gem, "fast", "strong", limits or Limits(), capture,
+    return arun(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), target, gem, "fast", "strong", limits or Limits(), capture,
                                     fields_of(boxes), ft, stt, retry_timeout_s=rt, second_request_s=second,
                                     text_only_timeout_s=0.2, acting=acting, with_buttons=with_buttons))
 REQ_LINE = re.compile(r"^where-to-type: request (\d+) \(([^()]+), thinking (\w+)\) sent at (\d+\.\d) s: "
@@ -82,7 +82,7 @@ check("request line: no draft text in any of these logs", leaks() == [], leaks()
 
 async def cancelled_check():
     LOG.clear()
-    task = asyncio.ensure_future(F.check_plan(DRAFT, REQ, CHROME, Gem(fast=[(5.0, go())]), "fast", "strong", Limits(), capture,
+    task = asyncio.ensure_future(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), CHROME, Gem(fast=[(5.0, go())]), "fast", "strong", Limits(), capture,
                                               fields_of([BOX]), 1.0, 1.0, retry_timeout_s=1.0, second_request_s=5.0))
     await asyncio.sleep(0.1); task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -232,6 +232,7 @@ async def atspi_no_focus(cmd, pid, *args, **k):
     return await real_atspi(cmd, pid, *args, **k)
 TWO = [field("0:1", "editor", multi=True, y=60), field("0:2", "notes", multi=True, y=500)]
 class TwoBoxGem(ns["Gem"]):
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """The plan for the apples task is box 1, for the pears task box 2."""
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         if "belongs to a web browser" in system_prompt: return '{"browser": false}'

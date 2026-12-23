@@ -256,7 +256,7 @@ check("d. ...and no wrapped prose line is wider than the answer area", b._label.
       [metrics.horizontalAdvance(re.sub(r"<[^>]*>", "", l)) for l in lines])
 
 # e. a wide equation breaks over several lines (no sideways scroll)
-wide = "$E = " + " + ".join([r"\frac{1}{2} m v^2"] * 14) + "$"
+wide = "$E = " + " + ".join([r"\frac{1}{2} m v^2"] * 24) + "$"
 b = fresh(); b.set_text(f"energy:\n{wide}\nthe end"); settle(b)
 hb = b._scroll.horizontalScrollBar()
 check("e. a wide equation never makes the label wider than the answer area", b._label.width() <= b._scroll.viewport().width(), (b._label.width(), b._scroll.viewport().width()))

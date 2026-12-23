@@ -23,7 +23,7 @@ def check(name, cond, extra=""):
 
 # --- fakes
 def screens():
-    return [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8one", 1600, 900, True)]
+    return [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(1), 1600, 900, True)]
 async def capture_ok(): return screens()
 def field(id, name, multi=False, focused=False, x=100, y=100, w=600, h=30, text=""):
     return F.Field(id, "entry" if not multi else "text", name, "", multi, focused, x, y, w, h, True, text, len(text))
@@ -37,6 +37,7 @@ class Limits:
 def api_error(code, details=None):
     return errors.APIError(code, {"error": {"code": code, "message": "x", "status": "S", "details": details or []}})
 class Models:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Each model gets a list of scripted behaviours, one per call: a reply string, an exception,
     or (delay_s, reply-or-exception)."""
     def __init__(self, **by): self.by, self.calls = {k: list(v) if isinstance(v, list) else [v] for k, v in by.items()}, []
@@ -63,7 +64,7 @@ check("detail: no images → no setting sent", G._media_resolution(G.GeminiReque
 check("detail: not asked → Gemini's default", G._media_resolution(G.GeminiRequest("q", images=[G.LabeledImage(b"x", "l")])) is None)
 check("detail: the check's setting is medium", F.IMAGE_DETAIL == "medium")
 m = Models(fast=go(BODY))
-res = asyncio.run(F.check_plan(DRAFT, REQ, WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok))
+res = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok))
 check("detail: the check asks for medium detail", res.status == F.GO and m.calls[0]["detail"] == "medium", m.calls)
 m2 = Models(fast='{"piece": 2}')
 asyncio.run(F.match_piece([F.Step("a", "subject"), F.Step("b", "message")], GMAIL[1], WIN, m2, "fast", Limits(), res.images))
@@ -75,10 +76,10 @@ check("detail: the SDK config takes it", cfg.media_resolution == types.MediaReso
 
 # ============ step 5: the reply cap
 m = Models(fast=go(BODY))
-asyncio.run(F.check_plan(DRAFT, REQ, WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok, max_output_tokens=8192))
+asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok, max_output_tokens=8192))
 check("cap: the check passes MAX_TOKENS to Gemini", m.calls[0]["cap"] == 8192, m.calls)
 m = Models(fast=go(BODY))
-asyncio.run(F.check_plan(DRAFT, REQ, WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok))
+asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok))
 check("cap: default is high (8192), not the short 1024", m.calls[0]["cap"] == 8192, m.calls)
 import inspect
 from clicky import state as ST
@@ -105,7 +106,7 @@ ov = Overlay(); sm = st.CompanionStateMachine(ov)
 regions, whole = [], []
 def fake_region(x, y, w, h, *a, **k):
     regions.append((x, y, w, h))
-    return CapturedScreen(MonitorInfo(1, x, y, w, h), b"\xff\xd8win", 1600, 900, True, is_user_region=True)
+    return CapturedScreen(MonitorInfo(1, x, y, w, h), __import__("gate_fakes").jpeg(2), 1600, 900, True, is_user_region=True)
 st.cleared_region = fake_region
 st.cleared_screens = lambda i: whole.append(i) or screens()
 st.enumerate_monitors = lambda: mons
@@ -128,28 +129,29 @@ whole.clear()
 st.refresh_target = lambda t: moved
 
 # positions on the crop: box centres and model points are measured against the window, not the screen
-crop = [CapturedScreen(MonitorInfo(1, 300, 200, 1200, 700), b"\xff\xd8win", 1600, 933, True)]
+crop = [CapturedScreen(MonitorInfo(1, 300, 200, 1200, 700), __import__("gate_fakes").jpeg(2), 1600, 933, True)]
 async def capture_crop(): return crop
 boxes = [field("0:1", "To recipients", focused=True, x=400, y=250, w=600, h=30),
          field("0:3", "Message Body", multi=True, x=400, y=400, w=1000, h=400)]
 async def fields_crop(pid): return list(boxes)
 class Seen(Models):
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def generate_text(self, request, *a, **k):
         self.prompt = request.user_prompt
         return await super().generate_text(request, *a, **k)
 POINT = {"point": [500, 950], "screen": 1, "do": "type", "what": "message", "main": True, "text": "hi"}
 m = Seen(fast=go(POINT))
-r = asyncio.run(F.check_plan(DRAFT, REQ, moved, m, "fast", "strong", Limits(), capture_crop, fields_crop))
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), moved, m, "fast", "strong", Limits(), capture_crop, fields_crop))
 # To box centre (700, 265) → ((700-300)/1199*1000, (265-200)/699*1000) = (334, 93)
 check("crop: a box's centre is described on the crop", "screen1 at (334, 93)" in m.prompt, m.prompt.splitlines()[3:5])
 gx, gy = crop[0].global_point_from_normalized(500, 950)
 check("crop: a model point maps back inside the window", r.status == F.GO and r.steps[0].place.point == (gx, gy) and 300 <= gx < 1500 and 200 <= gy < 900, (r.status, r.steps and r.steps[0].place))
 POINT2 = dict(POINT, point=[334, 93])
-r = asyncio.run(F.check_plan(DRAFT, REQ, moved, Models(fast=go(POINT2)), "fast", "strong", Limits(), capture_crop, fields_crop))
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), moved, Models(fast=go(POINT2)), "fast", "strong", Limits(), capture_crop, fields_crop))
 check("crop: a point on a listed box is reached through accessibility", r.status == F.GO and r.steps[0].place.field is not None and r.steps[0].place.field.name == "To recipients")
-check("crop: the click wait gets the crop", r.images and r.images[0].data == b"\xff\xd8win")
+check("crop: the click wait gets the crop", r.images and r.images[0].data == __import__("gate_fakes").jpeg(2))
 import inspect
-check("crop: the check is wired to the window capture", "_capture_target_window(target)" in inspect.getsource(st.CompanionStateMachine._place_and_type_in))
+check("crop: the check is wired to the window capture", "_capture_target_window(target, look)" in inspect.getsource(st.CompanionStateMachine._place_and_type_in))
 
 # ============ step 3: the bubble line when the click wait starts
 from clicky.writing import fill as FL
@@ -171,19 +173,20 @@ two = [F.Step("Hi", "subject"), F.Step(DRAFT, "message", main=True)]
 loop.run_until_complete(sm._click_wait(two, F.CheckResult(F.UNSURE, steps=two)))
 check("unsure (several boxes): the old wording stays", seen_lines[-1].startswith("Not sure which boxes these go in."), seen_lines[-1])
 st.click_wait, st.set_clipboard_text = real_click_wait, real_clip
-r = asyncio.run(F.check_plan(DRAFT, REQ, WIN, Models(fast=RuntimeError("a"), strong=RuntimeError("b")), "fast", "strong",
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, Models(fast=RuntimeError("a"), strong=RuntimeError("b")), "fast", "strong",
                              Limits(), capture_ok, fields_ok, 0.1, 0.1, retry_timeout_s=0.1))
 check("too slow: a check with no plan is marked no_plan", r.status == F.UNSURE and r.no_plan and r.why)
-r = asyncio.run(F.check_plan(DRAFT, REQ, WIN, Models(fast='{"status": "unsure", "why": "", "steps": []}'), "fast", "strong",
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, Models(fast='{"status": "unsure", "why": "", "steps": []}'), "fast", "strong",
                              Limits(), capture_ok, fields_ok, 0.1, 0.1, retry_timeout_s=0.1))
 check("unsure from the model is not marked no_plan", r.status == F.UNSURE and not r.no_plan)
-r = asyncio.run(F.check_plan(DRAFT, REQ, WIN, Models(fast="x"), "fast", "strong", Limits({"fast", "strong"}),
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, Models(fast="x"), "fast", "strong", Limits({"fast", "strong"}),
                              capture_ok, fields_ok, 0.1, 0.1, retry_timeout_s=0.1))
 check("both daily-limited: still failed (nothing typed, clipboard)", r.status == F.FAILED)
 
 # ============ step 4: the second request at 1.8 s (the race), scaled: fast 0.6 s, second at 0.36 s
 FT, SEC, STT, RT = 0.6, 0.36, 0.3, 0.2
 class Race:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Per call: (delay_s or an asyncio.Event to wait for, reply or exception). Records each call."""
     def __init__(self, **scripts): self.scripts, self.calls = {k: list(v) for k, v in scripts.items()}, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -204,7 +207,7 @@ P1, P2, PS = plan_text("from request one"), plan_text("from request two"), plan_
 async def race_check(m, limits=None, setup=None):
     if setup: setup()
     t0 = time.monotonic()
-    r = await F.check_plan(DRAFT, REQ, WIN, m, "fast", "strong", limits or Limits(), capture_ok, fields_ok,
+    r = await F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, m, "fast", "strong", limits or Limits(), capture_ok, fields_ok,
                            FT, STT, retry_timeout_s=RT, second_request_s=SEC)
     return r, time.monotonic() - t0
 def race(m, limits=None):
@@ -322,7 +325,7 @@ check("race: strong and the retry never get a second request",
       [c["model"] for c in m.calls] == ["fast", "fast", "strong", "fast"] and r.no_plan, [c["model"] for c in m.calls])
 check("race: real second-request time is 1.8 s, inside the 3 s fast stage", F.SECOND_REQUEST_S == 1.8 and F.SECOND_REQUEST_S < F.FAST_TIMEOUT_S)
 m = Race(fast=[(0.5, P1), (0.1, P2)])
-r = asyncio.run(F.check_plan(DRAFT, REQ, WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok, 0.6, 0.3,
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), WIN, m, "fast", "strong", Limits(), capture_ok, fields_ok, 0.6, 0.3,
                              retry_timeout_s=0.2, second_request_s=0.6))
 check("race: second-request time at or after the fast timer → never sent", len(fast_calls(m)) == 1 and text_of(r) == "from request one")
 
@@ -522,6 +525,7 @@ api = FakeModelsApi(fail=httpx.ConnectError("down")); gc._client = FakeSdk(api)
 check("warm: no network → False, no raise", loop.run_until_complete(gc.warm_up("m")) is False)
 
 class WarmGem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, delay=0.0, fail=False): self.calls, self.delay, self.fail, self.cancelled = [], delay, fail, False
     async def warm_up(self, model):
         self.calls.append(model)

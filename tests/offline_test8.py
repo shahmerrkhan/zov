@@ -50,7 +50,7 @@ if STEP >= 3:
     from clicky.ui.overlay import Overlay
     from clicky.screen.capture import CapturedScreen
     from clicky.screen.monitors import MonitorInfo
-    st.cleared_screens = lambda i: [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)]
+    st.cleared_screens = lambda i: [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)]
     # The where-to-type check (fields.py / fill.py have their own suites): a fake that puts the
     # whole draft in one box, and a fake focus move. Nothing real is listed, focused or clicked.
     from clicky.writing import fields as WF
@@ -69,11 +69,11 @@ if STEP >= 3:
     FAST = ModelChoice("fast", "gemini-3.5-flash-lite", "medium", 10); STRONG = ModelChoice("strong", "gemini-3.8-flash", "medium", 20)
     r = ModelRouter(None, FAST, STRONG, 90, Limits())
     plan_w = r._plan(True, 30); plan_p = r._plan(True); plan_d = r._plan(False)
-    check("router: writing gives the strong model 30 s first", plan_w[0].role == "strong" and plan_w[0].first_word_timeout_s == 30 and plan_w[1].role == "fast")
-    check("router: /p keeps 90 s, default order unchanged", plan_p[0].first_word_timeout_s == 90 and plan_d[0].role == "fast")
+    check("router: writing gives the strong model 30 s first", plan_w[0][1].role == "strong" and plan_w[0][1].first_word_timeout_s == 30 and plan_w[1][1].role == "fast")
+    check("router: /p keeps 90 s, default order unchanged", plan_p[0][1].first_word_timeout_s == 90 and plan_d[0][1].role == "fast")
     plan_f = r._plan(False, None, 2)
     check("router: plain Write drafts go fast, fast, strong (takeover timer)",
-          [c.role for c in plan_f] == ["fast", "fast", "strong"] and plan_f[2].first_word_timeout_s == STRONG.first_word_timeout_s)
+          [c.role for _, c in plan_f] == ["fast", "fast", "strong"] and plan_f[2][1].first_word_timeout_s == STRONG.first_word_timeout_s)
     check("setting WRITING_STRONG_TIMEOUT_S defaults to 30", settings.writing_strong_timeout_s == 30)
     DRAFT = "Hi Sarah, the deploy slipped because the migration failed twice. Could we move the demo to Friday?"
     class R:
@@ -131,8 +131,8 @@ if STEP >= 4:
     captures = []
     def fake_capture(i):
         captures.append({"bubble_visible": ov._bubble.isVisible(), "input_visible": ov._input_card.isVisible()})
-        return [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True),
-                CapturedScreen(MonitorInfo(2, 1920, 0, 1920, 1080), b"\xff\xd8", 1600, 900, False)]
+        return [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True),
+                CapturedScreen(MonitorInfo(2, 1920, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, False)]
     st.cleared_screens = fake_capture
     st._monitor_index_at_cursor = lambda: 1
     class Seq(R):
@@ -161,13 +161,13 @@ if STEP >= 4:
     bad = [k for k, v in phrases.items() if voice_asks_for_screen(k) != v]
     check(f"voice phrase list ({len(phrases)} cases)", not bad, bad)
     captures.clear(); sm._router = Seq([DRAFT])
-    loop.run_until_complete(sm._run_writing(ParsedPrompt(question="Reply to this saying I'm in", write=True), said="write mode, reply to this saying I'm in"))
+    loop.run_until_complete(sm._run_writing(ParsedPrompt(question=__import__("gate_fakes").words("Reply to this saying I'm in"), write=True), said="write mode, reply to this saying I'm in"))
     check("voice phrase -> screenshot right away, first call already has it", len(captures) == 1 and len(sm._router.calls) == 1 and sm._router.calls[0]["images"])
     captures.clear(); sm._router = Seq([DRAFT])
-    loop.run_until_complete(sm._run_writing(ParsedPrompt(question="Tell sarah thanks", write=True), said="write mode tell sarah thanks"))
+    loop.run_until_complete(sm._run_writing(ParsedPrompt(question=__import__("gate_fakes").words("Tell sarah thanks"), write=True), said="write mode tell sarah thanks"))
     check("voice without a phrase -> no screenshot (model decides)", captures == [] and sm._router.calls[0]["images"] == [])
     captures.clear(); sm._router = Seq([NEED_SCREEN, DRAFT])
-    loop.run_until_complete(sm._run_writing(ParsedPrompt(question="Say yes to the invite", write=True), said="write mode say yes to the invite"))
+    loop.run_until_complete(sm._run_writing(ParsedPrompt(question=__import__("gate_fakes").words("Say yes to the invite"), write=True), said="write mode say yes to the invite"))
     check("voice without a phrase, model asks -> screenshot then", len(captures) == 1 and len(sm._router.calls) == 2)
 
 # ---------- step 5: remembering where you were
@@ -213,7 +213,7 @@ if STEP >= 5:
     sm._typer = FakeTyper()
     regions = []
     st.refresh_target = lambda t: t
-    st.cleared_region = lambda x, y, w, h: regions.append((x, y, w, h)) or CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", w, h, True)
+    st.cleared_region = lambda x, y, w, h: regions.append((x, y, w, h)) or CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), w, h, True)
     captures.clear(); sm._writing_target = web
     rt = submit("reply to this", write=True, router=Seq([NEED_SCREEN, DRAFT]))
     check("screenshot = only the remembered window", regions == [(10, 20, 1200, 900)] and captures == [] and len(rt.calls[1]["images"]) == 1)
@@ -399,7 +399,7 @@ if STEP >= 9:
         async def aclose(self): pass
     sm9._typer = T9(); sm9._writing_target = web
     release_shots = []
-    st.cleared_screens = lambda i: release_shots.append(i) or [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)]
+    st.cleared_screens = lambda i: release_shots.append(i) or [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)]
     class L9:
         def __init__(self, text): self.text = text
         async def finish(self): return self.text

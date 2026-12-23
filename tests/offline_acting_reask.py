@@ -23,6 +23,7 @@ app = QApplication([])
 from google.genai import types
 from clicky import state as st
 import gate_fakes; gate_fakes.install(st)  # B3: the working window checked clear (fake)
+st.HIDE_FOR_LOOK_S = 0  # R5: these checks step the Write loop on fixed waits; the hide still happens, without the compositor wait
 st.CompanionStateMachine._warm_up = lambda self: None
 from clicky.llm.gemini import GeminiReply
 from clicky.llm.model_router import ModelChoice, RoutedAnswer
@@ -50,6 +51,7 @@ class Router:
         on_text(text)
         return RoutedAnswer(GeminiReply(text=text, finish_reason=types.FinishReason.STOP), STRONG, 1, None)
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def generate_text(self, *a, **k): return '{"piece": 1}'
     async def aclose(self): pass
 
@@ -119,7 +121,7 @@ def field(id, name, multi=False, y=100, text=""):
     return F.Field(id, "text" if multi else "entry", name, "", multi, False, 10, y, 500, 30, True, text, len(text))
 TO, SUBJ, BODY = field("0:1", "To", y=100), field("0:2", "Subject", y=140), field("0:3", "Message Body", True, y=180)
 def step(f, text, what, main=False):
-    return F.Step(text, what, "type", F.Place(field=f), main)
+    return F.Step(__import__("gate_fakes").model(text), what, "type", F.Place(field=f), main)  # B3: a gated reply
 DRAFT = "Running late, there by 5."
 REQ = "write an email to sam@x.com that I'm running late"
 GO = F.CheckResult(F.GO, steps=[step(TO, "sam@x.com", "recipient address"), step(SUBJ, "Running late", "subject"),

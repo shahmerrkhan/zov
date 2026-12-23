@@ -115,7 +115,8 @@ broken = TMP / "bwrap"
 broken.write_text("#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n")
 broken.chmod(0o755)
 CC.shutil.which = lambda name, **kw: str(broken) if name == "bwrap" else real_which(name, **kw)
-_, err = asyncio.run(run(client, CC.ClaudeCodeRequest("p", WORK)))
+# a stand-in "claude" that exists on any machine: the client refuses a missing claude before it tries bwrap
+_, err = asyncio.run(run(CC.ClaudeCodeClient(sys.executable), CC.ClaudeCodeRequest("p", WORK)))
 check("bwrap can't run: refused with a plain message", err and err.startswith(CC.NO_SANDBOX_MESSAGE), err)
 CC.shutil.which = real_which
 

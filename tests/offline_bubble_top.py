@@ -281,7 +281,7 @@ def pump2(seconds):
         loop.run_until_complete(asyncio.sleep(0.004)); app.processEvents()
 SEEN = []
 def seen(): SEEN.append((b2.isVisible(), p2.isVisible()))
-SHOT = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)
+SHOT = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)
 st.cleared_screens = lambda *a, **k: seen() or [SHOT]
 st.cleared_region = lambda *a, **k: seen() or SHOT
 st.enumerate_monitors = lambda: [MonitorInfo(1, 0, 0, 1920, 1080)]
@@ -293,6 +293,7 @@ class Router:
         on_text(self.text)
         return RoutedAnswer(GeminiReply(text=self.text, finish_reason=types.FinishReason.STOP), ModelChoice("fast", "m", "low", 10), 1, None)
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def generate_text(self, *a, **k): return ""
     async def aclose(self): pass
 sm._gemini = Gem(); sm._web_search = None

@@ -139,7 +139,7 @@ sm.cancel_background(); spin(0.2)
 
 # ---- Quit drops the pending tasks
 setup(idle=0.0, delay=0.05); ask(BG_REQ); until(lambda: logged("draft ready"))
-sm._tasks.start(f"second very long {MARK}", st.WritingTarget(88, 5151, "Mousepad", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(f"second very long {MARK}"))
+sm._tasks.start(__import__("gate_fakes").words(f"second very long {MARK}"), st.WritingTarget(88, 5151, "Mousepad", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words(f"second very long {MARK}")))
 until(lambda: len(logged("draft ready")) == 2)
 newest = max(sm._tasks.running(), key=lambda t: t.ready_at).draft
 sm.user_quit(); loop.run_until_complete(sm._close_tasks()); IDLE[0] = 10.0; spin(0.3)

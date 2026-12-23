@@ -44,7 +44,10 @@ devfile.write_text(
     "N: Name=\"Mouse\"\nH: Handlers=mouse0 event4\nB: KEY=1f0000 0 0 0 0\n")
 check("keyboard_devices: only keyboards that have F5 (63)", P.keyboard_devices(63, devfile) == ["/dev/input/event3"], P.keyboard_devices(63, devfile))
 real = P.keyboard_devices(63)
-check("real machine: F5 keyboards found and readable without sudo", bool(real) and all(os.access(p, os.R_OK) for p in real), real)
+if os.path.isdir("/dev/input"):
+    check("real machine: F5 keyboards found and readable without sudo", bool(real) and all(os.access(p, os.R_OK) for p in real), real)
+else:  # a container or CI box with no input devices at all
+    skip("real machine: F5 keyboards found and readable without sudo", "no /dev/input on this machine")
 
 def ev(code, value):
     return struct.pack("llHHi", 0, 0, 1, code, value) + struct.pack("llHHi", 0, 0, 0, 0, 0)
@@ -300,15 +303,15 @@ class FakeGem:
         return self.result
 img = [LabeledImage(b"\xff\xd8", "screen 1 (primary focus)")]
 g = FakeGem('"Python 3.14 release date."\n')
-q, by_model = asyncio.run(SQ.write_search_query(g, "gemini-3.5-flash-lite", "um so what's the newest python like the release date", img))
+q, by_model = asyncio.run(SQ.write_search_query(g, "gemini-3.5-flash-lite", __import__("gate_fakes").words("um so what's the newest python like the release date"), img))
 check("query step: short query from the model, quotes and dot stripped", (q, by_model) == ("Python 3.14 release date", True), q)
 check("query step: fast model, low thinking, screenshot included", g.calls[0][1:] == ("gemini-3.5-flash-lite", "low") and g.calls[0][0].images == img)
-long_t = " ".join(f"w{i}" for i in range(500))
+long_t = __import__("gate_fakes").words(" ".join(f"w{i}" for i in range(500)))
 q, by_model = asyncio.run(SQ.write_search_query(FakeGem(RuntimeError("503")), "m", long_t, img))
 check("query step fails -> start of transcript (30 words)", q == " ".join(f"w{i}" for i in range(30)) and not by_model)
-q, by_model = asyncio.run(SQ.write_search_query(FakeGem("slow"), "m", "find x", img, timeout_s=0.2))
+q, by_model = asyncio.run(SQ.write_search_query(FakeGem("slow"), "m", __import__("gate_fakes").words("find x"), img, timeout_s=0.2))
 check("query step too slow -> transcript", q == "find x" and not by_model)
-q, _ = asyncio.run(SQ.write_search_query(FakeGem("x" * 900), "m", "q", img))
+q, _ = asyncio.run(SQ.write_search_query(FakeGem("x" * 900), "m", __import__("gate_fakes").words("q"), img))
 check("query capped at 400 characters", len(q) == 400)
 
 # ---------- chat memory
@@ -338,5 +341,5 @@ check("memory: failed summary keeps the old one, drops the fallen-out exchange",
 check("summary goes into the system prompt", "earlier part of this conversation" in M.summary_for_system_prompt(answer_text("x")) and M.summary_for_system_prompt("") == "")
 
 print(f"\n{sum(PASS)}/{len(PASS)} passed" + (", 1 skipped (F5 held by running Clicky)" if SKIPPED else "")
-      + (f", {len(VOICE_SKIPS)} skipped (no voice programs or test clip)" if VOICE_SKIPS else ""))
+      + (f", {len(VOICE_SKIPS)} skipped (each SKIP line says why)" if VOICE_SKIPS else ""))
 sys.exit(0 if all(PASS) else 1)

@@ -28,6 +28,7 @@ class Limits:
     def is_daily_limited(self, m): return False
     def mark_daily_limited(self, m): pass
 class Models:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, reply): self.reply, self.calls = reply, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         self.calls.append(dict(model=model, prompt=request.user_prompt, system=system_prompt, images=len(request.images)))
@@ -48,7 +49,7 @@ NO_FOCUS = [field("0:9", "Search", text="cats")]  # no box empty, none focused â
 def run(reply, target=INSTA, fields=NO_FOCUS, acting=ACT, tag=("t1", 0)):
     m = Models(reply)
     async def fields_of(pid): return list(fields)
-    r = asyncio.run(F.check_plan(DRAFT, REQ, target, m, "fast", "strong", Limits(), cap, fields_of,
+    r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), target, m, "fast", "strong", Limits(), cap, fields_of,
                                  acting=acting, tag=tag, second_request_s=9))
     return r, m
 
@@ -118,7 +119,7 @@ def by_images(model):
     return json.dumps({"status": "open", "open": "L1"})
 mm = Models(by_images)
 async def easy_fields(pid): return list(EASY)
-r = asyncio.run(F.check_plan(DRAFT, REQ, NOTES, mm, "fast", "strong", Limits(), cap, easy_fields, acting=ACT,
+r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), NOTES, mm, "fast", "strong", Limits(), cap, easy_fields, acting=ACT,
                              second_request_s=9))
 check("text-only request: an 'open' answer means 'need the screen' (the screenshot request decides)",
       len(mm.calls) == 2 and mm.calls[0]["images"] == 0 and mm.calls[1]["images"] == 1 and r.status == F.OPEN,

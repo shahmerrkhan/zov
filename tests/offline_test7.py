@@ -1,6 +1,7 @@
 """UI redo checks (offscreen Qt): input box, modes, bubble, focus, listening pill, footer colour."""
 import os, sys
 sys.path.insert(0, sys.argv[1])
+os.environ["GEMINI_API_KEY"] = "fake"  # no .env needed; a real key is never used
 os.environ["XDG_STATE_HOME"] = sys.argv[2]
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 STEP = int(os.environ.get("UI_STEP", "99"))
@@ -173,16 +174,18 @@ if STEP >= 5:
     from clicky.screen.capture import CapturedScreen
     from clicky.screen.monitors import MonitorInfo
     from clicky.ui.design import Colors
-    st.cleared_screens = lambda i: [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)]
+    st.cleared_screens = lambda i: [CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)]
     src = open(os.path.join(sys.argv[1], "clicky", "state.py")).read()
     check("state.py no longer uses the old link colour name", "ACCENT_BLUE_DEEP" not in src)
     ov5 = Overlay(); sm5 = st.CompanionStateMachine(ov5); b5 = ov5._bubble
     ov5.show_cursor_at = lambda x, y: None; ov5.fly_cursor_to = lambda x, y: None
     class R:
+        CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
         async def answer(self, request, system_prompt, on_text, on_status, prefer_strong=False):
             on_text("the format menu is at the bottom. [POINT:none]")
             return RoutedAnswer(GeminiReply(text="the format menu is at the bottom. [POINT:none]", finish_reason=types.FinishReason.STOP), ModelChoice("fast", "m", "medium", 10), 1, None)
     class S:
+        CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
         async def search(self, q): return W.SearchOutcome(q, [W.SearchResult("Py", "https://python.org", "x")], credits_used=2)
         async def aclose(self): pass
     sm5._router = R(); sm5._web_search = S(); sm5._persisted.agent_mode = "vision"
@@ -193,7 +196,7 @@ if STEP >= 5:
     check("typed question: mode tag 'Vision', no 'you said' line", b5._mode_tag.text() == "Vision" and b5._mode_tag.isVisibleTo(b5) and not b5._said.isVisibleTo(b5))
     asyncio.run(sm5._current_task) if False else None
     loop = asyncio.new_event_loop()
-    loop.run_until_complete(sm5._run_vision(ParsedPrompt("where is the export format", search=True), 1, None))
+    loop.run_until_complete(sm5._run_vision(ParsedPrompt(__import__("gate_fakes").words("where is the export format"), search=True), 1, None))
     foot = b5._footer.text()
     check("footer renders with sources in the new link colour", f"color: {Colors.LINK}" in foot and "python.org</a>" in foot, foot[:120])
     check("usage merged into one quieter line, still says 'today (estimate)'",

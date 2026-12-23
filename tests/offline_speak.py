@@ -128,7 +128,7 @@ def press_esc():
         h[-1].on_escape()
     sm.escape_pressed()
 
-shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)
+shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)
 st.cleared_screens = lambda idx: [shot]
 st.cleared_region = lambda *a: shot
 st.refresh_target = lambda t: t
@@ -150,6 +150,7 @@ class FakeRouter:
         reason = types.FinishReason.SAFETY if self.blocked else types.FinishReason.STOP
         return RoutedAnswer(reply=GeminiReply(text=self.text, finish_reason=reason), choice=self.choice, tries=1, first_failure_reason=None)
 class FakeGem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, result="", error=None, delay=0.0):
         self.result, self.error, self.delay, self.calls = result, error, delay, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -159,6 +160,7 @@ class FakeGem:
         return self.result
     async def aclose(self): pass
 class FakeSearch:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def search(self, q):
         return W.SearchOutcome(q, [W.SearchResult("A", "https://a.org/1", "x"), W.SearchResult("A2", "https://a.org/2", "y"),
                                    W.SearchResult("B", "https://b.com", "z")], credits_used=2)

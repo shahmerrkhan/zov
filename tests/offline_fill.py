@@ -214,6 +214,7 @@ class Limits:
     def is_daily_limited(self, m): return m in self.limited
     def mark_daily_limited(self, m): self.limited.add(m)
 class Models:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, **by): self.by, self.calls = by, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         self.calls.append(dict(model=model, prompt=request.user_prompt, history=list(request.history)))
@@ -222,7 +223,7 @@ class Models:
         if isinstance(b, BaseException): raise b
         return b
 def read(reply, models, limits=None, ft=0.2, st=0.3):
-    return asyncio.run(N.read_name_reply(reply, ["turn"], models, "fast", "strong", limits or Limits(), ft, st))
+    return asyncio.run(N.read_name_reply(__import__("gate_fakes").words(reply), ["turn"], models, "fast", "strong", limits or Limits(), ft, st))
 m = Models(fast='{"kind": "name", "name": "Shahmeer Khan"}')
 r = read("sign it as Shahmeer Khan", m)
 check("a name in the reply, read by meaning (fast model, with the recent chat)", r == N.NameReply("name", "Shahmeer Khan") and m.calls[0]["history"] == ["turn"])

@@ -108,7 +108,7 @@ from clicky.ui.overlay import Overlay
 
 check("settings: voice dir from VOICE_DIR, talk key 63, voice on", settings.voice_dir == str(V) and settings.talk_key_code == 63 and settings.voice_enabled)
 captures = []
-shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8", 1600, 900, True)
+shot = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)
 def fake_capture(idx):
     captures.append(time.time()); return [shot]
 st.cleared_screens = fake_capture
@@ -130,11 +130,13 @@ class FakeRouter:
             on_text(" ".join(words[:i])); await asyncio.sleep(0.01)
         return RoutedAnswer(reply=GeminiReply(text=self.text, finish_reason=types.FinishReason.STOP), choice=FAST, tries=1, first_failure_reason=None)
 class FakeGem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self, result): self.result = result; self.calls = []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         self.calls.append(request); return self.result
     async def aclose(self): pass
 class FakeSearch:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     def __init__(self): self.queries = []
     async def search(self, q):
         self.queries.append(q); return W.SearchOutcome(q, [W.SearchResult("Py", "https://python.org", "x")], credits_used=2)
@@ -195,7 +197,7 @@ async def main():
     check("footer: 'searched for' + sources", "searched for: latest python version" in bubble._footer.text() and "sources:" in bubble._footer.text())
     sm._router = FakeRouter("ok. [POINT:none]")
     from clicky.llm.prefixes import ParsedPrompt
-    await sm._run_vision(ParsedPrompt("newest python", search=True), 1, None)
+    await sm._run_vision(ParsedPrompt(__import__("gate_fakes").words("newest python"), search=True), 1, None)
     check("typed search (button): searches the text as typed, no 'searched for'",
           sm._web_search.queries[-1] == "newest python" and "searched for" not in bubble._footer.text())
     n_say = len(says())

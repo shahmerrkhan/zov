@@ -36,7 +36,7 @@ def leaks(): return [r for r in RECORDS if M in r.lower()]
 # --- fakes
 SHOTS = []
 def screens():
-    return [CapturedScreen(MonitorInfo(1, 0, 0, 1200, 800), b"\xff\xd8one", 1200, 800, True)]
+    return [CapturedScreen(MonitorInfo(1, 0, 0, 1200, 800), __import__("gate_fakes").jpeg(1), 1200, 800, True)]
 async def capture_ok():
     SHOTS.append(time.monotonic()); return screens()
 def field(id, name, multi=False, focused=False, y=100, text=""):
@@ -54,6 +54,7 @@ def api_error(code, details=None):
 DAILY = api_error(429, [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
                          "violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}])
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Per model, a list of scripted calls: a reply, an exception, or (delay_s, reply-or-exception).
     Records each call: model, images, system prompt, prompt, start, cancelled."""
     def __init__(self, **by): self.by, self.calls = {k: list(v) for k, v in by.items()}, []
@@ -90,7 +91,7 @@ FT, STT, RT, TT = 0.6, 0.3, 0.2, 0.3  # scaled timers: fast, strong, retry, text
 def run(gem, target=NOTES, boxes=EASY, limits=None, earlier=(), name_known=True, tt=TT, capture=None):
     SHOTS.clear(); RECORDS.clear()
     t0 = time.monotonic()
-    r = asyncio.run(F.check_plan(DRAFT, REQ, target, gem, "fast", "strong", limits or Limits(), capture or capture_ok,
+    r = asyncio.run(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), target, gem, "fast", "strong", limits or Limits(), capture or capture_ok,
                                  fields_of(boxes), FT, STT, earlier=list(earlier), retry_timeout_s=RT,
                                  second_request_s=0.36, name_known=name_known, text_only_timeout_s=tt))
     return r, time.monotonic() - t0
@@ -230,7 +231,7 @@ check("both daily-limited: no request at all, FAILED as before", r.status == F.F
 async def cancel_mid():
     gem = Gem(fast=[(2.0, TEXT_PLAN), SHOT_PLAN])
     SHOTS.clear()
-    task = asyncio.ensure_future(F.check_plan(DRAFT, REQ, NOTES, gem, "fast", "strong", Limits(), capture_ok, fields_of(EASY),
+    task = asyncio.ensure_future(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), NOTES, gem, "fast", "strong", Limits(), capture_ok, fields_of(EASY),
                                               FT, STT, retry_timeout_s=RT, name_known=True, text_only_timeout_s=1.0))
     await asyncio.sleep(0.1); task.cancel()
     try: await task
@@ -247,6 +248,7 @@ app = QApplication([])
 import functools
 from clicky import state as st
 import gate_fakes; gate_fakes.install(st)  # B3: the working window checked clear (fake)
+st.windows.list_windows = lambda limit=20: []  # B3: no real window titles in the fake prompts (and a steady prompt size)
 st.CompanionStateMachine._warm_up = lambda self: None  # no network here
 from clicky.config import settings
 from clicky.llm.gemini import GeminiReply
@@ -283,7 +285,7 @@ st.move_to = fake_move
 regions = []
 def fake_region(x, y, w, h, *a, **k):
     regions.append((x, y, w, h))
-    return CapturedScreen(MonitorInfo(1, x, y, w, h), b"\xff\xd8win", w, h, True, is_user_region=True)
+    return CapturedScreen(MonitorInfo(1, x, y, w, h), __import__("gate_fakes").jpeg(2), w, h, True, is_user_region=True)
 st.cleared_region = fake_region
 st.cleared_screens = lambda i: regions.append("all") or screens()
 st.enumerate_monitors = lambda: [MonitorInfo(1, 0, 0, 1920, 1080)]

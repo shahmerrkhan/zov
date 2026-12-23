@@ -60,6 +60,7 @@ class Router:
         return RoutedAnswer(GeminiReply(text=text, finish_reason=types.FinishReason.STOP), STRONG, 1, None)
 
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Fake Gemini for the quick calls: each model gets its scripted reply (an exception is raised)."""
     def __init__(self): self.by, self.calls = {}, []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -80,7 +81,7 @@ async def fake_clip(text): clipboard.append(text); return True
 st.set_clipboard_text = fake_clip
 st.refresh_target = lambda t: t
 
-SHOT = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), b"\xff\xd8shot", 1600, 900, True)
+SHOT = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes").jpeg(), 1600, 900, True)
 st.cleared_screens = lambda *a, **k: [SHOT]
 st.cleared_region = lambda *a, **k: SHOT
 
@@ -191,18 +192,20 @@ check("follow-up: no user text in the log", leaks() == [], leaks())
 
 # ============ 7. the length check: an unreadable reply that quotes the spoken words
 class LenModel:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         return f"1. maybe? the user said {M} briefly"
 class NoLimits:
     def is_daily_limited(self, m): return False
     def mark_daily_limited(self, m): pass
 RECORDS.clear()
-d = loop.run_until_complete(L.decide_length(f"tell me {M} briefly please", "vision", LenModel(), "fast", "strong", NoLimits()))
+d = loop.run_until_complete(L.decide_length(__import__("gate_fakes").words(f"tell me {M} briefly please"), "vision", LenModel(), "fast", "strong", NoLimits()))
 check("length: unreadable replies logged", sum("unreadable reply" in r for r in RECORDS) == 2, RECORDS)
 check("length: no spoken words in the log", leaks() == [], leaks())
 
 # ============ 8. the click-wait match: an unreadable reply full of the pieces' text
 class MatchModel:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
         return f"piece {M} goes there"
 RECORDS.clear()

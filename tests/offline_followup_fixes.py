@@ -108,6 +108,7 @@ async def draft_order():
     busy = errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "x"}})
 
     class Script:
+        CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
         def __init__(self, plan): self.plan = {k: list(v) for k, v in plan.items()}; self.calls = []
         async def stream_response(self, request, system_prompt, model, thinking_level):
             self.calls.append((model, time.monotonic()))
@@ -192,13 +193,14 @@ async def reask_check():
     target = WritingTarget(44, 998, "Opera", "Inbox - Gmail", 0, 0, 1920, 1080)
 
     class Client:
+        CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
         def __init__(self, replies): self.replies, self.prompts = list(replies), []
         async def generate_text(self, request, system_prompt, model, thinking_level="low", max_output_tokens=0):
             self.prompts.append(request.user_prompt)
             return self.replies.pop(0) if self.replies else '{"status": "unsure", "steps": []}'
 
     async def run(client, **kw):
-        return await F.check_plan("draft", "write an email to sam@example.com", target, client, "fast-m", "strong-m",
+        return await F.check_plan("draft", __import__("gate_fakes").words("write an email to sam@example.com"), target, client, "fast-m", "strong-m",
                                   Limits(), capture, fields_of, fast_timeout_s=0.5, strong_timeout_s=0.5,
                                   retry_timeout_s=0.3, second_request_s=0.3, acting=acting, **kw)
 
@@ -251,7 +253,7 @@ async def reask_check():
 
     # Without the acting switch, a 'focus' answer stays unreadable, as before.
     c = Client(['{"status": "focus", "press": 1, "safe": true}'] * 4)
-    r = await F.check_plan("draft", "req", target, c, "fast-m", "strong-m", Limits(), capture, fields_of,
+    r = await F.check_plan("draft", __import__("gate_fakes").words("req"), target, c, "fast-m", "strong-m", Limits(), capture, fields_of,
                            fast_timeout_s=0.3, strong_timeout_s=0.3, retry_timeout_s=0.2, second_request_s=0.2)
     check("acting off: 'focus' is unreadable, never NEED_BUTTONS", r.status == F.UNSURE and r.no_plan, r.status)
 

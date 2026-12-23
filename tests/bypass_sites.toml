@@ -1,0 +1,221 @@
+# The no-bypass scan's rules and approved sites (plan-privacy §15 R6). Written once, here; a new site
+# in clicky/ fails the gate suite until it is added below on purpose. bypass_scan.py reads this file.
+
+[rules]
+gate_file = "clicky/privacy/gate.py"
+gate_module = "clicky.privacy.gate"
+privacy_dir = "clicky/privacy/"
+provider_files = ["clicky/llm/gemini.py", "clicky/llm/web_search.py"]
+
+# 1. referenced as an attribute or an import name (never by a bare local name: `restored` is a local in typer.py)
+sensitive_attributes = ["user_words", "restored", "search_text", "code_text", "model_reply", "from_mask", "seal",
+                        "_KEY", "_same", "_image", "sendable", "local_copy",
+                        "generate_text", "stream_response", "answer", "search", "generate",
+                        "generate_content", "generate_content_stream"]
+# ...and also as a bare name
+sensitive_bare_names = ["GeminiClient", "WebSearch", "AsyncTavilyClient", "TavilyClient"]
+# B3R R9: the gate's own tables and attributes: never used outside the gate (any other `gate._name` too)
+gate_private_attributes = ["_kinds", "_origin", "_gate_seal", "_made", "_encoded", "_pixel_facts", "_passed", "_sealed",
+                           "_serials", "_new_serial", "_ours", "_image_digest"]
+regex_methods = ["search"]  # told apart when the receiver is `re` or a compiled-pattern constant
+templates = ["fixed", "fill", "plain_system_prompt"]
+
+# 2. dynamic access
+dynamic_attributes = ["__dict__", "__setattr__", "__delattr__", "__getattribute__", "attrgetter", "methodcaller",
+                      "getattr_static", "import_module", "__new__"]
+# B3R R9: changing an object's type (`x.__class__ = gate.FixedText`), anywhere outside the gate
+store_attributes = ["__class__"]
+dynamic_builtins = ["getattr", "setattr", "delattr", "hasattr", "vars", "globals", "locals", "__import__", "eval", "exec"]
+dynamic_always = ["vars", "globals", "locals", "__import__", "eval", "exec"]
+
+# 3. process starts
+spawn_api = ["subprocess.Popen", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
+             "subprocess.getoutput", "subprocess.getstatusoutput",
+             "os.system", "os.popen", "os.execv", "os.execve", "os.execl", "os.execle", "os.execlp", "os.execlpe",
+             "os.execvp", "os.execvpe", "os.spawnl", "os.spawnle", "os.spawnlp", "os.spawnlpe", "os.spawnv",
+             "os.spawnve", "os.spawnvp", "os.spawnvpe", "os.posix_spawn", "os.posix_spawnp", "os.fork", "os.forkpty",
+             "pty.spawn", "pty.fork", "PyQt6.QtCore.QProcess", "PyQt6.QtGui.QDesktopServices.openUrl",
+             "webbrowser.open", "webbrowser.open_new", "webbrowser.open_new_tab", "webbrowser.get",
+             "multiprocessing.Process", "concurrent.futures.ProcessPoolExecutor"]
+spawn_attributes = ["create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell"]
+spawn_modules = ["subprocess", "asyncio.subprocess", "webbrowser", "pty", "multiprocessing"]
+spawn_module_constants = ["DEVNULL", "PIPE", "STDOUT", "Process", "CalledProcessError", "TimeoutExpired",
+                          "SubprocessError", "CompletedProcess"]
+spawn_wrappers = ["clicky.writing.typer._run"]
+forbidden_programs = ["curl", "wget", "nc", "ncat", "netcat", "socat", "telnet"]
+
+# 4. network
+network_modules = ["socket", "ssl", "http", "urllib", "httpx", "requests", "aiohttp", "urllib3", "httplib2",
+                   "websockets", "websocket", "grpc", "google", "tavily", "groq", "openai", "anthropic", "ftplib",
+                   "smtplib", "poplib", "imaplib", "telnetlib", "xmlrpc", "asyncssh", "paramiko", "socketserver",
+                   "PyQt6.QtNetwork", "PyQt6.QtWebSockets", "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets"]
+network_ok_modules = ["urllib.parse"]  # parsing only, anywhere
+network_attributes = ["open_connection", "open_unix_connection", "create_connection", "create_unix_connection",
+                      "create_datagram_endpoint", "create_server", "start_server", "start_unix_server", "sock_connect"]
+
+# 5. pixel reads
+pixel_attributes = ["get_image", "grab", "grabWindow", "grabFramebuffer", "composite_name_window_pixmap",
+                    "name_window_pixmap"]
+pixel_bare_names = ["own_pixels", "raw_grab", "ImageGrab"]
+pixel_modules = ["mss", "PIL.ImageGrab", "pyscreenshot", "pyautogui"]
+pixel_ok_sites = [["clicky/screen/capture.py", "raw_grab"]]
+
+[approved]
+# 1. every reference to a sensitive name, by (file, function, what)
+names = [
+  ["clicky/acting/closeup.py", "look_at_button", "client.generate_text"],
+  ["clicky/acting/closeup.py", "spot_is_text_box", "client.generate_text"],
+  ["clicky/llm/door.py", "_seal", "gate.seal"],
+  ["clicky/llm/door.py", "answer", "gate.model_reply"],
+  ["clicky/llm/door.py", "answer", "router.answer"],
+  ["clicky/llm/door.py", "generate_text", "gate.model_reply"],
+  ["clicky/llm/door.py", "generate_text", "self._for_request(provider, sealed).generate_text"],
+  ["clicky/llm/door.py", "search", "gate.seal"],
+  ["clicky/llm/door.py", "search", "gate.search_text"],
+  ["clicky/llm/door.py", "search", "provider.search"],
+  ["clicky/llm/door.py", "stream_response", "gate.model_reply"],
+  ["clicky/llm/door.py", "stream_response", "self._for_request(provider, sealed).stream_response"],
+  ["clicky/llm/gemini.py", "generate_text", "self._client.aio.models.generate_content"],
+  ["clicky/llm/gemini.py", "stream_response", "self._client.aio.models.generate_content_stream"],
+  ["clicky/llm/answer_shape.py", "classify_hard", "client.generate_text"],  # hard-question check: the user's words only, no screenshot
+  ["clicky/llm/length.py", "_ask_model", "client.generate_text"],
+  ["clicky/llm/model_router.py", "<module>", "from clicky.llm.gemini import GeminiClient"],
+  ["clicky/llm/model_router.py", "__init__", "GeminiClient"],
+  ["clicky/llm/model_router.py", "_attempt", "self._client.stream_response"],
+  ["clicky/llm/providers/wiring.py", "answer", "router.answer"],  # the router behind the door: the sealed request, to the chain or today's router
+  ["clicky/llm/providers/wiring.py", "answer", "self.today.answer"],  # the same, a screenshot: today's Gemini router only
+  ["clicky/llm/providers/wiring.py", "build_router", "door.stream_response"],  # the chain calls providers only through the door
+  ["clicky/llm/search_query.py", "<module>", "from clicky.llm.gemini import GeminiClient"],
+  ["clicky/llm/search_query.py", "write_search_query", "GeminiClient"],
+  ["clicky/llm/search_query.py", "write_search_query", "client.generate_text"],
+  ["clicky/llm/spoken.py", "summarize", "client.generate_text"],
+  ["clicky/llm/web_search.py", "<module>", "from tavily import AsyncTavilyClient"],
+  ["clicky/llm/web_search.py", "__init__", "AsyncTavilyClient"],
+  ["clicky/llm/web_search.py", "search", "self._client.search"],
+  ["clicky/privacy/capture.py", "_look", "gate.from_mask"],
+  ["clicky/privacy/capture.py", "check_target", "shot.sendable"],
+  ["clicky/privacy/capture.py", "local_image", "self.pixels.local_copy"],
+  ["clicky/privacy/capture.py", "look", "gate.from_mask"],
+  ["clicky/privacy/capture.py", "may_type", "self.sendable"],
+  ["clicky/privacy/capture.py", "sendable", "self.pixels.sendable"],
+  ["clicky/state.py", "<module>", "from clicky.llm.gemini import GeminiClient"],
+  ["clicky/state.py", "<module>", "from clicky.llm.web_search import WebSearch"],
+  ["clicky/state.py", "__init__", "GeminiClient"],
+  ["clicky/state.py", "__init__", "WebSearch"],
+  ["clicky/state.py", "_ask_name", "gate.user_words"],
+  ["clicky/state.py", "_ensure_clients", "GeminiClient"],
+  ["clicky/state.py", "_ensure_clients", "WebSearch"],
+  ["clicky/state.py", "_ensure_clients", "self._door.generate_text"],
+  ["clicky/state.py", "_finish_voice", "gate.user_words"],
+  ["clicky/state.py", "_on_prompt_submitted", "gate.user_words"],
+  ["clicky/privacy/patterns.py", "_measured", "rules.context.search"],  # a compiled pattern from number_rules.toml
+  ["clicky/privacy/patterns.py", "listed", "f.near.search"],  # a compiled pattern from number_rules.toml
+  ["clicky/privacy/patterns.py", "listed", "f.near_exact.search"],  # a compiled pattern from number_rules.toml
+  ["clicky/privacy/patterns.py", "money_number", "rules.sign_before.search"],  # a compiled pattern from number_rules.toml
+  ["clicky/llm/claude_code.py", "stream_response", "parser.answer"],  # reads claude -p's final text; no call out
+  ["clicky/privacy/ocr.py", "_may_ask", "rules.dots.search"],  # a compiled pattern from window_rules.toml
+  ["clicky/privacy/ocr.py", "_near_sensitive", "rules.dots.search"],  # a compiled pattern from window_rules.toml
+  ["clicky/privacy/ocr.py", "check_region", "rules.dots.search"],  # a compiled pattern from window_rules.toml
+  ["clicky/state.py", "_on_prompt_submitted", "options.search"],  # the /s flag on a parsed prompt
+  ["clicky/state.py", "_place_and_type_in", "screen.sendable"],  # reads the look's verdict (Shot.sendable, read only)
+  ["clicky/state.py", "_restored_label", "gate.restored"],
+  ["clicky/state.py", "_run_claude_code", "self._claude_code.stream_response"],  # Code mode: claude -p, not gated (D3)
+  ["clicky/state.py", "_run_search", "self._door.search"],
+  ["clicky/state.py", "_run_vision", "parsed_prompt.search"],  # the /s flag
+  ["clicky/state.py", "_run_vision", "self._door.answer"],
+  ["clicky/state.py", "_run_writing", "parsed.search"],  # the /s flag
+  ["clicky/state.py", "_say_claude_code", "gate.code_text"],
+  ["clicky/state.py", "_task_from", "gate.restored"],
+  ["clicky/state.py", "_write_background", "self._door.answer"],
+  ["clicky/state.py", "draft_once", "self._door.answer"],
+  ["clicky/writing/browsers.py", "_ask", "client.generate_text"],
+  ["clicky/writing/fields.py", "ask_with", "client.generate_text"],
+  ["clicky/writing/fields.py", "match_piece", "client.generate_text"],
+  ["clicky/writing/my_name.py", "fill_name", "gate.user_words"],
+  ["clicky/writing/my_name.py", "read_name_reply", "client.generate_text"],
+]
+# gate.fixed / fill / plain_system_prompt: these sites pick between literals or constants
+templates = [
+  ["clicky/llm/length.py", "_ask_model", "_TARGETS[mode]"],
+  ["clicky/llm/length.py", "instruction", "LABELS[length]"],
+  ["clicky/llm/length.py", "instruction", "_SIZES[mode][length]"],
+  ["clicky/llm/memory.py", "_summary_prompt", "'\\n\\n' if n else ''"],
+  ["clicky/llm/spoken.py", "summarize", "SUMMARY_SUBJECTS.get(mode, 'a text')"],
+  ["clicky/screen/capture.py", "label_for_model", "' — primary focus' if self.is_primary_focus else ''"],
+  ["clicky/state.py", "draft_once", "WITH_SCREEN_INSTRUCTIONS if request.images else SCREEN_INSTRUCTIONS"],
+  ["clicky/writing/fields.py", "_check_plan", "ACTING_PROMPT if acting is not None else ''"],
+  ["clicky/writing/fields.py", "_check_plan", "POINT_PROMPT if point_ok else ''"],
+  ["clicky/writing/fields.py", "_describe_field", "', HAS FOCUS' if f.focused else ''"],
+  ["clicky/writing/fields.py", "_describe_field", "', clicky typed into it last time' if earlier_for(f, earlier) is not None else ''"],
+  ["clicky/writing/fields.py", "_describe_field", "'multi-line' if f.multi_line else 'one line'"],
+  ["clicky/writing/fields.py", "_prompt", "o.id"],  # Clicky's own option ids
+  ["clicky/writing/fields.py", "_prompt", "o.kind"],  # Clicky's own option kinds
+  ["clicky/writing/fields.py", "match_piece", "'multi-line' if box.multi_line else 'one line'"],
+  ["clicky/writing/fields.py", "service_note", "note"],  # from Clicky's services table
+]
+# 2. none: no getattr/setattr/__dict__ on sensitive or computed names outside the gate
+dynamic = [
+]
+# 3. every process start: (file, function, api, program)
+spawn = [
+  ["clicky/acting/actor.py", "click_once", "_run", "'xdotool'"],
+  ["clicky/acting/apps.py", "start", "asyncio.create_subprocess_exec", "launcher"],  # gtk-launch
+  ["clicky/acting/apps.py", "start", "subprocess.Popen", "argv"],  # an Act app's .desktop command (after gtk-launch failed)
+  ["clicky/app.py", "exec_now", "os.execv", "sys.executable"],  # the restart: Clicky's own Python
+  ["clicky/audio/recorder.py", "start", "asyncio.create_subprocess_exec", "*self._command"],  # parec (voice_files.RECORD_COMMAND)
+  ["clicky/browser.py", "open_in_default_browser", "PyQt6.QtGui.QDesktopServices.openUrl", "QUrl(url)"],  # Qt's default-browser opener
+  ["clicky/browser.py", "open_with_command", "subprocess.Popen", "*argv"],  # the link opener's browser command (settings)
+  ["clicky/llm/claude_code.py", "stream_response", "asyncio.create_subprocess_exec", "*cmd"],  # claude -p
+  ["clicky/privacy/ocr.py", "_scope_works", "subprocess.run", "probe"],  # can a run get a systemd scope?
+  ["clicky/privacy/ocr.py", "run", "subprocess.Popen", "argv"],  # /usr/bin/tesseract, inside systemd-run when it can
+  ["clicky/transcription/whisper.py", "_run", "asyncio.create_subprocess_exec", "*cmd"],  # whisper-cli
+  ["clicky/tts/piper.py", "_start", "asyncio.create_subprocess_exec", "*self._piper_command"],  # python -m piper
+  ["clicky/tts/piper.py", "_start", "asyncio.create_subprocess_exec", "*self._player_command"],  # pacat
+  ["clicky/tts/piper.py", "play_error_sound", "asyncio.create_subprocess_exec", "command"],  # pw-play
+  ["clicky/webhands/setup.py", "_start_browser", "subprocess.Popen", "'google-chrome-stable'"],  # throwaway browser
+  ["clicky/webhands/setup.py", "_start_browser", "subprocess.Popen", "'opera-gx'"],  # throwaway browser
+  ["clicky/writing/fields.py", "click_at", "_run", "'xdotool'"],
+  ["clicky/writing/fields.py", "pointer_position", "_run", "'xdotool'"],
+  ["clicky/writing/typer.py", "_activate", "_run", "'xdotool'"],
+  ["clicky/writing/typer.py", "_key", "_run", "'xdotool'"],
+  ["clicky/writing/typer.py", "_run", "asyncio.create_subprocess_exec", "*cmd"],  # the wrapper: its callers are listed with their programs
+  ["clicky/writing/typer.py", "_type_chunk", "asyncio.create_subprocess_exec", "'xdotool'"],
+  ["clicky/writing/typer.py", "atspi", "_run", "SYSTEM_PYTHON"],  # the AT-SPI helper: system python -I helper.py
+  ["clicky/writing/typer.py", "read_clipboard_text", "_run", "'xclip'"],
+  ["clicky/writing/typer.py", "set_clipboard_text", "asyncio.create_subprocess_exec", "'xclip'"],
+]
+# never: curl, wget, nc, python -c
+forbidden = [
+]
+# 4. none outside the providers (gemini.py, web_search.py)
+network = [
+  ["clicky/llm/providers/groq.py", "httpx"],  # the Groq client's own HTTP calls
+  ["clicky/llm/providers/openrouter.py", "httpx"],  # the OpenRouter client's own HTTP calls
+  ["clicky/webhands/server.py", "asyncio.start_unix_server"],  # Zov's local web-hands socket (never a network)
+  ["clicky/webhands/server.py", "socket"],  # asking the kernel who is on the other end
+  ["clicky/webhands/host.py", "socket"],  # the browser's relay, to that local socket only
+  ["clicky/webhands/__main__.py", "socket"],  # the terminal command, to that local socket only
+]
+# 5. pixel reads outside clicky/privacy/ and raw_grab
+pixels = [
+  ["clicky/screen/capture.py", "<module>", "import mss"],  # raw_grab's grabber
+  ["clicky/screen/monitors.py", "<module>", "import mss"],  # the monitor list only, no pixels
+  ["clicky/ui/response_bubble.py", "_take_still", "self.grab"],  # Qt renders Clicky's own bubble into its still picture; not a screen read
+]
+# every GeminiRequest built: (file, function)
+requests = [
+  ["clicky/llm/answer_shape.py", "classify_hard"],
+  ["clicky/acting/closeup.py", "look_at_button"],
+  ["clicky/acting/closeup.py", "spot_is_text_box"],
+  ["clicky/llm/length.py", "_ask_model"],
+  ["clicky/llm/memory.py", "_summarize"],
+  ["clicky/llm/search_query.py", "write_search_query"],
+  ["clicky/llm/spoken.py", "summarize"],
+  ["clicky/state.py", "_build_vision_request"],
+  ["clicky/state.py", "_run_writing"],
+  ["clicky/state.py", "_write_background"],
+  ["clicky/writing/browsers.py", "_ask"],
+  ["clicky/writing/fields.py", "_check_plan"],
+  ["clicky/writing/fields.py", "match_piece"],
+  ["clicky/writing/my_name.py", "read_name_reply"],
+]

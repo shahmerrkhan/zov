@@ -123,18 +123,19 @@ If anything is missing, Zov says so in a tray notice at startup.
 
 ## Tests
 
-Zov's tests are plain Python scripts in `tests/` (not pytest). They use fakes, so they need no network
-and no API key, and they never type into your apps. Some suites may still take a real screenshot
-of your desktop and read the list of open windows; the screenshot goes only to a fake model, never out.
+Zov's tests are plain Python scripts in `tests/` (not pytest). They use fakes, so they need no network,
+no API key and no `.env`, and they never type into your apps. `make test` never uses your own screen:
+install `xvfb` and it runs on a private virtual one (without it, the suites that need a screen are
+skipped).
 
 ```bash
-make test                                              # the offline suites listed in run_all.sh
+make test                                              # every offline suite (over 10 minutes)
 CLICKY_SUITES="offline_test3 offline_fill" make test   # just a few
 ```
 
 [tests/README.md](tests/README.md) has the rest: the settings (another Python, keeping the state folder,
-the voice programs) and the live suite you run by hand on a second X desktop. Suites not listed in
-`run_all.sh` run with `EXTRA_TESTS`.
+the voice programs), what is skipped or failing today and why, and the live suite you run by hand on a
+second X desktop.
 
 ## Shortcuts
 

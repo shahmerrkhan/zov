@@ -212,6 +212,7 @@ class SlowRouter:
         return RoutedAnswer(GeminiReply(text=text, finish_reason=types.FinishReason.STOP), ModelChoice("fast", ns["FAST"], "low", 20), 1, None)
 def plan(text): return ns["go"](text)
 class PlanGem(ns["Gem"]):
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """The placement check types whatever draft it was given into the editor box."""
     def __init__(self): super().__init__(); self.prompts = []
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -345,8 +346,8 @@ for text, want in (("write a very long email to sam", True), ("draft this in the
                    ("write a long email", False), ("reply to sam", False), ("my background is in design", False)):
     check(f"background cue {text!r}: {want}", bool(st.BACKGROUND_CUES.search(text)) is want)
 TERM = st.WritingTarget(90, 900, "Xfce4-terminal", "t", 0, 0, 10, 10)
-check("never a background task for a terminal or with no window", not sm._start_background(st.ParsedPrompt("write a very long thing"), TERM)
-      and not sm._start_background(st.ParsedPrompt("write a very long thing"), None))
+check("never a background task for a terminal or with no window", not sm._start_background(st.ParsedPrompt(__import__("gate_fakes").words("write a very long thing")), TERM)
+      and not sm._start_background(st.ParsedPrompt(__import__("gate_fakes").words("write a very long thing")), None))
 
 PASS += __import__("builtins").__dict__.get("_bg_pass", [])
 print(f"\n{sum(PASS)}/{len(PASS)} passed")

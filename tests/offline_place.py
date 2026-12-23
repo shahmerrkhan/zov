@@ -45,6 +45,7 @@ class Router:
         on_text(text)
         return RoutedAnswer(GeminiReply(text=text, finish_reason=types.FinishReason.STOP), STRONG, 1, None)
 class Gem:
+    CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
     """Fake Gemini for the quick calls: the name reply and the click-wait match."""
     def __init__(self): self.calls, self.name_reply, self.match_reply = [], '{"kind": "name", "name": "Shahmeer Khan"}', '{"piece": 1}'
     async def generate_text(self, request, system_prompt, model, thinking_level, max_output_tokens=1024):
@@ -71,7 +72,7 @@ def field(id, name, multi=False, y=100, text=""):
     return F.Field(id, "text" if multi else "entry", name, "", multi, False, 10, y, 500, 30 if not multi else 300, True, text, len(text))
 TO, SUBJ, BODY = field("0:1", "To recipients", y=100), field("0:2", "Subject", y=140), field("0:3", "Message Body", True, y=180)
 def step(f, text, what, main=False, do="type", quote=""):
-    return F.Step(text, what, do, F.Place(field=f) if f else None, main, quote)
+    return F.Step(__import__("gate_fakes").model(text), what, do, F.Place(field=f) if f else None, main, quote)  # B3: a gated reply
 REQ = "email sam@x.com that I'll be there by 5"
 DRAFT = "I'll be there by 5."
 EMAIL = [step(TO, "sam@x.com", "recipient address"), step(SUBJ, "Running late", "subject"),
