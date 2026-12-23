@@ -6,6 +6,7 @@
   <b>Zov</b> (say <i>zohv</i>, Russian for <i>the call</i>) is an AI helper that lives next to your cursor on Linux.
   <br>
   Linux · X11 · MIT
+  <br><b>Contributing?</b> Use the setup steps in the <a href="https://github.com/shahmerrkhan/zov/tree/privacy#readme">README on the <code>privacy</code> branch</a>, and send pull requests into <code>privacy</code>.
 </p>
 
 ---
