@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 from clicky.config import settings
 from clicky.llm import math_tex as MT
-from clicky.llm import prompts
 from clicky.ui.response_bubble import ResponseBubble
 
 def kinds(t): return [(p.kind, p.value) for p in MT.pieces(t)]

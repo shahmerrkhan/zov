@@ -13,7 +13,7 @@ sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 from PIL import Image
 from clicky.privacy import gate as G
-from clicky.llm import door as D, gemini as GM
+from clicky.llm import door as D
 from clicky.llm.gemini import GeminiReply, GeminiRequest, LabeledImage
 from clicky.llm.model_router import RouterError
 from clicky.llm.providers import chain as C, errors as E

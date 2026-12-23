@@ -115,8 +115,7 @@ def max_text_height() -> int:
     return int(settings.bubble_max_height)
 
 
-# The values at start-up (the bubble itself always reads the config when it lays out).
-TEXT_AREA_WIDTH = text_area_width()
+# The value at start-up (the bubble itself always reads the config when it lays out).
 WRAP_WIDTH = wrap_width()
 # The window's room for the shadow. Above the card only the top gap: the window starts right at
 # the top of the usable area, so it never covers a top panel (its clock stays clickable).
@@ -478,7 +477,6 @@ class ResponseBubble(QWidget):
         self._shown = 0.0  # 0 hidden, 1 open
         self._roll_target = 0.0
         self._rolling = False
-        self._refit_waiting = False  # a change arrived during the roll: refit when it ends
         self._roll = QVariantAnimation(self)
         self._roll.valueChanged.connect(self._on_roll_value)
         self._roll.finished.connect(self._on_roll_done)
@@ -1000,7 +998,6 @@ class ResponseBubble(QWidget):
     def _take_still(self) -> None:
         """Freeze the card as it is now (its latest content, laid out) into the still picture."""
         self._card.show()
-        self._refit_waiting = False
         self._refit()
         self._place()
         picture = self.grab()
@@ -1085,7 +1082,6 @@ class ResponseBubble(QWidget):
         self._end_still()
         if self._shown >= 1.0:
             # Open: what arrived during the roll is applied now, and the card grows downward.
-            self._refit_waiting = False
             self._refit()
             return
         self._thinking.stop()
@@ -1109,7 +1105,6 @@ class ResponseBubble(QWidget):
         if self._user_sized:
             return
         if self._rolling:
-            self._refit_waiting = True  # the still picture is shown: refit when the roll ends
             return
         self._card.layout().activate()
         self.layout().activate()

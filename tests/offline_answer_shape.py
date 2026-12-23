@@ -137,7 +137,6 @@ settings.spoken_line_solution = type(settings).model_fields["spoken_line_solutio
 
 
 # ============ wired into Clicky: the real state machine and bar, offscreen, everything else fake
-import json, tempfile
 from pathlib import Path
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])

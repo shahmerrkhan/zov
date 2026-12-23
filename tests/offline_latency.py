@@ -2,7 +2,7 @@
 low thinking on the fast model, the placement screenshot is smaller, common desktop apps never
 cost a browser question, and each stage leaves a timing line (numbers only).
 Fakes only; no network (the Gemini client is built but never used)."""
-import asyncio, inspect, io, logging, os, sys, time
+import asyncio, inspect, io, logging, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["QT_QPA_PLATFORM"] = "offscreen"

@@ -186,7 +186,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
-from clicky.ui.overlay import Overlay, _InputCard
+from clicky.ui.overlay import Overlay
 ov = Overlay(); ic = ov._input_card; ic.apply_mode("vision", "", False)
 ov.show_input(); QTest.keyClicks(ic._line_edit, "hi"); app.processEvents()
 QTest.mouseClick(ic._options.button("strong"), Qt.MouseButton.LeftButton); app.processEvents()

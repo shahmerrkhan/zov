@@ -44,7 +44,6 @@ from clicky.screen.capture import CapturedScreen
 from clicky.screen.monitors import MonitorInfo
 from clicky.ui.overlay import Overlay
 from clicky.writing import fields as F
-from clicky.writing import fill as FL
 from clicky.writing import target as T
 from clicky.writing import typer as TY
 

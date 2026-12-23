@@ -22,11 +22,11 @@ This is the detailed guide. For a quick overview and install steps, see the [REA
 
 Zov has three modes. Switch between them on the input bar or with **Alt+1 / Alt+2 / Alt+3**. It always starts in **Vision**, and the mode you pick isn't saved.
 
-- **Vision** (default): screenshot + question → Gemini, called directly. The **strong** button asks the strong model first, and **search** adds Tavily web search results. The answer streams into a bubble and can point at something on screen.
+- **Vision** (default): screenshot + question → Groq or Gemini (see [Fast model, strong model](#fast-model-strong-model-and-the-strong-button)). The **strong** button asks the strong model first, and **search** adds Tavily web search results. The answer streams into a bubble and can point at something on screen.
 - **Write**: messy thoughts → a ready-to-send message, shown in the bubble and typed into the right boxes of the window you were in.
 - **Code**: prompt → `claude -p` ([Claude Code](https://docs.anthropic.com/en/docs/claude-code)) in a workspace you choose. Its progress (text and tool calls) streams into the same bubble.
 
-No proxy or server is needed: Zov calls the Gemini API directly. Without a `GEMINI_API_KEY` or `TAVILY_API_KEY` Zov still starts (Code mode works), and a tray notification says what's off until the key is set.
+No proxy or server is needed: Zov calls the Gemini API directly, and the Groq API too when `GROQ_API_KEY` is set. Without a `GEMINI_API_KEY` or `TAVILY_API_KEY` Zov still starts (Code mode works), and a tray notification says what's off until the key is set.
 
 ## Input bar buttons
 
@@ -62,20 +62,37 @@ There are no typed commands: what you type is sent exactly as typed (`/p` or `//
 
 ## Fast model, strong model, and the strong button
 
-Every question goes to the **fast model** first (`GEMINI_FAST_MODEL`, default `gemini-3.5-flash-lite`, medium thinking) with a 10-second first-word timer. If it fails, the **strong model** (`GEMINI_MODEL`, default `gemini-3.8-flash`, medium thinking) takes over with a 20-second timer. They alternate fast → strong for 3 rounds, with a 3-second pause between rounds, and then Zov shows an error.
+Gemini is the main provider. With `GROQ_API_KEY` set (and `GROQ_FAST_MODEL` and `GROQ_MODEL` not empty), Groq is tried first where it can be.
 
+**Questions without a screenshot**
+
+- With Groq: Groq, then Gemini, one try each. The first word must arrive within 3 s from Groq or 5 s from Gemini, and within 20 s overall.
+- With **strong**: each provider's strong model, with 15 s each and 30 s overall.
+- A provider that just failed is skipped for a while. After a bad key or a bad request it is skipped until Zov restarts.
+
+**Questions with a screenshot**
+
+- With Groq: one try with `GROQ_VISION_MODEL` (3 s), then Gemini's own order (below).
+- With **strong**: Gemini's strong model, then Groq (10 s), then Gemini's fast model.
+- Groq is left out when `GROQ_VISION_MODEL` is empty, when there are more than 3 pictures, or for a while after it failed on a screenshot.
+- Without a `GEMINI_API_KEY`, Groq is the only one that can answer.
+- Only Gemini answers can point at something on screen.
+
+**Gemini's own order** (screenshots, and everything when Groq isn't set up)
+
+- The **fast model** first (`GEMINI_FAST_MODEL`, default `gemini-3.5-flash-lite`, medium thinking) with a 10-second first-word timer. If it fails, the **strong model** (`GEMINI_MODEL`, default `gemini-3.8-flash`, medium thinking) takes over with a 15-second timer. They alternate fast → strong for 3 rounds, with a 3-second pause between rounds, and then Zov shows an error.
 - Each try gets one retry after 2 seconds if the model says it's busy.
 - Busy, a used-up limit, too slow (no first word in time) and an empty answer all move on to the other model. A blocked answer (safety filter) is shown with its reason. A bad key, an unknown model or a bad request stops right away.
 - A model that reports its **daily** limit used up is skipped until midnight Pacific, so later questions go straight to the other one. If both are at their daily limits you get the error immediately.
-- Click **strong** (or Alt+P, or say "power mode") to ask the strong model first, with a 90-second timer. If it fails, the footer says why and the fast model answers instead (no alternating after that).
-- The footer always names the model that answered, for example `answered by the strong model (gemini-3.8-flash) after 3 tries — the fast model was busy`. While switching, the bubble shows `trying <model>…`.
-- Once an answer starts it is never cut off. Closing the bubble cancels everything in flight. Both models share one conversation history.
+- With **strong** (the button, Alt+P or "power mode"): the strong model first, with a 15-second timer. If it fails, the footer says why and the fast model answers instead (no alternating after that).
 
-All of these timings are settings in `.env` (see [`.env.example`](../.env.example)).
+The footer names the model that answered. While switching, the bubble shows `trying <name>…`. Once an answer starts it is never cut off. Closing the bubble cancels everything in flight. All models share one conversation history.
+
+The model names and Gemini's fast timer, rounds and pauses are settings in `.env` (see [`.env.example`](../.env.example)). The Groq limits and the 15-second cap on strong tries are fixed.
 
 ## Web search
 
-Click **search** (or Alt+S, or say "web search") to search the web first. A typed question goes to [Tavily](https://tavily.com) as typed (advanced depth, 10 results, 2 passages per site). The results go to Gemini as untrusted reference text, and a **sources:** line with one link per site appears under the answer. Links open in the browser set by `LINK_BROWSER_COMMAND`.
+Click **search** (or Alt+S, or say "web search") to search the web first. A typed question goes to [Tavily](https://tavily.com) as typed (advanced depth, 10 results, 2 passages per site). The results go to the model as untrusted reference text, and a **sources:** line with one link per site appears under the answer. Links open in the browser set by `LINK_BROWSER_COMMAND`.
 
 Without `TAVILY_API_KEY`, or when the month's credits are used up, questions with search on are answered without search and the bubble footer says why.
 
@@ -94,7 +111,7 @@ Dump messy thoughts, typed or spoken, and get a ready-to-send message, shown in 
 
 - **Starting it**: the **Write** mode (click it or **Alt+3**), the **write** button in Vision (Alt+W, a one-off draft), or **"write mode"** at the start of a voice request (a one-off draft: you stay in Vision or Code). In Write mode, voice goes straight to drafting. **search** still searches first. There's no strong button in Write mode.
 - **Tone**: professional by default, short (about 2–5 sentences, or what a length button says), plain text. Zov then fits it to the app you're in (see **Where it types**). Say a different tone in the request ("make it casual") to override it.
-- **Model**: the fast model first (with low thinking, so the draft starts sooner), the fast model once more, then the strong model. With the **strong** button: the strong model first, with `WRITING_STRONG_TIMEOUT_S` (default 30 s) to start, then the fast model.
+- **Model**: a draft written from words only goes to Groq first when it is set up, then Gemini, as above. With a screenshot, or without Groq: Gemini's fast model first (with low thinking, so the draft starts sooner), the fast model once more, then the strong model; with the **strong** button, the strong model first (15 s to start), then the fast model. Choosing where to type is always Gemini.
 - **The screen is read only when needed**: typed requests go to the model as words only. If it can't write without seeing the screen ("reply to this"), it asks, and only then is a screenshot taken, of the window you were in only, with Zov's own windows hidden. Voice requests that say "reply to this", "answer this email" and similar grab that window right away.
 - **Where it types**: the window that was active when you pressed Ctrl+Alt+Space or Fn+F5. Zov switches back to it; if it was closed, nothing is typed, and nothing is ever typed into Zov's own windows. First Zov takes a screenshot of that window (its own windows hidden) and lists that window's text boxes. The fast model (3 s; the same request is sent once more after 1.8 s with no answer), then the strong model (3 s), then one quick retry of the fast model (2 s) decides what goes in which box, in what order, and writes the final text for that app: in an email app a full email (To, Subject, then "Hey Sam," / the message / "Thanks," or "Best regards," and your name), in a text editor the message only, in a chat app a plain message. Terminals skip this.
 - **Safety rules**: text already in a box is never removed unless your request clearly asks for it, in your own words. Text can be added before or after it. Email addresses, phone numbers and links must appear in your words, the draft or the window. Focus is confirmed in each box before typing (through accessibility first; otherwise one click inside that window, with the pointer put back). If anything fails, nothing more is typed: the bubble says why, shows the text and copies it to your clipboard.
@@ -129,7 +146,7 @@ A Write request that takes long finishes in the background, so you get your hand
 - At once, when you ask for a long job in your own words ("write a **very long** email to Sam about…", "…**in the background**", "**take your time**").
 - By itself, when it is still running **30 seconds** after you sent it and is less than 60% done. A request that is 60% done or more stays in front; if it is still not typing at **90 seconds**, it goes to the background anyway. Typing that has started always finishes in front. Both clocks stand still while Zov waits for you (to click a box, for your name, or for the reminder below).
 - How far a request is comes from a short list of steps (write the draft, check where it goes, open or press something, type), each weighted by how long it usually takes (`clicky/progress.py`). The where-to-type reply may add a hint about the steps still to come; that only changes the percent, never what Zov does. The percent is not shown.
-- Nothing starts over at the handoff: a draft Gemini is still writing carries on as the same request, a where-to-type check in flight is cancelled and never used, and a step that is opening or pressing something finishes first.
+- Nothing starts over at the handoff: a draft the model is still writing carries on as the same request, a where-to-type check in flight is cancelled and never used, and a step that is opening or pressing something finishes first.
 
 **How the draft is put in**
 
@@ -138,7 +155,7 @@ A Write request that takes long finishes in the background, so you get your hand
 - **10 tries** over about 5 minutes (5, 10, 15, 20, 30, 40, 50, 60 and 70 seconds apart). A failed try is one where no box was found, the model said "stop", or the window was closed or hidden. Waiting for your pause and Gemini giving no answer don't count as tries.
 - A safety rule that refuses (the box already has text, a button on the never-press list) ends the task at once and says why. It is not tried again.
 - After the 10th failed try, or 10 minutes after the draft was ready, the bubble comes back and says it couldn't get your draft in, with the last reason. The draft stays in the bubble and is copied to your clipboard. Nothing is spoken for failed tries.
-- If Gemini can't write the draft, it is asked again up to 5 times (5, 10, 20, 30 and 60 seconds apart). If all fail, the bubble says the draft couldn't be written.
+- If the draft can't be written, it is asked again up to 5 times (5, 10, 20, 30 and 60 seconds apart). If all fail, the bubble says the draft couldn't be written.
 - Two background drafts never go into the same box, and a draft is never typed twice. Text already in the box is never overwritten.
 - **Esc** stops a try for good. The tray menu has one line per task ("Draft for opera: try 3 of 10") with its own Cancel, and one entry that cancels them all. At most 3 tasks run at once.
 
@@ -239,27 +256,33 @@ This writes two small files, with the repo's path filled in at install time: `~/
 ```
 Hotkey (pynput, X11)                 Talk key (evdev, F5 grabbed in X11)
    ↓                                    ↓ hold: parec → 20-30 s pieces → whisper-cli
-Overlay (transparent fullscreen PyQt6 window)   ↓ let go: transcript ("power mode" / "web search")
+Overlay (transparent fullscreen PyQt6 window)   ↓ let go: screenshot, transcript ("power mode" / "web search")
    ↓ user types and presses Enter       ↓ (web search: fast model writes the query)
 Screenshot (mss, all monitors)
    ↓
+Screen-privacy check, on your machine: window titles and accessibility → private windows blacked → OCR
+   ↓ (if the check fails, the question goes without a screenshot)
 (search button / "web search" only) Tavily web search → results as untrusted text
    ↓
-Gemini API (google-genai SDK): fast model first (10 s first-word timer),
-   ↓ fails → strong model (20 s), alternating 3 rounds · strong button → strong (90 s) then fast
+Door: accepts only checked content, hides card numbers, IBANs and API keys, seals the request
+   ↓
+Providers: Groq (when set up) and Gemini, in the order described above
    ↓ streamed chunks
 Bubble UI (text streaming, then sources + notes + usage footer)
-   ↓ [POINT:x,y] if present (0-1000 scale, x across then y down)
+   ↓ [POINT:x,y] if present, Gemini answers only (0-1000 scale, x across then y down)
 Convert to screen pixels (clamped) → pointer animation
    Piper reads the answer aloud → pacat (voice questions sentence by sentence; typed ones with speak on, once complete)
-   (Write mode) where-to-type check: box list + screenshot → fast model → typing chain (AT-SPI → paste → key by key)
+   (Write mode) where-to-type check: box list + screenshot → Gemini fast model → typing chain (AT-SPI → paste → key by key)
 ```
 
 | Part | File |
 |---|---|
 | State machine | `clicky/state.py` |
+| Screen-privacy check, masking, OCR | `clicky/privacy/` |
+| The one way out to a model or search | `clicky/llm/door.py` |
+| Groq client, provider order, cooldowns | `clicky/llm/providers/` |
 | Gemini streaming client | `clicky/llm/gemini.py` |
-| Fast/strong model order, retry, fallback | `clicky/llm/model_router.py` |
+| Gemini fast/strong order, retry, fallback | `clicky/llm/model_router.py` |
 | Input bar choices, spoken keywords | `clicky/llm/prefixes.py` |
 | Answer length, voice length check | `clicky/llm/length.py` |
 | Chat memory (last 5 + summary) | `clicky/llm/memory.py` |

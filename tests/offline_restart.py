@@ -1,5 +1,5 @@
 """Offline tests: tray Restart with a dummy program (clean exec, hung shutdown, failed exec). No real Clicky starts."""
-import os, sys, subprocess, tempfile, textwrap, time
+import os, sys, subprocess, tempfile, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 os.environ["XDG_STATE_HOME"] = sys.argv[2]

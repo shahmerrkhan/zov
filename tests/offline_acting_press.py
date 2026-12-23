@@ -3,7 +3,7 @@ its close-up look (2 s hard limit, only when accessibility shows nothing).
 
 Fakes only: a fake accessibility module for the helper's logic, fake helper calls, fake xdotool,
 fake Gemini, a generated image. Nothing is pressed, clicked, typed or captured for real. No network."""
-import asyncio, io, json, os, sys, tempfile, time
+import asyncio, io, os, sys, tempfile, time
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, os.path.join(sys.argv[1], "clicky", "writing"))
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="clicky-actpress-")

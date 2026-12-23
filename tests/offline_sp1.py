@@ -13,7 +13,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from types import SimpleNamespace as NS
 import httpx
 from google.genai import types
-from clicky import config as C, tasks as T
+from clicky import tasks as T
 from clicky.llm import model_router as R
 from clicky.llm.gemini import GeminiReply, GeminiRequest, LabeledImage
 from clicky.config import settings

@@ -2,10 +2,9 @@
 time is still in a box of the window (the background's rule), decided at the first check.
 
 Fakes only (fake Gemini, fake boxes, fake typer, fake windows); nothing on the desktop is touched."""
-import asyncio, json, os, sys, time
+import json, sys
 sys.argv = [sys.argv[0], sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state.")]
 from harness_bg import ns, sm, st, F, LOG, check, finish, NOTES, field, MARK
-from clicky.writing import fill as FL
 
 SECRET = "SECRET-DRAFT-XYZ"
 def leaks(): return [x for x in LOG if SECRET in x or MARK in x]

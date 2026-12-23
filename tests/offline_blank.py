@@ -1,6 +1,6 @@
 """The shared "is this box empty?" test (clicky/writing/blank.py) and its copy in the
 accessibility helper. Pure functions only: nothing on the desktop is touched."""
-import importlib.util, os, sys, unicodedata
+import importlib.util, os, sys
 sys.path.insert(0, sys.argv[1])
 from types import SimpleNamespace as NS
 from clicky.writing import blank as B

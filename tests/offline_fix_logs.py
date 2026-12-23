@@ -3,10 +3,10 @@
 Every line holds lengths, counts and codes only. The fake draft carries the marker
 "SECRET-DRAFT-XYZ" and no captured log line may contain it.
 Fakes only (fake Gemini, fake boxes, fake typer, fake windows); nothing on the desktop is touched."""
-import asyncio, json, os, re, sys, time
+import asyncio, json, re, sys
 sys.argv = [sys.argv[0], sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state.")]
 from harness_bg import *  # noqa: F401,F403 - the state machine with fakes (sm, ns, check, LOG, setup, ask, ...)
-from harness_bg import ns, sm, st, F, LOG, check, setup, ask, spin, until, logged, finish, NOTES, EASY, field, T, NS, MARK
+from harness_bg import ns, sm, F, LOG, check, setup, ask, spin, until, finish, NOTES, EASY, field, T, NS, MARK
 from clicky.acting import options as O
 from clicky.writing import fill as FL
 from clicky.writing import typer as TYP

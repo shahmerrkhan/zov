@@ -72,7 +72,7 @@ check("the log says how long the wait was and what it was spent on, with the idl
       any("try 1 of 10 starts after waiting" in x and "you busy" in x and "a question running" in x and "idle reading 3.5 s" in x for x in LOG),
       [x for x in LOG if "starts after" in x][-1:])
 async def t_idle_edge():
-    w = World(idle=2.9); t = w.m.start("r", WIN); await asyncio.sleep(0.15); a = list(w.delivered)
+    w = World(idle=2.9); w.m.start("r", WIN); await asyncio.sleep(0.15); a = list(w.delivered)
     w.idle = None; await asyncio.sleep(0.1); b = list(w.delivered); w.m.cancel_all(); return a, b
 a, b = run(t_idle_edge())
 check("2.9 s idle isn't enough, and an idle time that can't be read counts as busy", a == [] and b == [])

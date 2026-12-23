@@ -26,7 +26,7 @@ header "Display server"
 echo "  XDG_SESSION_TYPE = ${XDG_SESSION_TYPE:-unknown}"
 echo "  XDG_CURRENT_DESKTOP = ${XDG_CURRENT_DESKTOP:-unknown}"
 if [[ "${XDG_SESSION_TYPE:-}" != "x11" ]]; then
-  warn "You're not on X11. The MVP is tuned for X11 — global hotkey and overlay support are limited on Wayland."
+  warn "You're not on X11. Zov needs X11 — global hotkey and overlay support are limited on Wayland."
 fi
 
 header "Python packages"

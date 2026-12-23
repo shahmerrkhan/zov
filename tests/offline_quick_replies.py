@@ -1,6 +1,6 @@
 """Quick-reply buttons: when Clicky asks something, 2 to 4 short buttons from the reply Clicky
 already has (no extra Gemini call), or a plain Done / Not now. Fakes only (harness_bg.py)."""
-import json, sys
+import json
 from harness_bg import *
 from clicky.writing import fields as FL
 FG_REQ = f"note that lunch moved {MARK}"

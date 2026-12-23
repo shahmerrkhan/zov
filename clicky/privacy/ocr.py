@@ -5,13 +5,14 @@ a hard memory cap (its own systemd scope, else a watcher on its RSS), one thread
 environment, the image on stdin and the result on stdout. Nothing is written to disk. Any failure raises
 `OcrError`, and the caller sends no screenshot (N2). Never logs text read from the screen.
 
-The recheck (`check_region`): a window's pixels are cut into bands at rows that are perfectly one colour
-(those rows hold no ink and aren't read), stacked into sheets (a dark band turned light) and read once
-each with the Latin pack. Nothing is read twice in the look: a line the read isn't sure of is blacked
-by itself (under confidence 60; or 60 to 75 when it holds a listed word, four digits in a row, a web or
-email address or looks like another alphabet; or a long digit run no number rule listed), and a group of
-bands whose read fails is blacked as it stands. Only when tesseract can't run at all does the check
-fail. A browser's toolbar strip is read for its address. What comes back is only where to black and why.
+The recheck (`check_region`): a window's pixels are cut into cells, along rows and columns that are
+perfectly one colour (those hold no ink and aren't read), and again inside each piece. The cells are stacked
+into sheets (a dark cell turned light) and read with the Latin pack; a cell whose exact pixels were read
+before isn't read again. A line the read isn't sure of is blacked by itself (under confidence 60; or 60 to
+75 when it holds a listed word, four digits in a row, a web or email address or looks like another
+alphabet; or a long digit run no number rule listed), and a group of cells whose read fails or runs out of
+time is blacked as it stands. The check fails when not one cell could be read (a window whose reads all ran
+out of time is blacked instead). A browser's toolbar strip is read for its address. What comes back is only where to black and why.
 How much evidence hides a block or a whole window is set in window_rules.toml. The zoom, other-pack and
 script-detection helpers below are kept for the later background re-reads.
 
@@ -910,11 +911,6 @@ def _slow(exc: Exception | None) -> bool:
     return isinstance(exc, OutOfTime) or (exc is not None and "time limit" in str(exc))
 
 
-def _read_bands(image: Image.Image, deadline: float) -> tuple[list[_Line], list[tuple[int, int, int, int]]]:
-    lines, failed, _, _ = _read_cells(image, deadline)
-    return lines, failed
-
-
 def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> tuple[
         list[_Line], list[tuple[int, int, int, int]], list[tuple[int, int, int, int]], list[Cell]]:
     """The window's lines from one main read (the Latin pack) of its cells, in the window's own pixels. A cell
@@ -1048,11 +1044,6 @@ def _address_hit(image: Image.Image, deadline: float, rules: _Rules) -> tuple[st
     return "", None
 
 
-def _toolbar_address(image: Image.Image, deadline: float, rules: _Rules) -> str:
-    """Why the page's own address (in the browser's top strip) makes the window private, or ""."""
-    return _address_hit(image, deadline, rules)[0]
-
-
 def _chars(text: str) -> int:
     return sum(not c.isspace() for c in text)
 
@@ -1125,15 +1116,6 @@ def _dot_row_box(image: Image.Image, line: _Line, rules: _Rules) -> tuple[int, i
         if found is not None:
             return (box[0] + found[0], box[1] + found[1], found[2] - found[0], found[3] - found[1])
     return None
-
-
-def _dot_row(image: Image.Image, line: _Line, rules: _Rules) -> bool:
-    """Is there a typed-password row (4+ equal, round, evenly spaced blobs) below this line, or beside it?"""
-    return _dot_row_box(image, line, rules) is not None
-
-
-def _dots_in(area: Image.Image, rules: _Rules) -> bool:
-    return _dots_where(area, rules) is not None
 
 
 def _dots_where(area: Image.Image, rules: _Rules) -> tuple[int, int, int, int] | None:

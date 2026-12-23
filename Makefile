@@ -1,4 +1,4 @@
-.PHONY: help install run dev test desktop-install desktop-uninstall check-system worker-install worker-dev worker-deploy clean
+.PHONY: help install run dev test desktop-install desktop-uninstall check-system clean
 
 PYTHON ?= python3
 VENV   ?= .venv
@@ -17,9 +17,6 @@ help:
 	@echo "  make desktop-install — Add Zov to the app menu and start it at login"
 	@echo "  make desktop-uninstall — Remove the app-menu and login entries"
 	@echo "  make check-system    — Check Linux system dependencies"
-	@echo "  make worker-install  — Install Cloudflare Worker deps (npm)"
-	@echo "  make worker-dev      — Run the Worker locally on port 8787"
-	@echo "  make worker-deploy   — Deploy the Worker to Cloudflare"
 	@echo "  make clean           — Remove build artifacts"
 
 install:
@@ -68,15 +65,6 @@ desktop-uninstall:
 
 check-system:
 	@bash scripts/check-system.sh
-
-worker-install:
-	cd worker && npm install
-
-worker-dev:
-	cd worker && npx wrangler dev
-
-worker-deploy:
-	cd worker && npx wrangler deploy
 
 clean:
 	rm -rf $(VENV) build dist *.egg-info .pytest_cache .ruff_cache

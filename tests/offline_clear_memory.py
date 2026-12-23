@@ -3,7 +3,6 @@ remembers typing; keeps settings, the sign-off name and pending background tasks
 import asyncio, os, sys
 from harness_bg import *
 from clicky.llm import memory as M
-from clicky.llm.gemini import GeminiRequest
 from clicky.privacy import gate as GT
 def answer_text(t): return GT.model_reply(t, GT._new_serial())  # an answer from a gated request (B3)
 FG_REQ = f"note that lunch moved {MARK}"

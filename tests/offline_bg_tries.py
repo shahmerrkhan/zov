@@ -1,6 +1,5 @@
 """Background tries: what counts as a failed try, what ends a task at once, and when a task is
 marked "already delivered". Fakes only (harness_bg.py)."""
-import sys
 from harness_bg import *
 
 # ---- the model's own "stop" is a failed try that is tried again

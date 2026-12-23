@@ -9,7 +9,6 @@ os.environ["XDG_STATE_HOME"] = TMPROOT
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["GEMINI_API_KEY"] = "fake"
 
-from google.genai import errors
 from clicky.writing import fields as F
 from clicky.writing import fill as FL
 from clicky.writing import my_name as N

@@ -164,10 +164,6 @@ class PushToTalkMonitor(QObject):
         self._stop = threading.Event()
         self._held = False
 
-    @property
-    def is_running(self) -> bool:
-        return self._thread is not None
-
     def start(self) -> None:
         if self._thread is not None:
             return

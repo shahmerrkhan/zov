@@ -18,7 +18,6 @@ build/
 .env.local
 .env.*
 !.env.example
-worker/.dev.vars
 
 # OS
 .DS_Store
@@ -28,10 +27,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
-
-# Worker
-worker/node_modules/
-worker/.wrangler/
 
 # Original macOS repo (kept locally for reference only, not version controlled)
 clicky_original/

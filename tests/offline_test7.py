@@ -147,7 +147,6 @@ if STEP >= 4:
     from PyQt6.QtCore import QPointF
     from PyQt6.QtGui import QMouseEvent
     def press_move(local, by):
-        g = b._card.mapToGlobal(local)
         ev = lambda t, p, btns: QMouseEvent(t, QPointF(p), QPointF(b._card.mapToGlobal(p)), Qt.MouseButton.LeftButton, btns, Qt.KeyboardModifier.NoModifier)
         b._card.mousePressEvent(ev(QMouseEvent.Type.MouseButtonPress, local, Qt.MouseButton.LeftButton))
         b._card.mouseMoveEvent(ev(QMouseEvent.Type.MouseMove, local + by, Qt.MouseButton.LeftButton))

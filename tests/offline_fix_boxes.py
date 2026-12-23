@@ -2,9 +2,9 @@
 task really typed into (same window, same place on screen), looked up after the plan is known.
 
 Fakes only (fake Gemini, fake boxes, fake typer, fake windows); nothing on the desktop is touched."""
-import asyncio, json, os, sys, time
+import sys
 sys.argv = [sys.argv[0], sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state.")]
-from harness_bg import ns, sm, st, F, LOG, check, setup, ask, spin, until, finish, NOTES, INFO, window, field, T, NS, MARK, WN
+from harness_bg import ns, sm, F, LOG, check, setup, ask, spin, until, finish, NOTES, INFO, window, field, T, NS, MARK
 from dataclasses import replace
 
 SECRET = "SECRET-DRAFT-XYZ"

@@ -10,7 +10,7 @@ import ast, asyncio, os, re, sys, unicodedata
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
-from clicky.acting import actor as A, guard as G, services as SV, windows as WN, words as W
+from clicky.acting import actor as A, guard as G, windows as WN, words as W
 from clicky.acting.guard import ActTask, ExpectedWindow
 from clicky.acting.options import Button
 from clicky.writing.target import WritingTarget

@@ -348,10 +348,10 @@ plan(out=HEADER, exit=1)
 check("a failed read: the check fails", bool(fails(lambda: O.check_region(PAGE, soon()))))
 
 # ---------------------------------------------------------------- the whole look (windows)
-import asyncio, dataclasses
+import asyncio
 from PIL import ImageDraw, ImageFont
 from clicky.acting import windows as WN
-from clicky.privacy import capture as C, mask as M
+from clicky.privacy import capture as C
 from clicky.screen.monitors import MonitorInfo
 
 MON = [MonitorInfo(1, 0, 0, 1000, 800)]

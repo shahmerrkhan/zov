@@ -1,6 +1,6 @@
 """Writing mode checks (offscreen Qt + fakes). Anything that types runs in real_writing_test.py
 against scratch windows only."""
-import asyncio, json, os, sys, time
+import asyncio, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["XDG_STATE_HOME"] = sys.argv[2]
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -13,7 +13,6 @@ def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + (f"  [{extra}]" if extra else ""))
     PASS.append(bool(cond))
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])

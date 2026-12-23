@@ -60,7 +60,6 @@ class VoiceListener:
         self._worker: asyncio.Task | None = None
         self._auto_stopped = False
         self.pieces_skipped_silent = 0
-        self.pieces_failed = 0
 
     @property
     def seconds_recorded(self) -> float:
@@ -113,11 +112,9 @@ class VoiceListener:
                 self._parts.append(await self._transcribe(piece))
             except PieceFailed as exc:
                 logger.warning("voice piece failed: %s", exc)
-                self.pieces_failed += 1
                 self._parts.append(PART_MISSING)
             except OSError as exc:
                 logger.warning("voice piece failed: %s", exc)
-                self.pieces_failed += 1
                 self._parts.append(PART_MISSING)
 
     def _disk_is_low(self) -> bool:

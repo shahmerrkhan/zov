@@ -261,7 +261,6 @@ from clicky import state as st
 import gate_fakes; gate_fakes.install(st)  # B3: the working window checked clear (fake)
 st.CompanionStateMachine._warm_up = lambda self: None  # no network here
 from google.genai import types
-from clicky.config import settings
 from clicky.llm.gemini import GeminiReply
 from clicky.llm.model_router import ModelChoice, RoutedAnswer
 from clicky.llm.prefixes import AskOptions

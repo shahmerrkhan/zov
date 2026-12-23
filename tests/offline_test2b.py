@@ -1,5 +1,5 @@
 """Offline tests for the strong/fast router, Tavily search, and vision pipeline. No network."""
-import asyncio, json, os, sys, time
+import asyncio, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["XDG_STATE_HOME"] = sys.argv[2]
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -10,7 +10,7 @@ os.environ["GEMINI_FAST_THINKING_LEVEL"] = "minimal"   # must be refused → low
 from google.genai import errors, types
 from clicky.config import settings
 from clicky.llm import gemini as G
-from clicky.llm.gemini import GeminiErrorKind, GeminiReply, classify_error
+from clicky.llm.gemini import GeminiErrorKind, classify_error
 
 PASS = []
 def check(name, cond, extra=""):

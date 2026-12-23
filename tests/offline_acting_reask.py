@@ -4,7 +4,7 @@
 Offscreen Qt and fakes only: a fake check, fake window list, fake link opener, fake button press,
 fake Esc grab, fake typer, fake clipboard. Nothing is opened, clicked, typed or captured for real.
 No network."""
-import asyncio, logging, os, sys, tempfile, threading
+import asyncio, logging, os, sys, tempfile
 sys.path.insert(0, sys.argv[1])
 TMPROOT = tempfile.mkdtemp(prefix="clicky-actloop-")
 os.environ["XDG_STATE_HOME"] = TMPROOT
@@ -24,16 +24,13 @@ from google.genai import types
 from clicky import state as st
 import gate_fakes; gate_fakes.install(st)  # B3: the working window checked clear (fake)
 st.CompanionStateMachine._warm_up = lambda self: None
-from clicky.config import settings
 from clicky.llm.gemini import GeminiReply
 from clicky.llm.model_router import ModelChoice, RoutedAnswer
 from clicky.llm.prefixes import AskOptions
 from clicky.ui.overlay import Overlay
 from clicky.writing import fields as F
-from clicky.writing import target as T
 from clicky.writing import typer as TY
 from clicky.acting import actor as A
-from clicky.acting import guard as G
 from clicky.acting import links as L
 from clicky.acting import options as O
 from clicky.acting import windows as WN

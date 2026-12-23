@@ -3,7 +3,7 @@
 The check itself, the safety rules and the waits have their own suites (offline_fields, offline_fill);
 here: the wiring in the state machine. Fake check results, fake typer, fake focus moves and polling,
 fake Gemini, fake Esc grab, fake clipboard. Nothing is typed, clicked or captured for real. No network."""
-import asyncio, json, os, sys, tempfile, shutil
+import asyncio, os, sys, tempfile, shutil
 sys.path.insert(0, sys.argv[1])
 TMPROOT = tempfile.mkdtemp(prefix="clicky-place-")
 os.environ["XDG_STATE_HOME"] = TMPROOT

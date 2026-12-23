@@ -2,14 +2,14 @@
 a button accessibility doesn't list. Every forbidden case must end with no click.
 Fakes only: a fake app whose boxes appear after the right click, a fake Gemini with scripted
 answers (some wrong or malicious), fake windows, a fake clicker. Nothing on the desktop is touched."""
-import asyncio, json, logging, os, sys, time
+import asyncio, json, logging, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
-from clicky.acting import actor as A, closeup as C, guard as G, services as SV, windows as WN
+from clicky.acting import actor as A, closeup as C, services as SV, windows as WN
 from clicky.acting.guard import ActTask, ExpectedWindow
 from clicky.acting.links import LINKS, service_of_title
-from clicky.acting.options import LINK, WINDOW, APP, ActingContext, Button, OpenOption, cheapest
+from clicky.acting.options import LINK, WINDOW, ActingContext, Button, OpenOption, cheapest
 from clicky.screen.capture import CapturedScreen
 from clicky.screen.monitors import MonitorInfo
 from clicky.writing import fields as F

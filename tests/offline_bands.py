@@ -1,7 +1,7 @@
 """Screen check speed, steps 1-2: the numbers-only OCR log lines, the cut into cells, the band cache, reuse of
 an early job's bands, Esc, and the backstop. Made-up images and a fake read only: no screen, no tesseract,
 no network, nothing typed."""
-import logging, os, sys, threading, time
+import logging, os, sys, time
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 from PIL import Image, ImageDraw

@@ -207,7 +207,7 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 from clicky import state as st
 from clicky.config import settings
-from clicky.llm.prefixes import AskOptions, ParsedPrompt, parse_spoken_prefixes
+from clicky.llm.prefixes import AskOptions
 from clicky.screen.capture import CapturedScreen
 from clicky.screen.monitors import MonitorInfo
 from clicky.ui.overlay import Overlay

@@ -24,9 +24,8 @@ class Logs(logging.Handler):
 LOGS = Logs(); logging.getLogger().addHandler(LOGS); logging.getLogger().setLevel(logging.INFO)
 
 from clicky.config import settings
-from clicky.llm import answer_shape as A
 from clicky.llm import math_tex as MT
-import json, re, tempfile, time
+import re, time
 from pathlib import Path
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
@@ -157,7 +156,6 @@ def voice(transcript, router=None, gem=None, search=None):
 
 # ---------- helpers for bubble-only checks
 from PyQt6.QtCore import QRect
-from PyQt6.QtWidgets import QScrollBar
 AREA = QRect(0, 0, 1920, 1080)
 def fresh(math=True):
     b = ResponseBubble(); b.show_at_top_centre(AREA); b.restore_now(); b.set_math(math); return b

@@ -2,12 +2,12 @@
 the pill moving, appearing or taking the keyboard no longer make the look retake or turn black, but they stay
 masked on both paths; the early check still fills the cache on a still window. Fake X11 trees, fake grabs
 and fake compositor pixmaps only: no real screen, no network, nothing typed."""
-import asyncio, os, sys, threading, time
+import asyncio, os, sys
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 from PIL import Image, ImageDraw
 from clicky.acting import windows as WN
-from clicky.privacy import capture as C, check as K, mask as M, ocr as O
+from clicky.privacy import capture as C, check as K, ocr as O
 from clicky.screen.monitors import MonitorInfo
 
 PASS = []

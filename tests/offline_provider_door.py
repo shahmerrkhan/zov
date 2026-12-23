@@ -13,7 +13,7 @@ from google.genai import types
 from clicky.privacy import gate as G
 from clicky.llm import door as D, gemini as GM
 from clicky.llm.gemini import GeminiRequest, LabeledImage
-from clicky.llm.providers import base, errors
+from clicky.llm.providers import errors
 
 PASS = []
 def check(name, cond, extra=""):

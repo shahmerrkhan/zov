@@ -462,7 +462,6 @@ _OPERATOR_COMMANDS = frozenset(
     ("times", "cdot", "pm", "mp", "approx", "div", "leq", "geq", "le", "ge", "neq", "ne", "to",
      "rightarrow", "leftarrow", "equiv", "sim", "propto", "ast", "star")
 )
-_OPEN_GROUPS = {"(": ")", "[": "]"}
 
 
 def _break_points(latex: str) -> tuple[list[int], list[int]]:

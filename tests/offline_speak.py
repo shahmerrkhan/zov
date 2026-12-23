@@ -72,7 +72,6 @@ def n_piper():
 
 import qasync
 from PyQt6.QtCore import Qt
-from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 loop = qasync.QEventLoop(app); asyncio.set_event_loop(loop)

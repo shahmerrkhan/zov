@@ -33,7 +33,6 @@ if HAVE_CLIP:
 SEC = 32000
 
 # ---------- talk key monitor (fake keyboard = a pipe)
-from PyQt6.QtCore import QCoreApplication
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 from clicky.input import push_to_talk as P

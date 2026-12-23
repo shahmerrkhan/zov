@@ -1,6 +1,6 @@
 """The reminder before a new request: an unfinished background task is pointed out first, with
 Finish it / Wait / Drop it. Fakes only (harness_bg.py)."""
-import sys, time
+import time
 from harness_bg import *
 FG_REQ = f"note that lunch moved {MARK}"
 FG_TYPED, BG_TYPED = f"FG typed {MARK}", f"BG typed {MARK}"
