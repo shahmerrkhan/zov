@@ -168,6 +168,7 @@ spawn = [
   ["clicky/llm/claude_code.py", "stream_response", "asyncio.create_subprocess_exec", "*cmd"],  # claude -p
   ["clicky/privacy/ocr.py", "_scope_works", "subprocess.run", "probe"],  # can a run get a systemd scope?
   ["clicky/privacy/ocr.py", "run", "subprocess.Popen", "argv"],  # /usr/bin/tesseract, inside systemd-run when it can
+  ["clicky/privacy/pii.py", "_start", "subprocess.Popen", "sys.executable"],  # the local model's helper: Clicky's own Python running pii.py
   ["clicky/transcription/whisper.py", "_run", "asyncio.create_subprocess_exec", "*cmd"],  # whisper-cli
   ["clicky/tts/piper.py", "_start", "asyncio.create_subprocess_exec", "*self._piper_command"],  # python -m piper
   ["clicky/tts/piper.py", "_start", "asyncio.create_subprocess_exec", "*self._player_command"],  # pacat

@@ -11,8 +11,10 @@ into sheets (a dark cell turned light) and read with the Latin pack; a cell whos
 before isn't read again. A line the read isn't sure of is blacked by itself (under confidence 60; or 60 to
 75 when it holds a listed word, four digits in a row, a web or email address or looks like another
 alphabet; or a long digit run no number rule listed), and a group of cells whose read fails or runs out of
-time is blacked as it stands. The check fails when not one cell could be read (a window whose reads all ran
-out of time is blacked instead). A browser's toolbar strip is read for its address. What comes back is only where to black and why.
+time is blacked as it stands. The same words go to a small local model (pii.py), and what it finds is
+blacked too; when it is missing or fails, the rules' answer stands. The check fails when not one cell could
+be read (a window whose reads all ran out of time is blacked instead). A browser's toolbar strip is read
+for its address. What comes back is only where to black and why.
 How much evidence hides a block or a whole window is set in window_rules.toml. The zoom, other-pack and
 script-detection helpers below are kept for the later background re-reads.
 
@@ -46,7 +48,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps
 from ..acting import words as word_lists
 from ..config import settings
 from ..writing.browsers import KNOWN_CLASSES as BROWSER_CLASSES
-from . import check, mask, patterns, textfind
+from . import check, mask, patterns, pii, textfind
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +198,7 @@ def start_job() -> Job:
         old, _early = _early, job
     if old is not None:
         old.cancel()
+    pii.warm()  # the local model loads while the user types
     return job
 
 
@@ -554,6 +557,7 @@ class Region:
     # Spots blacked only for being unsure that touch nothing blacked for a clear reason: (box, why, the line's
     # own box inside it). The boxes are in `boxes` too. Positions and a fixed phrase, never text.
     asks: tuple[tuple[tuple[int, int, int, int], str, tuple[int, int, int, int]], ...] = ()
+    rules_only: bool = False  # the local model is installed but didn't answer: don't keep this answer
 
 
 def _clamped(box: tuple[int, int, int, int], size: tuple[int, int]) -> tuple[int, int, int, int]:
@@ -992,6 +996,7 @@ def _read_cells(image: Image.Image, deadline: float, picture: bool = False) -> t
             x, y, w, h = word.box
             block, par, line = word.line
             words.append(replace(word, box=(x + left, y + top, w, h), line=(block + i * 1_000_000, par, line)))
+    _stats_local.words = [(w.text, w.box) for w in words]  # for the local model (check_region), per thread
     return [li for li in _lines(words) if li.text], failed, crashed, cells
 
 
@@ -1179,6 +1184,7 @@ ASK_FAINT = "too faint to read"
 ASK_NUMBER = "long number it can't check"
 ASK_UNSURE = "not sure what it says"
 ASK_EMPTY = "nothing it can read"
+MODEL_RULE = "local model"  # the rule name of what the local model found (pii.py)
 BARE = "nothing read"  # the rule name of a piece with writing blacked because no word in it was read
 
 
@@ -1312,7 +1318,9 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
         raise OcrError("the number rules couldn't be read")
     address, address_box = _address_hit(image, deadline, rules) if browser else ("", None)
     _stats_local.bare = []
+    _stats_local.words = []
     lines, failed, crashed, cells = _read_cells(image, deadline, picture)
+    words = list(_stats_local.words)
     bare = _with_writing(image, list(_stats_local.bare), deadline)
     boxes: list[tuple[int, int, int, int]] = list(failed) + list(crashed)
     used: set[str] = {"band not read"} if failed else set()
@@ -1456,6 +1464,14 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
         for _, where in _patterns_in(rows, second):
             for line in where:
                 black_block(line, "listed number")
+    # The local model reads the same words; what either finds is blacked. Before the offers below are
+    # worked out, so a spot it found is never offered to be shown.
+    job = current_job()
+    model = pii.find(words, deadline, job.cancelled.is_set if job is not None else lambda: False)
+    for box in model or ():
+        boxes.append(box)
+        used.add(MODEL_RULE)
+        tally(MODEL_RULE, box)
     area = sum(li.box[2] * li.box[3] for li in lines)
     _log_rules(by_rule, area)
     near = _near_sensitive(rows, rules)
@@ -1467,7 +1483,7 @@ def check_region(image: Image.Image, deadline: float, browser: bool = False, pic
     boxes, asks = _add_bare(bare, lines, rows, near, rules, boxes, asks, strong_boxes)
     return Region(tuple(dict.fromkeys(boxes)), strong[0] if strong else "", tuple(sorted(used)), len(lines),
                   len(unsure), sum(li.box[2] * li.box[3] for li in unsure) + lost_px, area + lost_px,
-                  tuple(dict.fromkeys(strong_boxes)), unboxed[0], asks)
+                  tuple(dict.fromkeys(strong_boxes)), unboxed[0], asks, model is None)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1587,6 +1603,8 @@ def _cached_region(frame_id: int, pixels: Image.Image, deadline: float, browser:
     found = check_region(pixels, deadline, browser)  # a failure raises and keeps nothing
     if "band not read" in found.rules:  # some cells were blacked unread (stuck or out of time): not kept whole,
         return found, False  # so the next look reads just those cells (the others are in the band cache)
+    if found.rules_only:  # the local model didn't answer: not kept, so the next look asks it again
+        return found, False
     if job is not None:
         if job.cancelled.is_set():
             raise OcrError("cancelled")

@@ -33,3 +33,6 @@ clicky_original/
 
 # Claude / agent settings
 .claude/
+
+# The local PII model: too big for git (clicky/privacy/models/README.md)
+clicky/privacy/models/gliner-pii/

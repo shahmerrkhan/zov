@@ -6,6 +6,7 @@ sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 from PIL import Image, ImageDraw
 from clicky.privacy import ocr as O
+from clicky.privacy import pii; pii.installed = lambda: False  # rules only: the model has its own suite
 
 PASS = []
 def check(name, cond, extra=""):

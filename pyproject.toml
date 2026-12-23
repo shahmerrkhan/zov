@@ -23,6 +23,7 @@ dependencies = [
     "Pillow>=10.3.0",
     "numpy>=1.26",
     "onnxruntime>=1.20",
+    "tokenizers>=0.22",
 ]
 
 [project.optional-dependencies]
