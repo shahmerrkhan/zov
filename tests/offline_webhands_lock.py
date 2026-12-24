@@ -25,6 +25,9 @@ def check(name, ok, detail=""):
 FAKE = r"""
 import fs from 'node:fs';
 const [store, script] = process.argv.slice(2);
+const world = await import(process.env.PAGE_FAKE);
+const held = [];
+const hold = (object) => ({ objectId: String(held.push(object) - 1) });
 const load = () => { try { return JSON.parse(fs.readFileSync(store)); } catch { return {}; } };
 const save = (d) => fs.writeFileSync(store, JSON.stringify(d));
 const event = () => { const all = []; return { addListener: (f) => all.push(f), removeListener() {},
@@ -50,12 +53,27 @@ globalThis.chrome = {
   windows: { getAll: async () => [], update: async () => {} },
   debugger: { onEvent: event(), onDetach,
     attach: async ({ tabId }) => { log.attached.push(tabId); }, detach: async () => {},
-    sendCommand: async (_t, method) => {
-      if (method.startsWith('Input.')) log.input.push(method);
-      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+    sendCommand: async (_t, method, params) => {
+      if (method.startsWith('Input.')) log.input.push(params.type || method);
+      if (method === 'Input.dispatchMouseEvent') world.mouse(params);
+      if (method === 'Input.insertText') world.insert(params.text);
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: 'https://example.org/' } } };
       if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 };
-      if (method === 'Runtime.evaluate') return { result: { objectId: 'list', value: '' } };
-      if (method === 'Runtime.getProperties') return { result: [] };
+      if (method === 'Runtime.evaluate') {
+        const value = world.run(`return ${params.expression}`);
+        return { result: params.returnByValue ? { value } : hold(value) };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const agent = world.run(`return (${params.functionDeclaration})`);
+        return { result: { value: agent.apply(held[params.objectId], params.arguments.map((a) => a.value)) } };
+      }
+      if (method === 'Runtime.getProperties') {
+        return { result: held[params.objectId].map((o, i) => ({ name: String(i), value: hold(o) })) };
+      }
+      if (method === 'DOM.describeNode') {
+        const node = held[params.objectId];
+        return { node: { frameId: node.frameId, attributes: Object.entries(node.attrs).flat() } };
+      }
       return {}; } },
 };
 const settle = () => new Promise((done) => setTimeout(done, 450));
@@ -72,6 +90,8 @@ async function ask(cmd, args = {}) {
 }
 const steps = {
   ask,
+  reply: async (cmd, args = {}) => { await ask(cmd, args); return replies.find((r) => r.id === number); },
+  page: async (change, id, value) => { world.change(change, id, value); },
   click: async () => { await onClicked.fire({ id: front }); await settle(); return log.badge; },
   cancel: async () => { await onDetach.fire({ tabId: front }, 'canceled_by_user'); await settle(); },
   close: async () => { closed.add(front); await onDetach.fire({ tabId: front }, 'target_closed');
@@ -87,17 +107,124 @@ console.log(JSON.stringify({ ...out, ...log }));
 process.exit(0);
 """
 
+# A stand-in page, small but enough for the real page.js: elements, attributes, boxes and what is on top.
+PAGE = r"""
+let nodes = [], byId = {}, hover = null, active = null;
+function simple(el, part) {
+  let rest = part.trim();
+  const tag = rest.match(/^[a-z*]+/i);
+  if (tag) { if (tag[0] !== '*' && el.localName !== tag[0]) return false; rest = rest.slice(tag[0].length); }
+  while (rest) {
+    let m = rest.match(/^:not\(([^()]*)\)/);
+    if (m) { if (simple(el, m[1])) return false; }
+    else {
+      m = rest.match(/^\[([a-z-]+)(?:="?([^"\]]*)"?)?\]/i);
+      if (!m) throw new Error(`selector ${part}`);
+      if (!el.hasAttribute(m[1]) || (m[2] !== undefined && el.getAttribute(m[1]) !== m[2])) return false;
+    }
+    rest = rest.slice(m[0].length);
+  }
+  return true;
+}
+const under = (node) => node.childNodes.filter((c) => c.nodeType === 1).flatMap((c) => [c, ...under(c)]);
+class Text { constructor(text) { this.nodeType = 3; this.textContent = text; this.childNodes = []; } }
+class Element {
+  constructor(tag, attrs = {}, kids = [], more = {}) {
+    Object.assign(this, { nodeType: 1, localName: tag, attrs, childNodes: [], parentNode: null, shadowRoot: null,
+      style: {}, rect: null, disabled: false, readOnly: false, maxLength: -1 }, more);
+    for (const kid of kids) this.add(typeof kid === 'string' ? new Text(kid) : kid);
+    if (['input', 'textarea', 'select'].includes(tag)) {
+      this.value = more.value ?? '';
+      this.selectionStart = this.selectionEnd = this.value.length;
+    }
+  }
+  add(kid) { kid.parentNode = this; this.childNodes.push(kid); return kid; }
+  getAttribute(name) { return this.attrs[name] ?? null; }
+  hasAttribute(name) { return name in this.attrs; }
+  get name() { return this.attrs.name ?? ''; }
+  get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+  get isContentEditable() { return 'contenteditable' in this.attrs || Boolean(this.parentElement?.isContentEditable); }
+  get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
+  get innerText() { return this.textContent; }
+  matches(selector) { return selector.split(',').some((part) => simple(this, part)); }
+  querySelectorAll(selector) { return under(this).filter((el) => selector === '*' || el.matches(selector)); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  closest(selector) { for (let el = this; el; el = el.parentElement) if (el.matches(selector)) return el; return null; }
+  contains(other) { for (let el = other; el; el = el.parentNode) if (el === this) return true; return false; }
+  get isConnected() { return true; }
+  getRootNode() { return document; }
+  checkVisibility() { return this.style.display !== 'none'; }
+  getClientRects() { return this.rect ? [this.rect] : []; }
+  focus() {}
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+}
+const body = new Element('body');
+const document = {
+  title: 'A page', childNodes: [body],
+  querySelectorAll: (s) => [body, ...under(body)].filter((el) => s === '*' || el.matches(s)),
+  querySelector: (s) => document.querySelectorAll(s)[0] ?? null,
+  getElementById: (id) => byId[id] ?? null,
+  elementFromPoint: (x, y) => document.querySelectorAll('*').filter((el) => el.rect && x >= el.rect.left
+    && x < el.rect.right && y >= el.rect.top && y < el.rect.bottom).pop() ?? body,
+  get activeElement() { return active; },
+};
+const rect = (row) => ({ left: 0, right: 300, top: row * 20, bottom: row * 20 + 18 });
+let row = 0;
+function put(id, el) { byId[id] = el; el.attrs.id = id; el.rect = rect(row++); body.add(el); return el; }
+const E = (tag, attrs, kids, more) => new Element(tag, attrs, kids, more);
+const S = process.env.SECRET || '';
+if (S) {
+  put('notes', E('input', { 'aria-label': 'Notes' }, [], { value: `${S}-input` }));
+  put('empty', E('input', { 'aria-label': 'Empty' }, []));
+  put('secret', E('input', { type: 'password', 'aria-label': 'Password', autocomplete: 'current-password' }, [],
+    { value: `${S}-password` }));
+  put('lines', E('textarea', { 'aria-label': 'Lines' }, [`${S}-default`], { value: `${S}-area` }));
+  put('pick', E('select', { 'aria-label': 'Pick' }, [E('option', {}, [`${S}-option`])], { value: `${S}-option` }));
+  put('rich', E('div', { contenteditable: '', 'aria-label': 'Draft' },
+    [`${S}-draft `, E('a', { href: '#', title: `${S}-linktitle` }, [`${S}-link`])]));
+  byId.rich.childNodes[1].rect = { left: 100, right: 200, top: byId.rich.rect.top, bottom: byId.rich.rect.bottom };
+  put('custom', E('div', { role: 'textbox', 'aria-label': 'Custom' }, [E('span', {}, [`${S}-custom`])]));
+  put('wrap', E('div', { onclick: '', 'aria-describedby': 'lines' },
+    ['Reply', E('div', { contenteditable: '' }, [`${S}-wrapped`]), E('textarea', {}, [`${S}-inwrap`])]));
+  put('pointed', E('button', { 'aria-labelledby': 'lines rich' }, ['Pointed']));
+  put('send', E('input', { type: 'submit', value: 'Send it' }, [], { value: 'Send it' }));
+  put('icon', E('button', {}, [E('svg', {}, [E('title', {}, ['Delete'])]), E('img', { alt: 'bin' }),
+    E('i', { title: 'trash-can' })]));
+  put('frame', E('iframe', { src: 'https://other.example/pay' }, [], { frameId: 'never-connected' }));
+}
+export const run = (code) => new Function('document', 'getComputedStyle', 'innerWidth', 'innerHeight', code)(
+  document, (el) => ({ cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
+  1000, 1000);
+export function mouse({ type, x, y }) {
+  if (type === 'mousePressed') active = document.elementFromPoint(x, y);
+  if (type === 'mouseMoved' && hover) { hover(); hover = null; }
+}
+export function insert(text) { if (active) active.value += text; }
+export function change(what, id, value) {
+  if (what === 'attr') byId[id].attrs.title = value;
+  if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
+  if (what === 'cover') {
+    hover = () => {
+      const cover = body.add(E('div', { role: 'button' }, ['Cover'], { style: { cursor: 'pointer' } }));
+      cover.rect = byId[id].rect;
+    };
+  }
+}
+"""
+
 extension = SCRATCH / "extension"
 shutil.copytree(ROOT / "extension", extension)
 (extension / "package.json").write_text('{"type": "module"}')
 (SCRATCH / "fake.mjs").write_text(FAKE)
+(SCRATCH / "page.mjs").write_text(PAGE)
 
 
-def start(store, *steps):
+def start(store, *steps, secret=""):
     """One browser start: what each step answered, and what the extension did."""
     done = subprocess.run(["node", str(SCRATCH / "fake.mjs"), str(SCRATCH / store), json.dumps(steps)],
                           capture_output=True, text=True, timeout=60, check=False,
-                          env=dict(os.environ, EXTENSION=extension.as_uri()))
+                          env=dict(os.environ, EXTENSION=extension.as_uri(),
+                                   PAGE_FAKE=(SCRATCH / "page.mjs").as_uri(), SECRET=secret))
     if done.returncode or not done.stdout:
         raise RuntimeError(done.stderr[-800:])
     return json.loads(done.stdout.splitlines()[-1])
@@ -145,6 +272,65 @@ r = start("b", ["ask", "list"])
 check("...and it stays off after a restart", r["results"] == ["not_allowed"], r)
 r = start("b", ["click"], ["ask", "list"])
 check("a click after that allows again", r["results"] == ["ON", "ok"], r)
+
+# What the extension reports, from the real page.js on the stand-in page.
+SECRET = "zqxtyped"
+r = start("c", ["click"], ["reply", "list"], secret=SECRET)
+seen = r["results"][1]
+items = {i["label"]: i for i in seen.get("items", [])}
+n = {label: i["n"] for label, i in items.items()}
+check("the stand-in page is listed", {"Notes", "Empty", "Password", "Lines", "Pick", "Draft", "Custom", "Send it"}
+      <= set(items), sorted(items))
+check("every box says only empty or filled",
+      [items[k]["filled"] for k in ("Notes", "Empty", "Password", "Lines", "Pick", "Draft", "Custom")]
+      == [True, False, True, True, True, True, True], items)
+check("a button-type input still reports the words on the button",
+      items["Send it"]["texts"]["value"] == "Send it" and items["Send it"]["input"] == "submit", items["Send it"])
+icon = [i for i in seen["items"] if "Delete" in i["texts"]["inner"]]
+check("names of icons and pictures inside a button count as its texts",
+      len(icon) == 1 and icon[0]["role"] == "button" and {"Delete", "bin", "trash-can"} <= set(icon[0]["texts"]["inner"].split()),
+      icon)
+wrap = [i for i in seen["items"] if i["label"] == "Reply"]
+check("a clickable thing around a draft is named by the page's words only",
+      len(wrap) == 1 and wrap[0]["texts"]["visible"] == "Reply", wrap)
+lost = [f for f in seen["frames"] if not f["read"]]
+check("a frame box with no frame behind it is listed as unreadable",
+      len(lost) == 1 and lost[0]["url"] == "https://other.example/pay" and lost[0]["parent"] == 0, seen["frames"])
+check("...and changes nothing else: the page is listed, nothing refused", seen["ok"] and seen["skipped"] == 0, seen["skipped"])
+check("the read frame reports its title, address and password field",
+      seen["frames"][0] == {"url": "https://example.org/", "title": "A page", "read": True, "parent": None,
+                            "fields": [{"type": "password", "autocomplete": "current-password"}]}, seen["frames"][0])
+
+steps = [["reply", "list"]]
+for label in ("Notes", "Lines", "Password", "Draft", "Reply", "Send it"):
+    steps.append(["reply", "peek", {"n": n[label]}])
+steps += [["reply", "type", {"n": n["Empty"], "text": "hello"}], ["reply", "type", {"n": n["Notes"], "text": "more"}],
+          ["reply", "peek", {"n": n["Empty"]}], ["reply", "click", {"n": n["Send it"]}], ["reply", "list"]]
+r = start("c", *steps, secret=SECRET)
+replies = r["results"]
+check("every list, peek, type and click answered", all(x["ok"] for x in replies),
+      [x.get("code") for x in replies])
+check("typed text never appears in any reply", SECRET not in json.dumps(replies),
+      json.dumps(replies)[max(0, json.dumps(replies).find(SECRET) - 150):][:200])
+check("...including what Zov itself just typed", "hello" not in json.dumps(replies), "")
+check("an empty box reads filled once Zov typed in it", replies[-3]["filled"] is True, replies[-3])
+
+r = start("c", ["reply", "list"], ["page", "attr", "send", "Now with a title"],
+          ["ask", "click", {"n": n["Send it"]}], ["ask", "peek", {"n": n["Send it"]}], secret=SECRET)
+check("a text that changed since list: no click", r["results"][-2:] == ["gone", "gone"] and "mousePressed" not in r["input"], r["results"][-2:])
+r = start("c", ["reply", "list"], ["page", "inner", "icon", "Archive"],
+          ["ask", "click", {"n": icon[0]["n"]}], secret=SECRET)
+check("...an icon's name changing counts too", r["results"][-1] == "gone" and "mousePressed" not in r["input"], r["results"][-1])
+
+r = start("c", ["reply", "list"], ["reply", "peek", {"n": n["Send it"]}], secret=SECRET)
+under = r["results"][-1]["under"]
+check("peek moves the mouse and presses nothing", r["input"] == ["mouseMoved"], r["input"])
+check("...and finds the item itself on top", under["inside"] and under["uncovered"] and under["chain"][0]["item"], under)
+r = start("c", ["reply", "list"], ["page", "cover", "send"], ["reply", "peek", {"n": n["Send it"]}],
+          secret=SECRET)
+under = r["results"][-1]["under"]
+check("peek sees what appears on hover, and its cursor", not under["inside"] and under["chain"][0]["role"] == "button"
+      and under["chain"][0]["cursor"] == "pointer", under)
 
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"{sum(RESULTS)}/{len(RESULTS)} passed")

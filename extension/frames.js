@@ -12,8 +12,8 @@ export async function readFrames(task) {
     try {
       const { frameTree } = await send(task, 'Page.getFrameTree', {}, sessionId);
       const walk = (node, root) => {
-        const { id, parentId } = node.frame;
-        frames.set(id, { id, sessionId, parentId: parentId || null, root });
+        const { id, parentId, url, urlFragment } = node.frame;
+        frames.set(id, { id, sessionId, parentId: parentId || null, root, url: `${url || ''}${urlFragment || ''}` });
         (node.childFrames || []).forEach((child) => walk(child, false));
       };
       walk(frameTree, true);
@@ -32,11 +32,48 @@ export async function world(task, frame) {
 }
 
 export async function inFrame(task, frame, operation) {
+  const asObject = operation === 'collect' || operation === 'frameBoxes';
   const reply = await send(task, 'Runtime.evaluate', { contextId: await world(task, frame),
-    expression: `${AGENT}(null, ${JSON.stringify(operation)})`, returnByValue: operation !== 'collect',
+    expression: `${AGENT}(null, ${JSON.stringify(operation)})`, returnByValue: !asObject,
     objectGroup: 'zov' }, frame.sessionId);
   if (reply.exceptionDetails) throw new Fail('error');
-  return operation === 'collect' ? reply.result.objectId : reply.result.value;
+  return asObject ? reply.result.objectId : reply.result.value;
+}
+
+// The elements of an array held in the page, one remote object each.
+export async function entries(task, sessionId, objectId) {
+  const { result } = await send(task, 'Runtime.getProperties', { objectId, ownProperties: true }, sessionId);
+  return result.filter((entry) => /^\d+$/.test(entry.name)).map((entry) => entry.value.objectId);
+}
+
+// What each frame says it is: address, title, asked-for fields. A frame that can't be read, or a
+// frame box on a page with no frame read behind it, is listed with read: false.
+export async function frameFacts(task, frames) {
+  const facts = [];
+  const index = new Map();
+  const unread = [];
+  for (const frame of frames.values()) {
+    const fact = { url: frame.url.slice(0, 2000), title: '', fields: [], read: true, parent: null };
+    const at = facts.push(fact) - 1;
+    index.set(frame.id, at);
+    try {
+      const { result } = await send(task, 'Runtime.evaluate',
+        { contextId: await world(task, frame), expression: 'document.title', returnByValue: true }, frame.sessionId);
+      fact.title = String(result.value ?? '').slice(0, 500);
+      fact.fields = await inFrame(task, frame, 'fields');
+      for (const objectId of await entries(task, frame.sessionId, await inFrame(task, frame, 'frameBoxes'))) {
+        const { node } = await send(task, 'DOM.describeNode', { objectId }, frame.sessionId);
+        if (frames.has(node.frameId)) continue;
+        const src = node.attributes?.indexOf('src') ?? -1;
+        unread.push({ url: src < 0 ? '' : String(node.attributes[src + 1]).slice(0, 2000), title: '', fields: [],
+          read: false, parent: at });
+      }
+    } catch {
+      fact.read = false;
+    }
+  }
+  for (const frame of frames.values()) facts[index.get(frame.id)].parent = index.get(frame.parentId) ?? null;
+  return { frames: [...facts, ...unread], index };
 }
 
 export async function onElement(task, sessionId, objectId, operation, x, y) {

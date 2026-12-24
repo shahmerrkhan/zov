@@ -8,6 +8,10 @@ export function pageAgent(element, operation, x, y) {
     menuitem: 'menu item', menuitemcheckbox: 'menu item', menuitemradio: 'menu item', option: 'option',
     switch: 'switch', textbox: 'text box', searchbox: 'text box' };
   const TYPED = ['', 'text', 'search', 'email', 'url', 'tel', 'number'];
+  // What these hold is yours, not the page's: it is never among the words reported.
+  const BOXES = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),'
+    + '[role=textbox],[role=searchbox],[role=combobox]';
+  const up = (node) => node.assignedSlot || node.parentNode || node.host;
 
   const editable = (el) => el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable);
   const kind = (el) => (el.getAttribute('type') || '').toLowerCase();
@@ -33,30 +37,103 @@ export function pageAgent(element, operation, x, y) {
     return tag === 'button' || tag === 'summary' ? 'button' : 'clickable';
   }
 
-  function label(el) {
-    const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/)
-      .map((id) => id && el.getRootNode().getElementById?.(id)?.textContent).filter(Boolean).join(' ');
-    let text = clean(el.getAttribute('aria-label')) || clean(by)
-      || clean(el.labels && [...el.labels].map((l) => l.innerText).join(' '))
-      || clean(el.getAttribute('alt')) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('title'));
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const holds = (el) => el.matches(BOXES) || el.isContentEditable;
+
+  // Inside something being written in: every word there may be typed.
+  function typed(el) {
+    for (let node = up(el); node; node = up(node)) {
+      if (node.nodeType === 1 && (node.isContentEditable
+        || ['textbox', 'searchbox'].includes(node.getAttribute('role')))) return true;
+    }
+    return false;
+  }
+
+  // The words in an element, leaving out every box. `drawn` leaves out what the page hides too.
+  function words(el, drawn) {
+    if (holds(el) || typed(el)) return '';
+    if (!el.querySelector(BOXES)) return (drawn ? el.innerText : el.textContent) || '';
+    let out = '';
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) out += node.textContent;
+      if (node.nodeType !== 1) continue;
+      const style = drawn && getComputedStyle(node);
+      if (!style || (style.display !== 'none' && style.visibility !== 'hidden')) out += ` ${words(node, drawn)} `;
+    }
+    return out;
+  }
+
+  const referenced = (el, attribute) => (el.getAttribute(attribute) || '').split(/\s+/)
+    .map((id) => id && el.getRootNode().getElementById?.(id)).filter(Boolean)
+    .map((node) => words(node, false)).join(' ');
+  const labelled = (el) => (el.labels ? [...el.labels].map((l) => words(l, true)).join(' ') : '');
+  const pictured = (el) => (holds(el) ? '' : el.querySelector('img[alt]')?.alt);
+
+  // The name shown for an item, uncut.
+  function name(el) {
+    if (typed(el)) return '';
+    const text = clean(el.getAttribute('aria-label')) || clean(referenced(el, 'aria-labelledby'))
+      || clean(labelled(el)) || clean(el.getAttribute('alt')) || clean(el.getAttribute('placeholder'))
+      || clean(el.getAttribute('title'));
     if (text) return text;
     const what = role(el);
     if (what === 'text box' || what === 'password box' || what === 'dropdown') return clean(el.getAttribute('name'));
     if (el.localName === 'input') return clean(['button', 'submit', 'reset'].includes(kind(el)) ? el.value : el.name);
-    return clean(el.innerText) || clean(el.querySelector('img[alt]')?.alt);
+    return clean(words(el, true)) || clean(pictured(el));
+  }
+
+  // Names of the icons and pictures inside an item.
+  function inner(el) {
+    if (holds(el)) return '';
+    const found = [];
+    for (const root of [el, el.shadowRoot]) {
+      for (const node of root ? everything(root) : []) {
+        if (typed(node)) continue;
+        found.push(node.getAttribute('aria-label'), node.getAttribute('title'),
+          node.localName === 'img' ? node.getAttribute('alt') : '',
+          node.localName === 'title' ? node.textContent : '');
+      }
+    }
+    return [...new Set(found.map(clean).filter(Boolean))].join(' ');
+  }
+
+  // Every text an item carries, kind by kind.
+  function texts(el) {
+    const all = typed(el) ? {} : {
+      label: [el.getAttribute('aria-label'), referenced(el, 'aria-labelledby'), labelled(el),
+        el.getAttribute('placeholder')].join(' '),
+      visible: words(el, true),
+      title: el.getAttribute('title'),
+      // A button-type input's value is the words on the button. No other value is ever read out.
+      value: el.localName === 'input' && ['button', 'submit', 'reset', 'image'].includes(kind(el))
+        ? el.getAttribute('value') : '',
+      alt: el.getAttribute('alt'),
+      name: el.getAttribute('name'),
+      description: `${el.getAttribute('aria-description') || ''} ${referenced(el, 'aria-describedby')}`,
+      inner: inner(el),
+    };
+    return Object.fromEntries(['label', 'visible', 'title', 'value', 'alt', 'name', 'description', 'inner']
+      .map((key) => [key, clean(all[key]).slice(0, 500)]));
   }
 
   const value = (el) => ('value' in el && !editable(el) ? el.value : el.textContent);
 
-  function hits(el, px, py) {
+  // Is it something you write or choose in, so that "empty or filled" means anything?
+  const fillable = (el) => ['text box', 'password box', 'dropdown'].includes(role(el)) || (el.localName === 'input'
+    && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color', 'hidden'].includes(kind(el)));
+
+  function topAt(px, py) {
     let top = document.elementFromPoint(px, py);
     while (top && top.shadowRoot) {
-      const inner = top.shadowRoot.elementFromPoint(px, py);
-      if (!inner || inner === top) break;
-      top = inner;
+      const inside = top.shadowRoot.elementFromPoint(px, py);
+      if (!inside || inside === top) break;
+      top = inside;
     }
-    for (let node = top; node; node = node.assignedSlot || node.parentNode || node.host) {
+    return top;
+  }
+
+  function hits(el, px, py) {
+    for (let node = topAt(px, py); node; node = up(node)) {
       if (node === el) return true;
       if (node.localName === 'label' && node.control === el) return true;
       // Another control sits between the point and the element: a click there would be its click.
@@ -111,9 +188,45 @@ export function pageAgent(element, operation, x, y) {
   }
 
   if (operation === 'describe') {
-    const what = role(element);
-    return { connected: element.isConnected, role: what, label: label(element), point: point(element),
-      filled: what === 'text box' && value(element).trim() !== '' };
+    const whole = name(element);
+    return { connected: element.isConnected, role: role(element), label: whole.slice(0, 80),
+      input: element.localName === 'input' ? kind(element) || 'text' : '', texts: texts(element),
+      full: { label: whole.length, visible: clean(words(element, true)).length }, point: point(element),
+      filled: fillable(element) && value(element).trim() !== '' };
+  }
+
+  // What is on top at a spot, from there up to the item (or to the top of the page).
+  if (operation === 'under') {
+    const chain = [];
+    for (let node = topAt(x, y); node && chain.length < 30; node = up(node)) {
+      if (node.nodeType !== 1) continue;
+      chain.push({ tag: node.localName, role: node.getAttribute('role') || '', href: node.hasAttribute('href'),
+        onclick: node.hasAttribute('onclick'), tabindex: node.hasAttribute('tabindex'),
+        editable: Boolean(node.isContentEditable),
+        control: node.localName === 'label' && Boolean(node.control) && node.control !== element,
+        cursor: getComputedStyle(node).cursor.slice(0, 100), item: node === element });
+      if (node === element) break;
+    }
+    return { inside: chain.some((node) => node.item), chain };
+  }
+
+  // The password and autofill fields the page draws, on screen or not: kind and autofill hint only.
+  if (operation === 'fields') {
+    const found = new Map();
+    for (const el of everything(document)) {
+      if (!el.matches('input,textarea,select') || kind(el) === 'hidden'
+        || !el.checkVisibility({ visibilityProperty: true })) continue;
+      const type = kind(el) === 'password' || masked(el) ? 'password'
+        : el.localName === 'input' ? kind(el) || 'text' : el.localName;
+      const autocomplete = clean(el.getAttribute('autocomplete')).toLowerCase().slice(0, 100);
+      if (type !== 'password' && ['', 'on', 'off'].includes(autocomplete)) continue;
+      found.set(`${type} ${autocomplete}`, { type, autocomplete });
+    }
+    return [...found.values()].slice(0, 200);
+  }
+
+  if (operation === 'frameBoxes') {
+    return [...everything(document)].filter((el) => el.localName === 'iframe' || el.localName === 'frame');
   }
 
   if (operation === 'hits') return hits(element, x, y);

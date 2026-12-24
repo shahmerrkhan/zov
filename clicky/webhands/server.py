@@ -35,7 +35,9 @@ BROWSERS = {"chrome": "Chrome", "opera": "Opera GX"}
 COMMANDS = ("list", "click", "type", "scroll", "open", "end")
 ROLES = frozenset({"link", "button", "text box", "password box", "checkbox", "radio button", "dropdown",
                    "file picker", "tab", "menu item", "option", "switch", "clickable"})
-LINE_LIMIT = 4 * 1024 * 1024
+# The extension reports more than this about each item; the rest is for Zov's own checks only.
+SHOWN = ("n", "role", "label", "filled")
+LINE_LIMIT = 16 * 1024 * 1024  # a big page's list, with every text escaped
 RELAY_PROGRAM = str(Path(__file__).resolve().parent / "host.py")
 BROWSER_PROGRAMS = frozenset({"chrome", "opera"})  # the running program's file name
 MAX_TYPE_CHARS = 2000
@@ -369,7 +371,8 @@ class WebHandsServer:
             logger.warning("webhands: the bubble report failed (%s)", type(exc).__name__)
         answer = {"ok": ok, "text": text}
         if ok and cmd == "list" and isinstance(reply.get("items"), list):
-            answer["items"] = reply["items"]
+            answer["items"] = [{k: item[k] for k in SHOWN if k in item}
+                               for item in reply["items"] if isinstance(item, dict)]
         return answer
 
 

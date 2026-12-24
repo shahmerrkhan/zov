@@ -140,6 +140,19 @@ async def main():
     r, _ = await asyncio.gather(terminal("click", "1"), chrome.answer(ok=False, code=SECRET))
     check("an unknown failure code becomes a plain error", SECRET not in r["text"] and "error" in r["text"], r)
 
+    deep = dict(items[0], texts={"visible": SECRET}, full={"label": 9}, input="", frame=0)
+    frames = [{"url": "https://example.org/" + SECRET, "title": SECRET, "fields": [], "read": True, "parent": None}]
+    r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[deep, "junk"], frames=frames, skipped=0))
+    check("list: the extra facts stay inside Zov", r["ok"] and r["items"] == items and set(r) == {"ok", "text", "items"}, r)
+    try:
+        S.check_command({"cmd": "peek", "args": {"n": 1}})
+        refused = False
+    except S.Refused:
+        refused = True
+    check("peek is Zov's own: not a terminal command", refused and CLI.parse(["peek", "1"]) is None)
+    reply, seen = await asyncio.gather(zov._ask(zov._browsers[0], "peek", {"n": 1}), chrome.answer(ok=True, texts={}))
+    check("...and Zov can send it to the browser", reply["ok"] and seen["cmd"] == "peek" and seen["args"] == {"n": 1}, seen)
+
     for bad in (["type", "1", "a\nb"], ["type", "1", "a\tb"], ["type", "1", "a\u2028b"], ["open", "file:///etc/passwd"],
                 ["open", "javascript:alert(1)"], ["click", "-1"], ["start", "firefox"], ["scroll", "left"]):
         check(f"refused in the terminal: {bad!r}", CLI.parse(bad) is None)

@@ -1,6 +1,6 @@
 // What each command does. Every check comes before the input it guards.
 import { send, sleep, Fail } from './debugger.js';
-import { readFrames, world, inFrame, onElement, origin, uncovered } from './frames.js';
+import { readFrames, inFrame, onElement, entries, frameFacts, origin, uncovered } from './frames.js';
 import { lock, end, current, allowed, front, task } from './task.js';
 
 // Locks onto the tab, and lets go again if the permission was turned off meanwhile.
@@ -26,27 +26,30 @@ async function list() {
   t.items.clear();
   let { frames, skipped } = await readFrames(t);
   const items = [];
+  const facts = await frameFacts(t, frames);
   for (const frame of frames.values()) {
     try {
       const at = await origin(t, frames, frame);
       const array = await inFrame(t, frame, 'collect');
-      const { result } = await send(t, 'Runtime.getProperties', { objectId: array, ownProperties: true }, frame.sessionId);
-      for (const entry of result) {
-        if (!/^\d+$/.test(entry.name)) continue;
-        const { objectId } = entry.value;
+      for (const objectId of await entries(t, frame.sessionId, array)) {
         const seen = await onElement(t, frame.sessionId, objectId, 'describe');
         if (!seen.point || !await uncovered(t, frames, frame, at.x + seen.point.x, at.y + seen.point.y)) continue;
         const n = items.length + 1;
-        t.items.set(n, { frameId: frame.id, sessionId: frame.sessionId, objectId, role: seen.role, label: seen.label });
-        items.push({ n, role: seen.role, label: seen.label, filled: seen.filled });
+        t.items.set(n, { frameId: frame.id, sessionId: frame.sessionId, objectId, role: seen.role, label: seen.label,
+          words: wording(seen) });
+        items.push({ n, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
+          full: seen.full, frame: facts.index.get(frame.id) });
       }
     } catch (failure) {
       if (failure.code !== 'covered') skipped += 1; // a box that is off screen is not "unreadable"
     }
   }
   t.listed = items.length;
-  return { items, skipped };
+  return { items, skipped, frames: facts.frames };
 }
+
+// All that an item said about itself, to tell whether any of it changed.
+const wording = (seen) => JSON.stringify([seen.input, seen.texts, seen.full]);
 
 // Number n, only if it is still the same thing and really on top at the spot we would click.
 async function locate(t, n) {
@@ -58,7 +61,9 @@ async function locate(t, n) {
   } catch {
     throw new Fail('gone');
   }
-  if (!seen.connected || seen.role !== item.role || seen.label !== item.label) throw new Fail('gone');
+  if (!seen.connected || seen.role !== item.role || seen.label !== item.label || wording(seen) !== item.words) {
+    throw new Fail('gone');
+  }
   if (!seen.point) throw new Fail('covered');
   const { frames } = await readFrames(t);
   const frame = frames.get(item.frameId);
@@ -66,20 +71,40 @@ async function locate(t, n) {
   const at = await origin(t, frames, frame);
   const x = at.x + seen.point.x, y = at.y + seen.point.y;
   if (!await uncovered(t, frames, frame, x, y)) throw new Fail('covered');
-  return { item, x, y };
+  return { item, x, y, local: seen.point, frames, frame };
 }
 
-async function press(t, x, y, modifiers = 0) {
+// Mouse input, stopping if the page answers it with a pop-up question.
+async function mouse(t, events) {
   const dialog = new Promise((done) => { t.onDialog = () => done('dialog'); });
-  const clicked = (async () => {
-    await send(t, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await send(t, 'Input.dispatchMouseEvent', { type, x, y, modifiers, button: 'left', clickCount: 1 });
-    }
+  const sent = (async () => {
+    for (const event of events) await send(t, 'Input.dispatchMouseEvent', event);
   })();
-  clicked.catch(() => {});
-  if (await Promise.race([clicked, dialog]) === 'dialog' || t.dialog) throw new Fail('dialog');
+  sent.catch(() => {});
+  if (await Promise.race([sent, dialog]) === 'dialog' || t.dialog) throw new Fail('dialog');
   t.onDialog = null;
+}
+
+const press = (t, x, y, modifiers = 0) => mouse(t, [{ type: 'mouseMoved', x, y, modifiers },
+  ...['mousePressed', 'mouseReleased'].map((type) => ({ type, x, y, modifiers, button: 'left', clickCount: 1 }))]);
+
+// Moves the mouse to number n, lets hover effects happen, then says what is there now. No click.
+async function peek({ n }) {
+  const t = await current();
+  const { item, x, y, local, frames, frame } = await locate(t, n);
+  await mouse(t, [{ type: 'mouseMoved', x, y }]);
+  await sleep(150);
+  let seen;
+  try {
+    seen = await onElement(t, item.sessionId, item.objectId, 'describe');
+  } catch {
+    throw new Fail('gone');
+  }
+  const under = await onElement(t, item.sessionId, item.objectId, 'under', local.x, local.y);
+  under.uncovered = await uncovered(t, frames, frame, x, y);
+  const facts = await frameFacts(t, frames);
+  return { role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
+    full: seen.full, under, frame: facts.index.get(frame.id), frames: facts.frames };
 }
 
 // Clicks, and if the click opens a tab in front of the user, puts their tab straight back. Only a
@@ -204,4 +229,4 @@ async function open({ url }) {
   throw new Fail('load_failed');
 }
 
-export const actions = { list, click, type, scroll, open, end: async () => { await end(); return {}; } };
+export const actions = { list, click, type, scroll, open, end: async () => { await end(); return {}; }, peek };

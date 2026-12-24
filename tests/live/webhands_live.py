@@ -61,6 +61,34 @@ addEventListener('input',e=>say('input',e.target.id,e.target.value,e.isTrusted),
 </script>"""
 
 
+TYPED = "zqxlive"  # stands for what you typed: it must never come back in a reply
+FACTS = """<!doctype html><title>Facts</title><body style="margin:0;font:16px sans-serif">
+<input aria-label=Filled value="zqxlive-input"> <input aria-label=Empty>
+<input type=password aria-label=Secret value="zqxlive-password">
+<textarea aria-label=Area>zqxlive-area</textarea>
+<div contenteditable aria-label=Draft style="border:1px solid;width:300px">zqxlive-draft
+<a href="#" title="zqxlive-title">zqxlive-link</a></div>
+<div onclick="" style="cursor:pointer;width:300px">Reply<div contenteditable>zqxlive-wrapped</div></div>
+<input type=submit value="Send it">
+<button id=icon><svg width=20 height=20><title>Delete</title><rect width=20 height=20></rect></svg></button>
+<button onclick="tagged.title='second'">Retitle</button> <button id=tagged title=first>Tagged</button>
+<button id=shy onmouseenter="cover.style.display='block'">Shy</button>
+<div id=cover role=button style="display:none;position:fixed;inset:0;cursor:pointer"
+  onclick="say('click','cover','',event.isTrusted)">Cover</div>
+<iframe src="http://localhost:%(port)d/card" style="width:300px;height:60px"></iframe>
+<iframe src="http://localhost:%(port)d/card?hidden=1" style="display:none"></iframe>
+<iframe srcdoc="<p>inline</p>" style="width:80px;height:30px"></iframe>
+<iframe sandbox src="/card?boxed=1" style="width:80px;height:30px"></iframe>
+<div style="height:3000px"></div><input autocomplete=one-time-code aria-label=Code>
+<input style="display:none" autocomplete=cc-csc><iframe loading=lazy src="http://localhost:%(port)d/card?lazy=1"></iframe>
+<script>
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'facts',e,d:d||'',v:v??'',t:t??''}));
+addEventListener('click',e=>say('click',e.target.id,'',e.isTrusted),true);
+say('ready');
+</script>"""
+CARD = """<!doctype html><title>Card frame</title><input autocomplete=cc-number aria-label=Card>"""
+
+
 class Pages(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -74,8 +102,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
         body = b""
         if url.path == "/log":
             LOG.append((query["p"], query["e"], query["d"], query["v"], query["t"]))
-        elif url.path in ("/p", "/frame"):
-            page = FRAME if url.path == "/frame" else PAGE
+        elif url.path in ("/p", "/frame", "/facts", "/card"):
+            page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD}[url.path]
             body = (page % {"n": query.get("n", "x"), "port": self.server.server_port}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -267,6 +295,66 @@ def refusals(run, page):
               code == 1 and "no longer there" in out and not seen(page, "click", "press", mark, 0.5), out)
 
 
+def facts(run, zov, loop):
+    """What the extension reports about a page, read straight from its replies."""
+    replies = []
+
+    def ask(cmd, args=None):
+        reply = asyncio.run_coroutine_threadsafe(zov._ask(zov._browsers[0], cmd, args or {}), loop).result(60)
+        replies.append(reply)
+        return reply
+
+    mark = len(LOG)
+    run.say("open", f"http://127.0.0.1:{run.port}/facts")
+    seen("facts", "ready", since=mark, wait=10)
+    time.sleep(1.0)
+    reply = ask("list")
+    items = {i["label"]: i for i in reply.get("items", [])}
+    run.check("facts: boxes say only empty or filled", [items.get(k, {}).get("filled") for k in
+              ("Filled", "Empty", "Secret", "Area", "Draft")] == [True, False, True, True, True], items.keys())
+    run.check("facts: a button-type input reports its words",
+              items.get("Send it", {}).get("texts", {}).get("value") == "Send it", items.get("Send it"))
+    icon = [i for i in reply.get("items", []) if i["texts"]["inner"] == "Delete"]
+    run.check("facts: an icon's name inside a button is reported", len(icon) == 1 and icon[0]["role"] == "button", icon)
+    frames = reply.get("frames", [])
+    run.check("facts: ordinary frames are all read", len(frames) == 6 and all(f["read"] for f in frames),
+              [(f["url"][-20:], f["read"]) for f in frames])
+    fields = sorted({(f["type"], f["autocomplete"]) for frame in frames for f in frame["fields"]})
+    run.check("facts: password, card and code fields, scrolled away and in other frames too",
+              fields == [("password", ""), ("text", "cc-number"), ("text", "one-time-code")], fields)
+    run.check("facts: titles of the frames", {"Facts", "Card frame"} <= {f["title"] for f in frames}, frames)
+
+    under = ask("peek", {"n": items.get("Reply", {}).get("n", 999)})
+    run.check("peek: the item is on top, with its cursor", under.get("ok") and under["under"]["inside"]
+              and under["under"]["chain"][-1]["cursor"] == "pointer" and under["full"]["label"] == 5, under.get("under"))
+    mark = len(LOG)
+    under = ask("peek", {"n": items.get("Shy", {}).get("n", 999)})
+    top = under.get("under", {}).get("chain", [{}])[0]
+    run.check("peek: sees a cover that appears on hover", under.get("ok") and not under["under"]["inside"]
+              and top.get("role") == "button" and top.get("cursor") == "pointer", under)
+    run.check("peek: clicks nothing", not seen("facts", "click", since=mark, wait=0.5), LOG[mark:])
+
+    mark = len(LOG)  # the cover stays up: a fresh copy of the page
+    run.say("open", f"http://127.0.0.1:{run.port}/facts")
+    seen("facts", "ready", since=mark, wait=10)
+    time.sleep(1.0)
+    reply = ask("list")
+    items = {i["label"]: i for i in reply.get("items", [])}
+    typed = ask("type", {"n": items.get("Empty", {}).get("n", 999), "text": TYPED + "-new"})
+    run.check("facts: Zov typed in the empty box", typed.get("ok"), typed)
+    ask("list")
+    run.check("facts: typed text never comes back", len(replies) >= 6 and TYPED not in json.dumps(replies),
+              [r.get("code") for r in replies])
+    items = {i["label"]: i for i in replies[-1].get("items", [])}
+    run.check("facts: ...and the box now reads filled", items.get("Empty", {}).get("filled") is True, items.get("Empty"))
+    run.say("click", str(items.get("Retitle", {}).get("n", 999)))
+    mark = len(LOG)
+    code, out = run.say("click", str(items.get("first", {}).get("n", 999)))
+    run.check("a text changed since list: no click", code == 1 and "no longer there" in out
+              and not seen("facts", "click", "tagged", mark, 0.5), out)
+    run.say("end")
+
+
 def browser_restart(run, name, env, zov):
     """Allow once, close the browser, start it again on the same profile: still allowed, no click."""
     keep = Path(tempfile.mkdtemp(prefix="zov-webhands-kept-"))
@@ -352,6 +440,7 @@ def browser_run(name, desk, port):
         press_allow(browser, env)
         run.check("the shortcut allows, and the bubble says so",
                   REPORTS and "Browser allowed" in REPORTS[-1][0], REPORTS[-1:])
+        facts(run, zov, loop)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):
