@@ -91,11 +91,11 @@ check("7. Esc during a background try stops it for good: nothing typed, never tr
       ops == [] and logged("delivery try 1: final (esc)") and len(logged("delivery try")) == 1 and sm.background_count() == 0, logged("delivery try"))
 
 # ---- 8. the tray switch off: no acting in the background either
-sm.set_act_on(False)
+sm.act_on = False
 start(F.CheckResult(F.OPEN, why="wrong page"), GO)
 until(lambda: logged("delivery try 1"))
 check("8. with acting switched off a background try opens nothing", opened == [] and pressed == [] and logged("delivery try 1: retry"), (opened, pressed, logged("delivery try"), logged("background:")))
-sm.cancel_background(); sm.set_act_on(True); run_for(0.1)
+sm.cancel_background(); sm.act_on = True; run_for(0.1)
 
 # ---- a try that breaks is a failed try, not a stuck task
 def boom(k): raise RuntimeError("broken")

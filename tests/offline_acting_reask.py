@@ -157,6 +157,7 @@ def press_answer(button, safe=True, does="opens the reply box"):
 
 loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
 ov = Overlay(); sm = st.CompanionStateMachine(ov); b = ov._bubble
+sm.act_on = True  # off for good in Zov; this suite tests the code until it is deleted
 ov.show_cursor_at = lambda x, y: None; ov.fly_cursor_to = lambda x, y: None
 sm._typer = Typer(); sm._gemini = Gem()
 explains = []
@@ -267,10 +268,10 @@ sm.escape_pressed(); finish(task)
 check("7. Esc while the re-ask waits → the late answer never presses or types", pressed == [] and ops == [], (pressed, ops))
 
 # ============ 8. acting switched off: a NEED_BUTTONS answer never re-asks
-check("8. the switch exists", hasattr(sm, "set_act_on")); sm.set_act_on(False)
+sm.act_on = False
 reset(need_buttons, compose_when_listed, wins=(INBOX,))
 send()
 check("8. acting off: no re-ask, nothing pressed", len(calls) == 1 and pressed == [] and calls[0]["acting"] is None, calls)
-sm.set_act_on(True)
+sm.act_on = True
 
 print(f"{sum(PASS)}/{len(PASS)} passed")

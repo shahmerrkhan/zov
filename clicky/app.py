@@ -125,8 +125,6 @@ def main() -> int:
     tray.restart_requested.connect(restart.request)
     tray.quit_requested.connect(state_machine.user_quit)
     tray.quit_requested.connect(app.quit)
-    tray.set_acting_state(state_machine.act_on)
-    tray.acting_toggled.connect(state_machine.set_act_on)
     state_machine.background_changed.connect(tray.set_background_count)
     tray.cancel_background_requested.connect(state_machine.cancel_background)
     state_machine.background_changed.connect(lambda _count: tray.set_background_tasks(state_machine.background_lines()))

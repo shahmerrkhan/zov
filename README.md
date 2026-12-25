@@ -34,7 +34,7 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 ### Write: messy thoughts in, a finished message out
 
 - Dump what you mean, typed or spoken. Zov writes a ready-to-send message (through the same providers as Vision, screenshot included), shows it in the bubble and **types it into the window you were in**: email fields, chat boxes, documents.
-- It can **open the right place first**, such as Gmail's compose page, a new Google Doc, or the Compose or Reply button in an open app. **You press Send yourself. Zov never does.**
+- Open the place first and click into the box: Zov doesn't open apps or press buttons on your desktop. **You press Send yourself. Zov never does.**
 - Follow-ups like "make it shorter" rewrite only the text Zov typed, never yours.
 - **Long drafts finish in the background**, so you can keep working. Zov puts the draft in once you pause.
 
@@ -129,7 +129,7 @@ Optional extras: [Claude Code](https://docs.anthropic.com/en/docs/claude-code) f
 make run                 # or: make dev, for debug logs and the browser-extension commands
 ```
 
-Zov appears in the system tray. Press **Ctrl+Alt+Space** to ask something. The tray menu has the voice switch, the **Open apps and press buttons (Write)** switch, **Clear memory**, background tasks, **Restart** and **Quit**.
+Zov appears in the system tray. Press **Ctrl+Alt+Space** to ask something. The tray menu has the voice switch, **Clear memory**, background tasks, **Restart** and **Quit**.
 
 To add it to your app menu and start it at login:
 

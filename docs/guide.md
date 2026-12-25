@@ -126,17 +126,9 @@ Dump messy thoughts, typed or spoken, and get a ready-to-send message, shown in 
 
 Chrome and Opera don't let accessibility insert text, so drafts are pasted there. Nothing has to be set up for that. Optionally, starting them with `--force-renderer-accessibility=form-controls` lets Zov also *read* their text boxes, which a follow-up rewrite ("make it shorter") needs.
 
-### Opening the right place first
+### Getting to the right place
 
-With the tray switch **Open apps and press buttons (Write)** on (the default), Zov gets the place ready before it types. Say "write me a gmail to sam about the meeting" while you're on another site: it opens Gmail's compose page, fills To, Subject and the body, and tells you it's ready. **You press Send yourself. Zov never does.**
-
-- **How it gets there**, cheapest first: a link from a fixed table in the code (Gmail and Outlook compose, Google Docs/Sheets/Forms/Calendar/Keep, WhatsApp, Telegram, Slack, Discord, GitHub, Notion; opened with `LINK_BROWSER_COMMAND`, else your default browser) → an open window or an installed app from your app menu → pressing one button through accessibility ("Compose", "Reply") → for apps that show accessibility nothing (Slack, Discord and other Electron apps), one click on a button Gemini sees on the screenshot. Nothing Gemini writes is ever opened: it can only pick from the lists Zov gives it.
-- **What it never does**: press or click Send, Post, Publish, Share, Delete, Buy, Pay, Confirm, Submit, Accept, Install, Sign in or anything like them, in any language (`clicky/acting/forbidden_words.txt`); press Enter or Ctrl+Enter; type a password. A button is pressed only when the word list allows it **and** Gemini calls it safe. Before a click on a spot of the screenshot, that spot is looked at a second time (through accessibility, or a close-up read by Gemini again), and both looks must agree. Some apps have extra never-press words (`clicky/acting/services.py`; on GitHub: Comment, Merge, Create, Commit…).
-- **Limits**: 8 steps, 60 seconds and 2 new windows or tabs per task. **Esc** stops everything at once; your own typing or clicking doesn't.
-- **Sign-in, captcha or payment page**: Zov stops and asks you to deal with it, then reply "done".
-- **Waiting for pages**: Zov waits until the browser window shows the page and its text boxes are listed, instead of a fixed pause. A window counts as a browser by a list of known browsers, then by name, and for anything else by one quick yes/no question to the fast model (asked once per app).
-- **No browser setup is needed**: no extension, no debugging port, no special launcher.
-- If anything fails or isn't certain, nothing is clicked: the bubble shows the draft, copies it and says what happened.
+Zov doesn't open apps, switch windows or press buttons on your desktop. Open the place you want to write in and click into the box first. If Zov can't tell where the draft goes, nothing is typed: the bubble shows the draft, copies it and says why. **You press Send yourself. Zov never does.**
 
 ### Drafts in the background
 
@@ -146,15 +138,15 @@ A Write request that takes long finishes in the background, so you get your hand
 
 - At once, when you ask for a long job in your own words ("write a **very long** email to Sam about…", "…**in the background**", "**take your time**").
 - By itself, when it is still running **30 seconds** after you sent it and is less than 60% done. A request that is 60% done or more stays in front; if it is still not typing at **90 seconds**, it goes to the background anyway. Typing that has started always finishes in front. Both clocks stand still while Zov waits for you (to click a box, for your name, or for the reminder below).
-- How far a request is comes from a short list of steps (write the draft, check where it goes, open or press something, type), each weighted by how long it usually takes (`clicky/progress.py`). The where-to-type reply may add a hint about the steps still to come; that only changes the percent, never what Zov does. The percent is not shown.
-- Nothing starts over at the handoff: a draft the model is still writing carries on as the same request, a where-to-type check in flight is cancelled and never used, and a step that is opening or pressing something finishes first.
+- How far a request is comes from a short list of steps (write the draft, check where it goes, type), each weighted by how long it usually takes (`clicky/progress.py`). The where-to-type reply may add a hint about the steps still to come; that only changes the percent, never what Zov does. The percent is not shown.
+- Nothing starts over at the handoff: a draft the model is still writing carries on as the same request, and a where-to-type check in flight is cancelled and never used.
 
 **How the draft is put in**
 
 - The bubble says "This is taking a while, so I'll finish it in the background. Keep working; I'll put it in once you pause." When the draft is ready it is shown in the bubble.
-- A try only starts once you have left the keyboard and mouse alone for 3 seconds and no question is running. Each try looks at the screen again: the window (same window, same app), its boxes, a fresh screenshot, the where-to-type check and the safety rules. With the tray switch on, a try may also open a page, switch windows, press Compose or Reply, or click a button it sees on the screenshot, through the same guard and limits as in front (8 steps and 60 seconds per try). Focus goes back to the window you were in after every try. **It never presses Send or Enter.**
+- A try only starts once you have left the keyboard and mouse alone for 3 seconds and no question is running. Each try looks at the screen again: the window (same window, same app), its boxes, a fresh screenshot, the where-to-type check and the safety rules. Focus goes back to the window you were in after every try. **It never presses Send or Enter.**
 - **10 tries** over about 5 minutes (5, 10, 15, 20, 30, 40, 50, 60 and 70 seconds apart). A failed try is one where no box was found, the model said "stop", or the window was closed or hidden. Waiting for your pause and Gemini giving no answer don't count as tries.
-- A safety rule that refuses (the box already has text, a button on the never-press list) ends the task at once and says why. It is not tried again.
+- A safety rule that refuses (the box already has text) ends the task at once and says why. It is not tried again.
 - After the 10th failed try, or 10 minutes after the draft was ready, the bubble comes back and says it couldn't get your draft in, with the last reason. The draft stays in the bubble and is copied to your clipboard. Nothing is spoken for failed tries.
 - If the draft can't be written, it is asked again up to 5 times (5, 10, 20, 30 and 60 seconds apart). If all fail, the bubble says the draft couldn't be written.
 - Two background drafts never go into the same box, and a draft is never typed twice. Text already in the box is never overwritten.

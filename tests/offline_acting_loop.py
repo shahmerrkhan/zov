@@ -160,6 +160,7 @@ def press_answer(button, safe=True, does="opens the reply box"):
 
 loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
 ov = Overlay(); sm = st.CompanionStateMachine(ov); b = ov._bubble
+sm.act_on = True  # off for good in Zov; this suite tests the code until it is deleted
 ov.show_cursor_at = lambda x, y: None; ov.fly_cursor_to = lambda x, y: None
 sm._typer = Typer(); sm._gemini = Gem()
 explains = []
@@ -336,13 +337,14 @@ check("13. a password box in the page Clicky opened → Clicky asks (never types
 sm.escape_pressed(); finish(task)
 
 # ============ 14. the tray switch off: nothing acts
-sm.set_act_on(False)
+sm.act_on = False
 reset(open_answer(LINK_GMAIL), wins=(INSTA,))
 SCRIPT["answers"] = [lambda k: F.CheckResult(F.OPEN, open_option=O.OpenOption("L1", O.LINK, "x", ref=L.LINKS[0]))]
 send()
 check("14. switch off: the check gets no places and no tag", calls[0]["acting"] is None and calls[0]["tag"] is None, calls[0])
 check("14. switch off: even an 'open' answer opens and types nothing", opened == [] and ops == [] and grabs == [], (opened, ops))
-sm.set_act_on(True)
+check("14. switch off: the draft is shown and copied instead", len(clipboard) == 1 and clipboard[0] in b.text(), (clipboard, b.text()))
+sm.act_on = True
 
 # ============ 15. at most 2 new windows or tabs
 DOC = WN.WindowInfo(66, 998, "Opera", "Untitled document - Google Docs", 0, 0, 1, 1)

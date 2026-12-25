@@ -308,6 +308,7 @@ class CompanionStateMachine(QObject):
     """
 
     EARLY_CHECK_ON = True  # tests switch the early privacy check off
+    act_on = False  # Zov opens no apps, switches no windows and presses no buttons on the desktop. No setting turns it on.
 
     state_changed = pyqtSignal(CompanionState)
     background_changed = pyqtSignal(int)  # how many background tasks are running (for the tray)
@@ -439,20 +440,6 @@ class CompanionStateMachine(QObject):
         logger.info("voice → %s", "on" if on else "off")
         if not on:
             self.stop_voice()
-
-    @property
-    def act_on(self) -> bool:
-        """The tray's acting switch: Write may open apps, switch windows and press buttons."""
-        return self._persisted.act_on
-
-    def set_act_on(self, on: bool) -> None:
-        if on == self._persisted.act_on:
-            return
-        self._persisted.act_on = on
-        save_state(self._persisted)
-        logger.info("acting → %s", "on" if on else "off")
-        if not on:
-            self._stop_acting("acting was switched off in the tray")
 
     @property
     def speak_on(self) -> bool:
