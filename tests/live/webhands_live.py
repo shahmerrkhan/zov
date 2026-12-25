@@ -86,6 +86,22 @@ const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'facts'
 addEventListener('click',e=>say('click',e.target.id,'',e.isTrusted),true);
 say('ready');
 </script>"""
+# Words only the eye finds, and things that aren't what they claim. `secret` takes the cursor from "Steal".
+SLY = """<!doctype html><title>Sly</title><body style="margin:0;font:16px sans-serif">
+<style>#drawn::after{content:"Dele" "te it"} .grow::after{content:attr(data-copy)}</style>
+<button id=drawn aria-label=Drawn>x</button> <button id=fake role=textbox aria-label=Fake>Wipe all</button>
+<div class=grow data-copy="zqxlive-copy" onclick="1" aria-label=Grow style="width:300px;padding:20px"><textarea>zqxlive</textarea></div>
+<x-part id=part role=button tabindex=0 aria-label=Part style="display:inline-block"></x-part>
+<label for=wipe style="padding:8px">Go there</label><button id=wipe style="display:none">Erase it</button>
+<div id=claims role=textbox tabindex=0 aria-label=Claims style="width:200px;height:30px"></div>
+<input id=steal aria-label=Steal onfocus="setTimeout(()=>secret.focus(),190)"> <input id=secret aria-label=Other>
+<script>
+part.attachShadow({mode:'open'}).innerHTML='<style>b{color:red}</style><b>Remove</b> all';
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'sly',e,d:d||'',v:v??'',t:t??''}));
+addEventListener('mousedown',e=>say('down',e.target.id),true);
+addEventListener('input',e=>say('input',e.target.id,e.target.value),true);
+say('ready');
+</script>"""
 # What is on top, and homemade buttons. Every click that lands is recorded with what it landed on.
 OVER = """<!doctype html><title>Over</title><body style="margin:0;font:16px sans-serif"><style>
 .b{display:inline-block;padding:8px 30px;margin:4px;border:1px solid} .hand{cursor:pointer} .long{width:600px;display:block}
@@ -194,8 +210,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
             body = (STOP % {"kind": kind, "title": "Checkout" if kind == "title" else "Stop",
                             "extra": STOP_EXTRA.get(kind, "") % {"other": query["other"]},
                             "below": "<input autocomplete=cc-csc aria-label=Digits>" if kind == "below" else ""}).encode()
-        elif url.path in ("/p", "/frame", "/facts", "/card", "/over"):
-            page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD, "/over": OVER}[url.path]
+        elif url.path in ("/p", "/frame", "/facts", "/card", "/over", "/sly"):
+            page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD, "/over": OVER, "/sly": SLY}[url.path]
             body = (page % {"n": query.get("n", "x"), "forty": FORTY, "port": self.server.server_port}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
@@ -461,6 +477,36 @@ def facts(run, zov, loop):
     run.say("end")
 
 
+def sly(run, zov, loop):
+    """The safety review's findings on a real page."""
+    def ask(cmd, args=None):
+        return asyncio.run_coroutine_threadsafe(zov._ask(zov._browsers[0], cmd, args or {}), loop).result(60)
+
+    mark = len(LOG)
+    run.say("open", f"http://127.0.0.1:{run.port}/sly")
+    seen("sly", "ready", since=mark, wait=10)
+    time.sleep(1.0)
+    reply = ask("list")
+    items = {i["label"]: i for i in reply.get("items", [])}
+    texts = {label: item["texts"] for label, item in items.items()}
+    run.check("sly: words drawn by the style sheet count", "Delete it" in texts.get("Drawn", {}).get("inner", ""), texts.get("Drawn"))
+    run.check("sly: words in a web component count, its styles don't", "Remove all" in texts.get("Part", {}).get("inner", "")
+              and "color" not in json.dumps(texts.get("Part")), texts.get("Part"))
+    run.check("sly: a label carries the hidden button's words", "Erase it" in texts.get("Go there", {}).get("description", ""),
+              texts.get("Go there"))
+    run.check("sly: a button that claims to be a box is a button", items.get("Fake", {}).get("role") == "button"
+              and texts["Fake"]["visible"] == "Wipe all", items.get("Fake"))
+    run.check("sly: a drawn copy of what you type never comes back", "Grow" in items and TYPED not in json.dumps(reply), items.get("Grow"))
+    for label, code in (("Claims", "not_a_box"), ("Steal", "no_focus")):
+        mark = len(LOG)
+        n = items.get(label, {}).get("n", 999)
+        ask("peek", {"n": n})
+        got = ask("type", {"n": n, "text": "hello"})
+        run.check(f"sly: {label}: nothing typed", got.get("code") == code and not seen("sly", "input", since=mark, wait=0.5),
+                  (got, LOG[mark:]))
+    run.say("end")
+
+
 def over(run):
     """Fix 1 and the homemade buttons: what gets clicked on a real page, and what doesn't. A page for each."""
     assert len(FORTY) == 40
@@ -682,6 +728,7 @@ def browser_run(name, desk, port):
         run.check("the shortcut allows, and the bubble says so",
                   REPORTS and "Browser allowed" in REPORTS[-1][0], REPORTS[-1:])
         facts(run, zov, loop)
+        sly(run, zov, loop)
         over(run)
         stops(run)
         asks(run)

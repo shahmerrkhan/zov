@@ -279,6 +279,15 @@ def check_open(url: str, request: str, local_http: bool = False) -> None:
         raise Refused("not_in_request")
 
 
+# A web address written without https or www: "example.org/x". Many programs turn one into a link.
+_BARE_LINK = re.compile(r"(?<![\w@-])(?:[\w-]+\.)+[^\W\d_]{2,}(?![\w@])(?:[/?#]\S*)?")
+
+
+def _bare_links(text: str) -> set[str]:
+    found = {link.rstrip(_EDGES_END).casefold() for link in _BARE_LINK.findall("".join(as_read(text)[-1:]))}
+    return found | {re.split(r"[/?#]", link)[0] for link in found}
+
+
 def check_text(text: str, request: str) -> None:
     """Typed text may hold an email address, phone number or link only if the user's request holds it.
     (What the box already held isn't asked for: it never leaves the browser.)"""
@@ -286,7 +295,7 @@ def check_text(text: str, request: str) -> None:
 
     if not request:
         raise Refused("no_request")
-    if made_up_contacts([text], [request]):
+    if made_up_contacts(as_read(text), [request]) or _bare_links(text) - _bare_links(request):
         raise Refused("made_up")
 
 

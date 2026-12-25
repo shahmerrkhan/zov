@@ -113,6 +113,19 @@ export async function origin(task, frames, frame) {
   return { x: base.x + x1, y: base.y + y1 };
 }
 
+// Is the cursor in this element, and in its frame, all the way up? Typed text goes where the cursor is.
+export async function hasCursor(task, frames, { sessionId, objectId }, frame) {
+  if (!await onElement(task, sessionId, objectId, 'focused')) return false;
+  for (let child = frame; child.parentId || child.sessionId !== ''; ) {
+    const { parent, backendNodeId } = await owner(task, frames, child);
+    const { object } = await send(task, 'DOM.resolveNode',
+      { backendNodeId, executionContextId: await world(task, parent), objectGroup: 'zov' }, parent.sessionId);
+    if (!await onElement(task, parent.sessionId, object.objectId, 'focused')) return false;
+    child = parent;
+  }
+  return true;
+}
+
 // Is this spot of the tab's view really showing this frame, all the way up?
 export async function uncovered(task, frames, frame, x, y) {
   for (let child = frame; child.parentId || child.sessionId !== ''; ) {

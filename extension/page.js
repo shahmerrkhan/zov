@@ -347,10 +347,21 @@ export function pageAgent(element, operation, x, y) {
     return target === '_blank' || ![...document.querySelectorAll('iframe,frame')].some((f) => f.name === target);
   }
 
+  // Is the cursor in this very thing, here in its frame? For a writing area also in its own text, but not in
+  // a box of its own that sits inside.
+  if (operation === 'focused') {
+    let at = document.activeElement;
+    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    // The box itself (it may have become a password box meanwhile), or the frame box around it.
+    if (!element.matches('iframe,frame') && role(element) !== 'text box') return false;
+    return at === element || Boolean(at && element.isContentEditable && element.contains(at)
+      && at.isContentEditable && !at.matches('input,textarea,select,button,iframe'));
+  }
+
   if (operation === 'box') {
     // Email and number boxes don't say where the cursor is, so only an empty one is safe to type in.
     const cursor = !element.matches('input') || element.selectionStart !== null || element.value === '';
-    return { usable: !element.readOnly && !element.disabled, cursor, value: value(element),
+    return { usable: (element.matches('input,textarea') || element.isContentEditable) && !element.readOnly && !element.disabled, cursor, value: value(element),
       max: element.maxLength > 0 ? element.maxLength : null };
   }
 

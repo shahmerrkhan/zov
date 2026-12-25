@@ -92,7 +92,7 @@ async function ask(cmd, args = {}) {
 const steps = {
   ask,
   reply: async (cmd, args = {}) => { await ask(cmd, args); return replies.find((r) => r.id === number); },
-  page: async (change, id, value) => { world.change(change, id, value); },
+  page: async (...change) => { world.change(...change); },
   click: async () => { await onClicked.fire({ id: front }); await settle(); return log.badge; },
   cancel: async () => { await onDetach.fire({ tabId: front }, 'canceled_by_user'); await settle(); },
   close: async () => { closed.add(front); await onDetach.fire({ tabId: front }, 'target_closed');
@@ -114,7 +114,7 @@ process.exit(0);
 
 # A stand-in page, small but enough for the real page.js: elements, attributes, boxes and what is on top.
 PAGE = r"""
-let nodes = [], byId = {}, hover = null, active = null;
+let nodes = [], byId = {}, hover = null, active = null, steal = null;
 function simple(el, part) {
   let rest = part.trim();
   const tag = rest.match(/^[a-z*]+/i);
@@ -228,11 +228,11 @@ export const run = (code) => new Function('location', 'document', 'getComputedSt
   location, document, (el, side) => (side ? { content: el[side.slice(2)] ?? 'none' } : { cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
   1000, 1000);
 export function mouse({ type, x, y }) {
-  if (type === 'mousePressed') active = document.elementFromPoint(x, y);
+  if (type === 'mousePressed') { active = document.elementFromPoint(x, y); steal?.(); }
   if (type === 'mouseMoved' && hover) { hover(); hover = null; }
 }
 export function insert(text) { if (active) active.value += text; }
-export function change(what, id, value) {
+export function change(what, id, value, type) {
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
   if (what === 'address') location.href = value;
@@ -240,6 +240,7 @@ export function change(what, id, value) {
   if (what === 'text') byId[id].childNodes[0].textContent = value;
   if (what === 'hide') byId[id].style.display = 'none';
   if (what === 'coverNow') body.add(E('div', { role: 'button' }, ['Cover'])).rect = byId[id].rect;
+  if (what === 'steal') steal = () => setTimeout(() => { active = byId[id]; if (type) byId[id].attrs.type = type; }, value);
   if (what === 'cover') {
     hover = () => {
       const cover = body.add(E('div', { role: 'button' }, ['Cover'], { style: { cursor: 'pointer' } }));
@@ -407,6 +408,19 @@ send, empty = {"n": n["Send it"]}, {"n": n["Empty"], "text": "x"}
 
 def pressed(r):
     return "mousePressed" in r["input"] or "Input.insertText" in r["input"]
+
+
+for wait in (60, 200):
+    r = start("c", ["reply", "list"], ["ask", "peek", empty], ["page", "steal", "secret", wait], ["ask", "type", empty], secret=SECRET)
+    check(f"the page moves the cursor to a password box {wait} ms after the click: nothing typed",
+          r["results"][-1] == "no_focus" and "Input.insertText" not in r["input"], (r["results"], r["input"]))
+r = start("c", ["reply", "list"], ["ask", "peek", empty], ["page", "steal", "empty", 200, "password"], ["ask", "type", empty], secret=SECRET)
+check("the box turns into a password box after the click: nothing typed",
+      r["results"][-1] == "no_focus" and "Input.insertText" not in r["input"], (r["results"], r["input"]))
+fake = {"n": n["Custom"], "text": "x"}
+r = start("c", ["reply", "list"], ["ask", "peek", fake], ["ask", "type", fake], secret=SECRET)
+check("something that only claims to be a box: nothing typed, not even clicked",
+      r["results"][-1] == "not_a_box" and not pressed(r), (r["results"], r["input"]))
 
 
 def together(cases):

@@ -623,10 +623,13 @@ async def no_made_up(zov, chrome):
     reached, r = await types("ann@example.org", request="write to ann@example.org")
     check("a contact only in the command's own request field: refused", not reached, r)
     await confirm("tell ann@example.org or 0300 123 4567 about https://example.org/x and https://example.org/")
-    for text in ("ann@example.org", "Call 0300 123 4567", "see https://example.org/x.", "just words", "at 5 pm on 2026-12-24"):
+    for text in ("ann@example.org", "Call 0300 123 4567", "see https://example.org/x.", "just words", "at 5 pm on 2026-12-24",
+                 "example.org", "example.org/x", "e.g. 3.50 at 5 p.m.", "wait...what", "No.4 is v1.2"):
         reached, r = await types(text)
         check(f"typed: {text!r}", reached and r["ok"], r)
-    for text in ("bob@example.org", "Call 0300 999 4567", "see https://evil.example/x", "ann@example.org and bob@example.org"):
+    for text in ("bob@example.org", "Call 0300 999 4567", "see https://evil.example/x", "ann@example.org and bob@example.org",
+                 "evil.example", "go to evil.example/reset?x=1.", "bob [at] evil.example", "Example.org.evil.example", ".evil.example/x",
+                 "evil.example-"):
         reached, r = await types(text)
         check(f"not typed: {text!r}", not reached and "isn't in your request" in r["text"], r)
     check("...and the refusal repeats none of it", "bob@" not in LOG.getvalue() and "evil" not in LOG.getvalue())
@@ -844,8 +847,9 @@ async def away(zov, chrome):
     zov_without = S.WebHandsServer(SCRATCH / "x.sock", lambda *_: None)
     check("no way to tell: counts as away", zov_without._away() is True)
 
-    from clicky.input import idle
     from Xlib import display
+
+    from clicky.input import idle
     screen = display.Display()  # kept open: a test screen starts over each time its last program leaves
     kept_idle, kept_lock, kept_login = idle.idle_seconds, idle.screen_locked, idle._login_session
     for seconds, locked, expected in ((0.0, False, False), (59.9, False, False), (60.0, False, True), (None, False, True),

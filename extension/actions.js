@@ -1,6 +1,6 @@
 // What each command does. Every check comes before the input it guards.
 import { send, sleep, Fail } from './debugger.js';
-import { readFrames, inFrame, onElement, entries, frameFacts, origin, uncovered } from './frames.js';
+import { readFrames, inFrame, onElement, entries, frameFacts, hasCursor, origin, uncovered } from './frames.js';
 import { lock, end, current, allowed, front, task } from './task.js';
 
 // Locks onto the tab, and lets go again if the permission was turned off meanwhile.
@@ -198,7 +198,7 @@ const plain = (s) => s.replace(/\u00a0/g, ' ').replace(/\n+$/, '');
 // Adds text after what the box holds. If that can't be done without wiping, nothing is typed.
 async function type({ n, text }) {
   const t = await current();
-  const { item, x, y } = looked(t, n);
+  const { item, x, y, frames, frame } = looked(t, n);
   if (item.role === 'password box') throw new Fail('password');
   if (item.role !== 'text box') throw new Fail('not_a_box');
   const ask = (operation) => onElement(t, item.sessionId, item.objectId, operation);
@@ -216,6 +216,8 @@ async function type({ n, text }) {
   await sleep(80); // a page that selects everything on focus does it about now
   if (where === 'moved' && !await ask('atEnd')) throw new Fail('cannot_append');
   if ((await ask('box')).value !== old) throw new Fail('cannot_append');
+  // The very last thing: the page may have moved the cursor meanwhile, to a password box for example.
+  if (!await hasCursor(t, frames, item, frame)) throw new Fail('no_focus');
   await send(t, 'Input.insertText', { text: gap + text }, item.sessionId);
   await sleep(150);
   if (plain((await ask('box')).value) !== plain(old + gap + text)) throw new Fail('changed_box');
