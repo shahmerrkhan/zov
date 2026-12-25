@@ -270,12 +270,9 @@ for f in sorted(root.rglob("*.py")):
             monitors_grab.append(name)
 check("static scan: no module outside clicky/privacy/ imports mss (monitors.py the one named exception; screen/capture.py holds the raw grab)",
       not bad_imports, bad_imports)
-check("static scan: nothing outside clicky/privacy/ calls or imports the raw grab (hands/desktop.py included)", not bad_calls, bad_calls)
+check("static scan: nothing outside clicky/privacy/ calls or imports the raw grab", not bad_calls, bad_calls)
 cap_src = (root / "screen/capture.py").read_text()
 check("static scan: the old unmasked capture_all_screens / capture_region are gone",
       "def capture_all_screens" not in cap_src and "def capture_region" not in cap_src)
 check("static scan: screen/monitors.py never grabs or reads pixels", not monitors_grab, monitors_grab)
-check("static scan: hands/desktop.py has no grab of its own", "mss" not in (root / "hands/desktop.py").read_text()
-      and "def grab" not in (root / "hands/desktop.py").read_text())
-
 print(f"{sum(PASS)}/{len(PASS)} passed")

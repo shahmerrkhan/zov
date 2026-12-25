@@ -9,6 +9,11 @@ from pathlib import Path
 ROOT = Path(sys.argv[1])
 for name in ("actor", "apps", "buttons", "links", "options", "services"):
     check(f"clicky/acting/{name}.py is gone", not (ROOT / "clicky" / "acting" / f"{name}.py").exists())
+for name in ("api", "desktop", "tools"):
+    check(f"clicky/hands/{name}.py is gone", not (ROOT / "clicky" / "hands" / f"{name}.py").exists())
+from clicky.acting import guard, windows
+check("the guard holds key and text rules only", not any(hasattr(guard, x) for x in ("AgentTask", "ACT_KINDS", "ExpectedWindow", "action_refusal")))
+check("the window code reads and never switches", not any(hasattr(windows, x) for x in ("activate", "_request_activation")))
 for name in ("act_on", "set_act_on", "_begin_acting", "_act_step", "_page_needs_you", "_acting_context", "_stop_acting"):
     check(f"the state machine has no {name}", not hasattr(sm, name))
 for name in ("ACTING_PROMPT", "POINT_PROMPT", "NEED_BUTTONS", "service_note"):

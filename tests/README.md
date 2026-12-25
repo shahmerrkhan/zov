@@ -58,8 +58,7 @@ profile, xed, zenity, xfce4-terminal) in a temp HOME. Needs Xephyr, xfwm4 and th
 `make test` never runs them.
 
 ```bash
-CLICKY_LIVE=1 tests/live/run_live.sh                                  # xephyr_hands
-CLICKY_LIVE=1 CLICKY_SUITES=xephyr_own_pixels tests/live/run_live.sh  # needs the privacy code
+CLICKY_LIVE=1 tests/live/run_live.sh              # xephyr_own_pixels
 python tests/live/xephyr_desk.py --sweep          # list processes a crashed run left (--yes ends them)
 ```
 

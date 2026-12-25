@@ -1,7 +1,6 @@
-"""Numbers drawn on the screenshot (plan-hands D5): one badge per element, centred on it.
+"""Numbers drawn on the screenshot: one badge per element, centred on it.
 
-The brain points at an element by the number it sees here; only numbers drawn in the last
-observation are accepted (api.py). Pure drawing: no X11, no screen grab.
+Pure drawing: no X11, no screen grab.
 """
 
 from __future__ import annotations

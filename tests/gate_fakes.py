@@ -13,9 +13,6 @@ def install(st):
         return PC.TargetCheck("clear", "", True)
 
     st.check_target = clear_target
-    # no real window titles in the fake prompts; a suite's own fake list (set before or after) is kept
-    if getattr(st.windows.list_windows, "__module__", "") == "clicky.acting.windows":
-        st.windows.list_windows = lambda limit=20: []
     return clear_target
 
 

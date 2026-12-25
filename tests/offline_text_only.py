@@ -248,7 +248,6 @@ app = QApplication([])
 import functools
 from clicky import state as st
 import gate_fakes; gate_fakes.install(st)  # B3: the working window checked clear (fake)
-st.windows.list_windows = lambda limit=20: []  # B3: no real window titles in the fake prompts (and a steady prompt size)
 st.CompanionStateMachine._warm_up = lambda self: None  # no network here
 from clicky.config import settings
 from clicky.llm.gemini import GeminiReply

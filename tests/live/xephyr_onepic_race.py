@@ -286,7 +286,7 @@ def probe_main(repo):
 def main():
     sys.path.insert(0, str(HERE))
     import xephyr_desk as X
-    from xephyr_hands import IDLE_NEEDED_S, IDLE_WAIT_MAX_S, idle_s
+    from xephyr_desk import IDLE_NEEDED_S, IDLE_WAIT_MAX_S, idle_s
 
     repo = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parents[1]
     why = X.display_in_use(X.DISPLAY_NUM, probe=X._xdpyinfo_answers)

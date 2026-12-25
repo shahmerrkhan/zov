@@ -1,24 +1,19 @@
-"""Windows, through Xlib only: list them, read one again, switch to one.
+"""Windows, through Xlib only, read and never changed: one window again, and the whole tree.
 
-Clicky's own windows are never listed. Titles are screen text: untrusted, used only
-to recognise a window (and shown to Gemini marked as untrusted).
+Titles are screen text: untrusted, used only to recognise a window.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 from dataclasses import dataclass
 
 from ..writing.target import WritingTarget
 
 logger = logging.getLogger(__name__)
 
-WINDOW_LIMIT = 20  # windows offered to the check
 STICKY = -1  # a window shown on every workspace (_NET_WM_DESKTOP 0xFFFFFFFF)
 _ALL_DESKTOPS = 0xFFFFFFFF
-ACTIVATE_WAIT_S = 2.0
 
 
 @dataclass(frozen=True)
@@ -57,54 +52,6 @@ def _read(disp, window_id: int) -> WindowInfo | None:
     hidden = states is not None and disp.intern_atom("_NET_WM_STATE_HIDDEN") in list(states.value)
     return WindowInfo(window_id, pid, str(wm_class[1]), title, -origin.x, -origin.y,
                       int(geometry.width), int(geometry.height), workspace, hidden)
-
-
-def _normal(disp, window_id: int) -> bool:
-    """A normal app window (not a dock, panel, desktop, menu or a window kept off the taskbar)."""
-    from Xlib import X
-
-    window = disp.create_resource_object("window", window_id)
-    kinds = window.get_full_property(disp.intern_atom("_NET_WM_WINDOW_TYPE"), X.AnyPropertyType)
-    normal = disp.intern_atom("_NET_WM_WINDOW_TYPE_NORMAL")
-    if kinds is not None and len(kinds.value) and normal not in list(kinds.value):
-        return False
-    states = window.get_full_property(disp.intern_atom("_NET_WM_STATE"), X.AnyPropertyType)
-    skip = disp.intern_atom("_NET_WM_STATE_SKIP_TASKBAR")
-    return not (states is not None and skip in list(states.value))
-
-
-def list_windows(limit: int = WINDOW_LIMIT) -> list[WindowInfo]:
-    """App windows, the one on top first. Never Clicky's own."""
-    try:
-        from Xlib import X, display
-
-        disp = display.Display()
-        try:
-            root = disp.screen().root
-            prop = root.get_full_property(disp.intern_atom("_NET_CLIENT_LIST_STACKING"), X.AnyPropertyType)
-            if prop is None:
-                prop = root.get_full_property(disp.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
-            ids = list(reversed(list(prop.value))) if prop is not None else []
-            found: list[WindowInfo] = []
-            for window_id in ids:
-                try:
-                    if not _normal(disp, int(window_id)):
-                        continue
-                    info = _read(disp, int(window_id))
-                except Exception:  # noqa: BLE001 - a window that just closed
-                    logger.debug("window %s closed while listing", window_id)
-                    continue
-                if info is None or info.pid == os.getpid():
-                    continue
-                found.append(info)
-                if len(found) >= limit:
-                    break
-            return found
-        finally:
-            disp.close()
-    except Exception:
-        logger.warning("couldn't list windows", exc_info=True)
-        return []
 
 
 def window_info(window_id: int) -> WindowInfo | None:
@@ -255,27 +202,6 @@ def x_tree(disp=None) -> tuple[XWindow, ...] | None:
         return None
 
 
-def frame_box(window_id: int) -> tuple[int, int, int, int] | None:
-    """The window's whole frame on the root (title bar included): its area grown by _NET_FRAME_EXTENTS.
-    None when it can't be read."""
-    try:
-        from Xlib import X, display
-
-        disp = display.Display()
-        try:
-            window = disp.create_resource_object("window", window_id)
-            info = _read(disp, window_id)
-            ext = window.get_full_property(disp.intern_atom("_NET_FRAME_EXTENTS"), X.AnyPropertyType)
-            if info is None or ext is None or len(ext.value) < 4:
-                return None
-            left, right, top, bottom = (int(v) for v in ext.value[:4])
-            return (info.x - left, info.y - top, info.width + left + right, info.height + top + bottom)
-        finally:
-            disp.close()
-    except Exception:  # noqa: BLE001 - no X11 or the window is gone
-        return None
-
-
 def compositor_owner(disp=None) -> int | None:
     """The window owning _NET_WM_CM_S<screen> (a compositor is running), or None. Raises when it
     can't be read: the caller treats that as doubt."""
@@ -292,25 +218,6 @@ def compositor_owner(disp=None) -> int | None:
             disp.close()
 
 
-def workspaces() -> tuple[int | None, int]:
-    """(the current workspace, 0-based, or None; how many there are, 0 when unreadable). Read only."""
-    try:
-        from Xlib import X, display
-
-        disp = display.Display()
-        try:
-            root = disp.screen().root
-            count = root.get_full_property(disp.intern_atom("_NET_NUMBER_OF_DESKTOPS"), X.AnyPropertyType)
-            current = root.get_full_property(disp.intern_atom("_NET_CURRENT_DESKTOP"), X.AnyPropertyType)
-            n = int(count.value[0]) if count is not None and len(count.value) else 0
-            now = int(current.value[0]) if current is not None and len(current.value) else None
-            return (now if now is not None and 0 <= now < n else None), n
-        finally:
-            disp.close()
-    except Exception:  # noqa: BLE001 - no X11: nothing to read
-        return None, 0
-
-
 def active_window_id() -> int | None:
     try:
         from Xlib import X, display
@@ -323,39 +230,3 @@ def active_window_id() -> int | None:
             disp.close()
     except Exception:  # noqa: BLE001 - no X11: no active window
         return None
-
-
-def _request_activation(window_id: int) -> None:
-    """Ask the window manager to bring that window to the front (_NET_ACTIVE_WINDOW, as a pager does)."""
-    from Xlib import X, display, protocol
-
-    disp = display.Display()
-    try:
-        root = disp.screen().root
-        event = protocol.event.ClientMessage(
-            window=disp.create_resource_object("window", window_id),
-            client_type=disp.intern_atom("_NET_ACTIVE_WINDOW"),
-            data=(32, [2, X.CurrentTime, 0, 0, 0]),
-        )
-        root.send_event(event, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
-        disp.sync()
-    finally:
-        disp.close()
-
-
-async def activate(window_id: int, wait_s: float = ACTIVATE_WAIT_S) -> bool:
-    """Switch to that window; True once it is the active one."""
-    if active_window_id() == window_id:
-        return True
-    try:
-        _request_activation(window_id)
-    except Exception:
-        logger.warning("couldn't ask for window %s", window_id, exc_info=True)
-        return False
-    loop = asyncio.get_running_loop()
-    end = loop.time() + wait_s
-    while loop.time() < end:
-        if active_window_id() == window_id:
-            return True
-        await asyncio.sleep(0.05)
-    return False

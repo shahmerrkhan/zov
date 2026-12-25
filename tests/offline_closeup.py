@@ -164,9 +164,7 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 from clicky import state as ST
 import gate_fakes; gate_fakes.install(ST)  # B3: the working window checked clear (fake)
-from clicky.acting import windows as WN
 from clicky.ui.overlay import Overlay
-WN.list_windows = lambda limit=20: []
 sm = ST.CompanionStateMachine(Overlay())
 check("the backup click gets Clicky's close-up look", F._closeup is not None and F._closeup.__self__ is sm)
 

@@ -646,6 +646,22 @@ class Desk:
         return False
 
 
+# ---------------------------------------------------------------- your keyboard and mouse (read only)
+IDLE_NEEDED_S = 10  # a live run starts only once you have been still this long
+IDLE_WAIT_MAX_S = 300
+_idle_display = None
+
+
+def idle_s():
+    global _idle_display
+    from Xlib import display
+    from Xlib.ext import screensaver  # noqa: F401
+
+    if _idle_display is None:
+        _idle_display = display.Display()
+    return _idle_display.screen().root.screensaver_query_info().idle / 1000.0
+
+
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 

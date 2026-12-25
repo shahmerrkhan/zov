@@ -641,7 +641,6 @@ PLANTED = ["My Bank", CARD, IBAN, "Card number", "Enter your password", "Online 
 def leaked(calls=None): return [p for p in PLANTED if any(p in t for t in wire(calls))]
 def unchecked(): return [(c.path, c.kind) for c in TR.unchecked()]
 def wgem(): return WIRE_GEM
-ST.windows.list_windows = lambda limit=20: [WN.WindowInfo(66, 6666, "Firefox", PRIVATE_TITLE, 0, 0, 800, 600)]
 planted_boxes = [hns["field"]("0:1", "Card number", text=f"{CARD} Enter your password"),
                  hns["field"]("0:2", "editor", multi=True, focused=True, text=f"ref {IBAN} and {KEYS[0]}")]
 hns["REQ"] = f"note that card {CARD} and {IBAN} were used"
@@ -764,30 +763,6 @@ imgs = images_of(TR.calls)
 check("leak test (images): Write close-up: the ringed close-up went; the private strip in it is ≤ 8 per channel",
       len(imgs) == 1 and DESK7.dark_in(imgs[0], CBOX7) and no_private_colour(imgs[0]) and labels_clean(TR.calls), len(imgs))
 check("leak test (images): no image call skipped the seal check", not unchecked(), unchecked())
-# Act's observe (not sent yet; H9 will send it): its screenshot is a gate image cut from the masked look,
-# with the gate's number badges on it; the private window is black there
-from clicky.hands import desktop as HD
-from clicky.screen.monitors import MonitorInfo as MI7
-NOTES_W7 = WN.WindowInfo(51, 5151, "Mousepad", "notes.txt - Mousepad", *NOTES_BOX7)
-EL7 = [{"id": "0:0", "role": "entry", "name": "Card number", "kind": "box", "focused": True, "x": 100, "y": 100, "w": 300, "h": 40},
-       {"id": "0:1", "role": "push button", "name": "Save", "kind": "control", "focused": False, "x": 100, "y": 600, "w": 120, "h": 40}]
-async def atspi7(cmd, pid, *a, **k):
-    return {"ok": True, "complete": True, "pid": 5151, "window": NOTES_W7.title, "frame": list(NOTES_BOX7), "elements": EL7}
-saved7 = (HD.workspaces, HD.list_windows, HD.win.active_window_id, HD.win.window_info, HD.win.frame_box, HD.atspi, HD._monitor_for, HD.look_screen)
-HD.workspaces, HD.list_windows = lambda: (0, 1), lambda: (HD.window_ref(NOTES_W7),)
-HD.win.active_window_id, HD.win.window_info, HD.win.frame_box = lambda: 51, lambda wid: NOTES_W7 if wid == 51 else None, lambda wid: NOTES_BOX7
-HD.atspi, HD._monitor_for = atspi7, lambda point: MI7(1, *MON7)
-HD.look_screen = lambda src: PC.look(DESK7.sources())
-obs7 = asyncio.run(HD.Desktop().observe()); asyncio.set_event_loop(HB.loop)
-(HD.workspaces, HD.list_windows, HD.win.active_window_id, HD.win.window_info, HD.win.frame_box, HD.atspi, HD._monitor_for,
- HD.look_screen) = saved7
-shot7 = obs7.marked_screenshot
-img7 = Image.open(__import__("io").BytesIO(bytes(shot7))).convert("RGB") if shot7 else Image.new("RGB", (1600, 900), (255, 255, 255))
-check("leak test (Act observe): the screenshot is a gate image (ClearedImage), cut from the masked look", type(shot7) is G.ClearedImage, type(shot7))
-check("leak test (Act observe): the private window is ≤ 8 per channel in it", DESK7.dark_in(img7, MON7) and no_private_colour(img7))
-check("leak test (Act observe): its marks are the gate's number badges, one per element (drawn on the clear window)",
-      [e.number for e in obs7.elements] == [1, 2] and not DESK7.shows(img7, MON7, (100 + 120 // 2, 600 + 40 // 2), 50)
-      and DESK7.shows(img7, MON7, (700, 700), 50), [e.number for e in obs7.elements])
 undo7()
 ST.cleared_screens, ST.cleared_region, ST.cleared_closeup = real_cs, real_cr, real_cc
 check("leak test: no transport call in the whole leak test skipped the provider's seal check", not unchecked(), unchecked())
@@ -795,7 +770,6 @@ HB.sm._new_spoken_answer = real_spoken
 HB.sm._gemini, HB.sm._router, HB.sm._web_search, hns["Router"] = SAVED_CLIENTS
 HB.sm._persisted.agent_mode = "writing"; hns["REQ"] = REQ_SAVED
 HB.sm._memory.clear(); vars(HB.sm._memory).update(MEM_SAVED)  # the chat memory as the sections below expect it
-import gate_fakes; ST.windows.list_windows = lambda limit=20: []
 
 # =================================================================================================
 # B3R R2: the gate can't be talked round

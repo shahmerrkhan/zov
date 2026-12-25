@@ -68,8 +68,7 @@ PRESSABLE_ROLES = {
     "icon", "image map", "switch",
 }
 PRESS_ACTIONS = ("press", "click", "activate", "jump", "open", "toggle", "select")
-# `elements` (the hands' observation, plan-hands H2). A copy lives in clicky/hands/desktop.py (this
-# program can't import Clicky's code; a test keeps the two the same).
+# `elements`: the controls and boxes of a window, for the privacy check.
 ELEMENT_LIMIT = 80  # numbered elements per observation (S10)
 ELEMENT_SCAN_LIMIT = 800  # objects looked at for them
 ELEMENT_WALK_LIMIT_S = 2.5

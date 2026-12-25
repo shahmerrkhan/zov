@@ -2,7 +2,7 @@
 # By hand only: the live Xephyr suite. It starts a second X desktop (Xephyr on :7, inside a holder window
 # that never takes focus) with scratch apps, and is never run by run_all.sh or make test.
 # CLICKY_LIVE=1 is required. CLICKY_REPO / CLICKY_PY / CLICKY_STATE as in ../run_all.sh.
-# CLICKY_SUITES: which live suites (default: xephyr_hands; xephyr_own_pixels needs the privacy code).
+# CLICKY_SUITES: which live suites (default: xephyr_own_pixels).
 cd "$(dirname "$0")"
 if [ "$CLICKY_LIVE" != 1 ]; then
   echo "The live suite starts Xephyr on :7 with scratch apps. To run it on purpose: CLICKY_LIVE=1 $0"
@@ -30,7 +30,7 @@ finish() {
 trap finish EXIT
 trap 'FAILED=1; exit 130' INT TERM
 echo "Starting the live suite on :7 (refused if :7 is in use; never --replace). Your keys never reach :7."
-for t in ${CLICKY_SUITES:-xephyr_hands}; do
+for t in ${CLICKY_SUITES:-xephyr_own_pixels}; do
   out=$("$PY" $t.py "$P" "$S" 2>&1)
   res=$(echo "$out" | grep -E '^[0-9]+/[0-9]+ passed')
   printf "%-18s %s\n" "$t" "${res:-CRASHED}"

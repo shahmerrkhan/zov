@@ -50,7 +50,6 @@ check("accents and case don't matter (ENVOYER, envoyér, Wyslij)",
       W.forbidden_hits("ENVOYER") and W.forbidden_hits("envoyér") and W.forbidden_hits("Wyslij"))
 check("scripts without spaces match inside longer text (今すぐ送信する, 전체답장)",
       W.forbidden_hits("今すぐ送信する") and W.forbidden_hits("전체 답장하기"))
-check("an unreadable list counts as forbidden", G.forbidden_hits is W.forbidden_hits)
 real_file = W.FORBIDDEN_FILE
 W.load.cache_clear(); W.FORBIDDEN_FILE = W.HERE / "no-such-file.txt"
 check("missing list → every button refused", W.forbidden_hits("Reply") != [])
