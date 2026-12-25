@@ -160,6 +160,7 @@ class Element {
   getRootNode() { return document; }
   checkVisibility() { return this.style.display !== 'none'; }
   getClientRects() { return this.rect ? [this.rect] : []; }
+  getBoundingClientRect() { const r = this.rect; return { width: r ? r.right - r.left : 0, height: r ? r.bottom - r.top : 0 }; }
   focus() {}
   setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
 }
@@ -208,6 +209,7 @@ export function insert(text) { if (active) active.value += text; }
 export function change(what, id, value) {
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
+  if (what === 'hide') byId[id].style.display = 'none';
   if (what === 'coverNow') body.add(E('div', { role: 'button' }, ['Cover'])).rect = byId[id].rect;
   if (what === 'cover') {
     hover = () => {
@@ -307,10 +309,14 @@ check("a clickable thing around a draft is named by the page's words only",
       len(wrap) == 1 and wrap[0]["texts"]["visible"] == "Reply", wrap)
 lost = [f for f in seen["frames"] if not f["read"]]
 check("a frame box with no frame behind it is listed as unreadable",
-      len(lost) == 1 and lost[0]["url"] == "https://other.example/pay" and lost[0]["parent"] == 0, seen["frames"])
+      len(lost) == 1 and lost[0]["url"] == "https://other.example/pay" and lost[0]["parent"] == 0
+      and lost[0]["shown"] is True, seen["frames"])
+r = start("c", ["page", "hide", "frame"], ["reply", "list"], secret=SECRET)
+check("...and says so when the page doesn't show that box",
+      [f["shown"] for f in r["results"][-1]["frames"]] == [True, False], r["results"][-1]["frames"])
 check("...and changes nothing else: the page is listed, nothing refused", seen["ok"] and seen["skipped"] == 0, seen["skipped"])
 check("the read frame reports its title, address and password field",
-      seen["frames"][0] == {"url": "https://example.org/", "title": "A page", "read": True, "parent": None,
+      seen["frames"][0] == {"url": "https://example.org/", "title": "A page", "read": True, "shown": True, "parent": None,
                             "fields": [{"type": "password", "autocomplete": "current-password"}]}, seen["frames"][0])
 
 steps = [["reply", "list"]]

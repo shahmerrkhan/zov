@@ -56,6 +56,10 @@ FAILURES = {
     "no_list": "Nothing is listed yet, so nothing was done. Run list first.",
     "page_changed": "The page changed since the list, so nothing was done. Run list again.",
     "unnamed": "Number {n} has no name Zov can read, so it wasn't pressed.",
+    "stop_page": "This looks like a sign-in, password, payment or captcha page, so Zov did nothing. This part is yours.",
+    "stop_hidden": "A hidden part of this page looks like sign-in, payment or a captcha, so Zov did nothing.",
+    "stop_item": "Number {n} is about signing in, a password, payment or a captcha, so Zov left it to you.",
+    "unchecked": "Zov couldn't check the page around number {n}, so nothing was done.",
     "look_only": "Number {n} isn't clearly a button, so Zov only looks at it. Nothing was clicked.",
     "changed": "Something about number {n} changed just before the click, so nothing was done. Run list again.",
     "no_tab": "There is no browser tab in front to use, so nothing was done.",
@@ -375,6 +379,7 @@ class WebHandsServer:
         look = await self._ask(browser, "peek", {"n": args["n"]})
         if not look.get("ok"):
             return look
+        checks.check_page(look)
         checks.check_on_top(look)
         checks.check_kind(look)
         return await self._ask(browser, cmd, args)

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import itertools
 import unicodedata
+from urllib.parse import unquote, urlsplit
+
+from ..acting import words
 
 # What a person can read or hear on an item. Its HTML name and its description are not here: the first
 # is never shown, the second doesn't say what the item is.
@@ -94,3 +97,66 @@ def check_kind(look: dict) -> None:
             or not all(type(length) is int and length <= LABEL_MAX for length in lengths)
             or not any(c.isalnum() for c in words)):
         raise Refused("look_only")
+
+
+# Fields only you fill in: the browsers' own names for them (the HTML standard's autofill values).
+PRIVATE_FIELDS = frozenset({"current-password", "new-password", "one-time-code"})
+
+
+def _address_words(url: object) -> str:
+    """The part of an address that names the page: its path, and a "#/..." route some sites use instead."""
+    try:
+        parts = urlsplit(url if isinstance(url, str) else "")
+    except ValueError:
+        raise Refused("unchecked") from None
+    if parts.scheme not in ("http", "https", "file"):
+        return ""
+    route = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
+    return unquote(f"{parts.path} {route}")
+
+
+def _private_field(field: object) -> bool:
+    if not isinstance(field, dict):
+        raise Refused("unchecked")
+    hints = str(field.get("autocomplete") or "").lower().split()
+    return field.get("type") == "password" or any(h in PRIVATE_FIELDS or h.startswith("cc-") for h in hints)
+
+
+def _holders(frames: list[dict], at: object) -> list[dict]:
+    """The frame numbered `at` and every frame around it, up to the page. Raises Refused if that can't be told."""
+    found: list[int] = []
+    while at is not None:
+        if type(at) is not int or not 0 <= at < len(frames) or at in found:
+            raise Refused("unchecked")
+        found.append(at)
+        at = frames[at].get("parent")
+    return [frames[i] for i in found]
+
+
+def check_page(look: dict) -> None:
+    """Sign-in, password, payment and captcha pages are yours. Every frame of the page counts, read this
+    moment: its title, its address and the fields it shows, on screen or not; then the item itself."""
+    frames = look.get("frames")
+    if not isinstance(frames, list) or not all(isinstance(f, dict) for f in frames) \
+            or not words.load(words.BLOCKED_PAGE_FILE):
+        raise Refused("unchecked")
+    around = _holders(frames, look.get("frame"))
+    if not around or around[-1] is not frames[0] or not all(f.get("read") is True for f in around):
+        raise Refused("unchecked")
+    hidden_hit = False
+    for i, frame in enumerate(frames):
+        hidden = any(f.get("shown") is False for f in _holders(frames, i))
+        if words.blocked_page_hits(str(frame.get("title") or ""), _address_words(frame.get("url"))):
+            if not hidden:
+                raise Refused("stop_page")
+            hidden_hit = True
+        fields = frame.get("fields")
+        if not isinstance(fields, list):
+            raise Refused("unchecked")
+        if any(_private_field(field) for field in fields) and not hidden:
+            raise Refused("stop_page")
+    if hidden_hit:
+        raise Refused("stop_hidden")
+    texts = look.get("texts") if isinstance(look.get("texts"), dict) else {}
+    if words.blocked_page_hits(str(look.get("label") or ""), *(str(text or "") for text in texts.values())):
+        raise Refused("stop_item")

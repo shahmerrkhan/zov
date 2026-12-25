@@ -35,7 +35,7 @@ PAGE = """<!doctype html><title>%(n)s</title><body style="margin:0;font:16px san
 line two</textarea>
 <div id=rich contenteditable aria-label=Rich style="border:1px solid;width:200px">rich <b>bold</b></div>
 <input id=mail type=email aria-label=Mail value="a@b.co">
-<input id=secret type=password aria-label=Secret> <select aria-label=Pick><option>one</option></select>
+<select aria-label=Pick><option>one</option></select>
 <input type=file aria-label=Upload> <button id=vanish onclick="this.remove()">Vanish</button>
 <a id=newlink href="/p?n=popped" target=_blank>New tab link</a>
 <button id=popper onclick="window.open('/p?n=popped2')">Script popup</button>
@@ -71,7 +71,6 @@ FACTS = """<!doctype html><title>Facts</title><body style="margin:0;font:16px sa
 <div onclick="" style="cursor:pointer;width:300px">Reply<div contenteditable>zqxlive-wrapped</div></div>
 <input type=submit value="Send it">
 <button id=icon><svg width=20 height=20><title>Delete</title><rect width=20 height=20></rect></svg></button>
-<button onclick="tagged.title='second'">Retitle</button> <button id=tagged title=first>Tagged</button>
 <button id=shy onmouseenter="cover.style.display='block'">Shy</button>
 <div id=cover role=button style="display:none;position:fixed;inset:0;cursor:pointer"
   onclick="say('click','cover','',event.isTrusted)">Cover</div>
@@ -101,6 +100,7 @@ OVER = """<!doctype html><title>Over</title><body style="margin:0;font:16px sans
 <div id=box contenteditable aria-label=Message style="border:1px solid;width:300px;height:40px;position:relative"
  onmouseenter="inner.style.display='block'"><div id=inner role=button contenteditable=false
  style="display:none;position:absolute;inset:0;background:#ddd">Homemade send</div></div>
+<button id=retitle onclick="tagged.title='second'">Retitle</button> <button id=tagged title=first>Tagged</button>
 <div id=pop1 class=pop>Plain cover</div><div id=pop2 class="pop hand" role=button>Pop button</div><script>
 const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'over',e,d:d||'',v:v??'',t:t??''}));
 addEventListener('click',e=>say('click',e.target.closest('[id]')?.id,'',e.isTrusted),true);
@@ -108,6 +108,20 @@ addEventListener('mousedown',e=>say('down',e.target.closest('[id]')?.id),true);
 addEventListener('input',e=>say('input',e.target.id),true);
 say('ready');
 </script>"""
+# A page to leave alone, one reason at a time.
+STOP = """<!doctype html><title>%(title)s</title><body style="margin:0;font:16px sans-serif">
+<button id=go>Go on</button> <input id=words aria-label=Words> %(extra)s<div style="height:3000px"></div>%(below)s<script>
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'stop',e,d:d||'',v:v??'',t:t??''}));
+addEventListener('mousedown',e=>say('down',e.target.id),true);
+addEventListener('input',e=>say('input',e.target.id),true);
+if('%(kind)s'=='later')setInterval(async()=>{if((await(await fetch('/later')).text())=='1'&&document.title!='Checkout')
+{document.title='Checkout';say('turned')}},200);
+say('ready');
+</script>"""
+STOP_EXTRA = {"card": "<input autocomplete=cc-number aria-label=Number>", "password": "<input type=password aria-label=Secret>",
+              "captcha": "<iframe src='%(other)s/recaptcha/box' style='width:200px;height:60px'></iframe>",
+              "hidden": "<iframe src='%(other)s/checkout' style='display:none'></iframe>"}
+LATER = threading.Event()
 FORTY = "a homemade button of forty characters ab"
 CARD = """<!doctype html><title>Card frame</title><input autocomplete=cc-number aria-label=Card>"""
 
@@ -125,6 +139,15 @@ class Pages(http.server.BaseHTTPRequestHandler):
         body = b""
         if url.path == "/log":
             LOG.append((query["p"], query["e"], query["d"], query["v"], query["t"]))
+        elif url.path == "/later":
+            body = b"1" if LATER.is_set() else b"0"
+        elif url.path in ("/recaptcha/box", "/checkout"):
+            body = b"<!doctype html><title>x</title><p>box</p>"
+        elif url.path == "/stop":
+            kind = query["k"]
+            body = (STOP % {"kind": kind, "title": "Checkout" if kind == "title" else "Stop",
+                            "extra": STOP_EXTRA.get(kind, "") % {"other": query["other"]},
+                            "below": "<input autocomplete=cc-csc aria-label=Digits>" if kind == "below" else ""}).encode()
         elif url.path in ("/p", "/frame", "/facts", "/card", "/over"):
             page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD, "/over": OVER}[url.path]
             body = (page % {"n": query.get("n", "x"), "forty": FORTY, "port": self.server.server_port}).encode()
@@ -283,9 +306,8 @@ def refused(run, what):
 def refusals(run, page):
     code, numbers, out = run.listed()
     mark = len(LOG)
-    for label, word in (("Secret", "password"), ("Press me", "isn't a box")):
-        code, out = run.say("type", str(numbers.get(label, 999)), "x")
-        run.check("refused: typing in a password box or a button", code == 1 and word in out, out)
+    code, out = run.say("type", str(numbers.get("Press me", 999)), "x")
+    run.check("refused: typing in a button", code == 1 and "isn't a box" in out, out)
     for label, word in (("Pick", "dropdown"), ("Upload", "file picker")):
         code, out = run.say("click", str(numbers.get(label, 999)))
         run.check("refused: dropdown and file picker", code == 1 and word in out, out)
@@ -373,11 +395,10 @@ def facts(run, zov, loop):
               [r.get("code") for r in replies])
     items = {i["label"]: i for i in replies[-1].get("items", [])}
     run.check("facts: ...and the box now reads filled", items.get("Empty", {}).get("filled") is True, items.get("Empty"))
-    run.say("click", str(items.get("Retitle", {}).get("n", 999)))
     mark = len(LOG)
-    code, out = run.say("click", str(items.get("first", {}).get("n", 999)))
-    run.check("a text changed since list: no click", code == 1 and "no longer there" in out
-              and not seen("facts", "click", "tagged", mark, 0.5), out)
+    code, out = run.say("click", str(items.get("Send it", {}).get("n", 999)))
+    run.check("facts: a page with password and card boxes gets no click", code == 1 and "This part is yours" in out
+              and not seen("facts", "click", since=mark, wait=0.5), out)
     run.say("end")
 
 
@@ -404,6 +425,43 @@ def over(run):
         else:
             got = seen("over", "click", ident, mark)
             run.check(f"over: {ident}: clicked", code == 0 and got and got[4] == "true", out)
+    mark = len(LOG)
+    run.say("open", f"http://127.0.0.1:{run.port}/over")
+    seen("over", "ready", since=mark, wait=10)
+    _, numbers, _ = run.listed()
+    run.say("click", str(numbers.get("Retitle", 999)))
+    mark = len(LOG)
+    code, out = run.say("click", str(numbers.get("first", 999)))
+    run.check("a text changed since list: no click", code == 1 and "no longer there" in out
+              and not seen("over", "down", since=mark, wait=0.5), out)
+    run.say("end")
+
+
+def stops(run):
+    """Fix 2: pages Zov leaves to the user. Each is a button and a box, plus the one thing that makes it one."""
+    other = f"http://localhost:{run.port}"
+    for kind, why in (("title", "This part is yours"), ("card", "This part is yours"), ("password", "This part is yours"),
+                      ("captcha", "This part is yours"), ("below", "This part is yours"), ("later", "This part is yours"),
+                      ("hidden", "hidden part"), ("fine", "")):
+        mark = len(LOG)
+        run.say("open", f"http://127.0.0.1:{run.port}/stop?k={kind}&other={other}")
+        seen("stop", "ready", since=mark, wait=10)
+        code, numbers, out = run.listed()
+        run.check(f"stops: {kind}: still listed", code == 0 and "Go on" in numbers, out)
+        code, out = run.say("scroll", "down")
+        run.check(f"stops: {kind}: still scrolls", code == 0, out)
+        run.say("scroll", "up")
+        if kind == "later":  # the page turns into a payment view after it was listed
+            LATER.set()
+            seen("stop", "turned", since=mark, wait=10)
+        _, numbers, _ = run.listed() if kind != "later" else (0, numbers, "")
+        mark = len(LOG)
+        for words in (("click", str(numbers.get("Go on", 999))), ("type", str(numbers.get("Words", 999)), "hello")):
+            code, out = run.say(*words)
+            run.check(f"stops: {kind}: {words[0]} {'refused' if why else 'done'}", (code == 1 and why in out) if why else code == 0, out)
+        touched = bool(seen("stop", "down", since=mark, wait=0.4) or seen("stop", "input", since=mark, wait=0))
+        run.check(f"stops: {kind}: {'nothing reached the page' if why else 'it reached the page'}", touched is not bool(why), LOG[mark:])
+        LATER.clear()
     run.say("end")
 
 
@@ -494,6 +552,7 @@ def browser_run(name, desk, port):
                   REPORTS and "Browser allowed" in REPORTS[-1][0], REPORTS[-1:])
         facts(run, zov, loop)
         over(run)
+        stops(run)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):

@@ -46,14 +46,15 @@ export async function entries(task, sessionId, objectId) {
   return result.filter((entry) => /^\d+$/.test(entry.name)).map((entry) => entry.value.objectId);
 }
 
-// What each frame says it is: address, title, asked-for fields. A frame that can't be read, or a
+// What each frame says it is: address, title, asked-for fields, and whether the page shows it. A frame that can't be read, or a
 // frame box on a page with no frame read behind it, is listed with read: false.
 export async function frameFacts(task, frames) {
   const facts = [];
   const index = new Map();
   const unread = [];
+  const drawn = new Map();
   for (const frame of frames.values()) {
-    const fact = { url: frame.url.slice(0, 2000), title: '', fields: [], read: true, parent: null };
+    const fact = { url: frame.url.slice(0, 2000), title: '', fields: [], read: true, shown: true, parent: null };
     const at = facts.push(fact) - 1;
     index.set(frame.id, at);
     try {
@@ -63,16 +64,22 @@ export async function frameFacts(task, frames) {
       fact.fields = await inFrame(task, frame, 'fields');
       for (const objectId of await entries(task, frame.sessionId, await inFrame(task, frame, 'frameBoxes'))) {
         const { node } = await send(task, 'DOM.describeNode', { objectId }, frame.sessionId);
+        const shown = await onElement(task, frame.sessionId, objectId, 'drawn');
+        drawn.set(node.frameId, shown);
         if (frames.has(node.frameId)) continue;
         const src = node.attributes?.indexOf('src') ?? -1;
         unread.push({ url: src < 0 ? '' : String(node.attributes[src + 1]).slice(0, 2000), title: '', fields: [],
-          read: false, parent: at });
+          read: false, shown, parent: at });
       }
     } catch {
       fact.read = false;
     }
   }
-  for (const frame of frames.values()) facts[index.get(frame.id)].parent = index.get(frame.parentId) ?? null;
+  for (const frame of frames.values()) {
+    const fact = facts[index.get(frame.id)];
+    fact.parent = index.get(frame.parentId) ?? null;
+    fact.shown = drawn.get(frame.id) ?? true; // not known: treated as shown
+  }
   return { frames: [...facts, ...unread], index };
 }
 

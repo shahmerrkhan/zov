@@ -248,6 +248,12 @@ export function pageAgent(element, operation, x, y) {
     return [...everything(document)].filter((el) => el.localName === 'iframe' || el.localName === 'frame');
   }
 
+  // Does the page show this frame box at all?
+  if (operation === 'drawn') {
+    const r = element.getBoundingClientRect();
+    return element.checkVisibility({ visibilityProperty: true }) && r.width > 0 && r.height > 0;
+  }
+
   if (operation === 'hits') return hits(element, x, y);
 
   if (operation === 'opensTab') {

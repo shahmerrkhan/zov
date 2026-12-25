@@ -270,6 +270,91 @@ async def on_top(zov, chrome):
     check("homemade: covered: no click", not done and "covered" in r["text"], r)
 
 
+async def stop_pages(zov, chrome):
+    """Commit 3: nothing is clicked or typed on sign-in, password, payment and captcha pages."""
+    async def attempt(item, *frames, at=0, cmd="click", **look):
+        await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[item], skipped=0, frames=[MAIN]))
+        chrome.looks = {1: dict(look, frames=list(frames), frame=at)}
+        words = (cmd, "1", "x") if cmd == "type" else (cmd, "1")
+        got = asyncio.ensure_future(chrome.answer(ok=True, role=item["role"]))
+        r = await terminal(*words)
+        if not got.done():
+            await asyncio.sleep(0.05)
+        reached = got.done() and got.result()["cmd"] == cmd
+        if not got.done():
+            await terminal("scroll", "down")
+            await got
+        chrome.looks = {}
+        return reached, r
+
+    def frame(title="Fine", url="https://example.org/fine", parent=0, **more):
+        return dict({"url": url, "title": title, "fields": [], "read": True, "shown": True, "parent": parent}, **more)
+
+    def field(kind="text", hint=""):
+        return {"type": kind, "autocomplete": hint}
+
+    button, box = thing(1, "Next"), thing(1, "Notes", "text box")
+    stops = {
+        "a checkout title": [dict(MAIN, title="Checkout - Shop")],
+        "a sign-in title in another language": [dict(MAIN, title="Anmelden")],
+        "a payment address": [dict(MAIN, url="https://shop.example/payment/3")],
+        "a coded address": [dict(MAIN, url="https://x.example/sign%2Din")],
+        "a route after #": [dict(MAIN, url="https://x.example/#/checkout")],
+        "a password box": [dict(MAIN, fields=[field("password")])],
+        "a card field": [dict(MAIN, fields=[field(hint="section-a billing cc-number")])],
+        "a one-time code field": [dict(MAIN, fields=[field(hint="one-time-code")])],
+        "a captcha in a frame from another site": [MAIN, frame("", "https://other.example/recaptcha/api2/anchor")],
+        "a card field in a frame inside a frame": [MAIN, frame(), frame(parent=1, fields=[field(hint="cc-csc")])],
+        "a frame that can't be read but whose address says it": [MAIN, frame("", "https://pay.example/checkout", read=False)],
+    }
+    for what, frames in stops.items():
+        for item, cmd in ((button, "click"), (box, "type")):
+            reached, r = await attempt(item, *frames, cmd=cmd)
+            check(f"stop page: {what}: no {cmd}", not reached and "This part is yours" in r["text"], r)
+    fine = {"an ordinary page": [MAIN], "another frame that can't be read": [MAIN, frame("", "https://ads.example/x", read=False)],
+            "a word only in the site's name or the question part": [dict(MAIN, url="https://payment.example/news?next=login#login")],
+            "a field with an ordinary hint": [dict(MAIN, fields=[field(hint="street-address")])],
+            "a password box in a frame that isn't shown": [MAIN, frame(shown=False, fields=[field("password")])]}
+    for what, frames in fine.items():
+        reached, r = await attempt(button, *frames)
+        check(f"not a stop page: {what}: clicked", reached and r["ok"], r)
+    for what, frames in {"a hidden frame": [MAIN, frame("Login", shown=False)],
+                         "a frame inside a hidden frame": [MAIN, frame(shown=False), frame("Login", parent=1)]}.items():
+        reached, r = await attempt(button, *frames)
+        check(f"{what} that hits: no click, with a reason of its own", not reached and "hidden part" in r["text"], r)
+        check("...and its own code in the log", "webhands: click stop_hidden" in LOG.getvalue())
+    unread = frame(read=False)
+    for what, frames, at in (("the item's own frame", [MAIN, unread], 1), ("a frame around it", [MAIN, unread, frame(parent=1)], 2),
+                             ("the page itself", [dict(MAIN, read=False)], 0)):
+        reached, r = await attempt(button, *frames, at=at)
+        check(f"{what} can't be read: no click", not reached and "couldn't check" in r["text"], r)
+    for what, frames, at in (("no frames", [], 0), ("a frame that isn't there", [MAIN], 4), ("no frame given", [MAIN], None),
+                             ("frames in a circle", [MAIN, frame(parent=2), frame(parent=1)], 1),
+                             ("a frame with no page around it", [MAIN, frame(parent=None)], 1),
+                             ("fields that make no sense", [dict(MAIN, fields="x")], 0)):
+        reached, r = await attempt(button, *frames, at=at)
+        check(f"a report with {what}: no click", not reached and "couldn't check" in r["text"], r)
+    for what, item in {"I'm not a robot": thing(1, "I'm not a robot", "checkbox"), "Sign in": thing(1, "Sign in"),
+                       "a description that says it": thing(1, "Next", texts={"description": "Goes to checkout"}),
+                       "an HTML name that says it": thing(1, "Next", texts={"name": "login"})}.items():
+        reached, r = await attempt(item, MAIN)
+        check(f"item: {what}: left to the user", not reached and "left it to you" in r["text"], r)
+    reached, r = await attempt(thing(1, "Verification code", "text box"), MAIN, cmd="type")
+    check("item: a box for a code: nothing typed", not reached and "left it to you" in r["text"], r)
+    kept = S.checks.words.BLOCKED_PAGE_FILE
+    for what, content in (("missing", None), ("empty", "# nothing\n")):
+        S.checks.words.BLOCKED_PAGE_FILE = SCRATCH / f"{what}.txt"
+        if content is not None:
+            S.checks.words.BLOCKED_PAGE_FILE.write_text(content)
+        reached, r = await attempt(button, MAIN)
+        check(f"the word list is {what}: no click", not reached and "couldn't check" in r["text"], r)
+    S.checks.words.BLOCKED_PAGE_FILE = kept
+    r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[button], skipped=0, frames=stops["a password box"]))
+    check("a stop page can still be listed", r["ok"], r)
+    r, _ = await asyncio.gather(terminal("scroll", "down"), chrome.answer(ok=True))
+    check("...and scrolled", r["ok"], r)
+
+
 async def main():
     reports = []
     path = S.socket_path()
@@ -339,6 +424,7 @@ async def main():
 
     await naming(zov, chrome, reports)
     await on_top(zov, chrome)
+    await stop_pages(zov, chrome)
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
     for bad in (["type", "1", "a\nb"], ["type", "1", "a\tb"], ["type", "1", "a\u2028b"], ["open", "file:///etc/passwd"],
