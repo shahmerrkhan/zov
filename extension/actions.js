@@ -1,6 +1,6 @@
 // What each command does. Every check comes before the input it guards.
 import { send, sleep, Fail } from './debugger.js';
-import { readFrames, inFrame, onElement, entries, frameFacts, hasCursor, origin, uncovered } from './frames.js';
+import { readFrames, unseal, inFrame, onElement, entries, frameFacts, hasCursor, origin, uncovered } from './frames.js';
 import { lock, end, current, allowed, ends, front, task } from './task.js';
 
 // Locks onto the tab, and lets go again if the permission was turned off meanwhile.
@@ -14,7 +14,7 @@ async function lockAllowed(tab) {
   }
 }
 
-async function list() {
+async function list({ stop }) {
   await allowed();
   const tab = await front();
   // A page "open" put behind your tab stays the target until you switch tabs yourself, or end.
@@ -26,8 +26,9 @@ async function list() {
   t.items.clear();
   t.looked = null;
   let { frames, skipped } = await readFrames(t);
+  await unseal(t, frames);
   const items = [];
-  const facts = await frameFacts(t, frames);
+  const facts = await frameFacts(t, frames, stop);
   for (const frame of frames.values()) {
     try {
       const at = await origin(t, frames, frame);
@@ -56,6 +57,8 @@ const wording = (seen) => JSON.stringify([seen.input, seen.texts, seen.full, see
 async function locate(t, n) {
   const item = t.items.get(n);
   if (!item) throw new Fail(n <= t.listed ? 'gone' : 'no_number');
+  const { frames } = await readFrames(t);
+  await unseal(t, frames);
   let seen;
   try {
     seen = await onElement(t, item.sessionId, item.objectId, 'describe');
@@ -66,7 +69,6 @@ async function locate(t, n) {
     throw new Fail('gone');
   }
   if (!seen.point) throw new Fail('covered');
-  const { frames } = await readFrames(t);
   const frame = frames.get(item.frameId);
   if (!frame) throw new Fail('gone');
   const at = await origin(t, frames, frame);
@@ -106,16 +108,19 @@ async function look(t, { item, x, y, local, frames, frame }) {
 }
 
 // Moves the mouse to number n, lets hover effects happen, then says what is there now. No click.
-async function peek({ n }) {
+const darkIds = (frames) => [...frames.values()].filter((frame) => frame.dark).map((frame) => frame.id);
+
+async function peek({ n, stop }) {
   const t = await current();
   const before = t.looked;
   t.looked = null;
   const spot = await locate(t, n);
   await mouse(t, [{ type: 'mouseMoved', x: spot.x, y: spot.y }]);
   await sleep(150);
+  await unseal(t, spot.frames); // the mouse may have made the page draw something new
   const { seen, under, state } = await look(t, spot);
-  const facts = await frameFacts(t, spot.frames);
-  t.looked = { n, spot, state, when: Date.now() };
+  const facts = await frameFacts(t, spot.frames, stop);
+  t.looked = { n, spot, state, dark: darkIds(spot.frames), when: Date.now() };
   const { frame, item } = spot;
   const opensTab = await onElement(t, item.sessionId, item.objectId, 'opensTab');
   return { opens_tab: opensTab, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
@@ -134,6 +139,8 @@ async function judged(t, n) {
   looked(t, n);
   const last = t.looked;
   t.looked = null; // one look, one click
+  await unseal(t, last.spot.frames);
+  if (darkIds(last.spot.frames).some((id) => !last.dark.includes(id))) throw new Fail('changed');
   if ((await look(t, last.spot)).state !== last.state) throw new Fail('changed');
 }
 
@@ -234,6 +241,7 @@ async function scrollState(t) {
 async function scroll({ direction }) {
   const t = await current();
   const { cssVisualViewport: view } = await send(t, 'Page.getLayoutMetrics');
+  await unseal(t, (await readFrames(t)).frames);
   const before = await scrollState(t);
   await send(t, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: view.clientWidth / 2, y: view.clientHeight / 2,
     deltaX: 0, deltaY: view.clientHeight * (direction === 'down' ? 0.8 : -0.8) });

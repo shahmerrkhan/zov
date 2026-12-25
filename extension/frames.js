@@ -31,10 +31,10 @@ export async function world(task, frame) {
   return frame.context;
 }
 
-export async function inFrame(task, frame, operation) {
+export async function inFrame(task, frame, operation, x = null) {
   const asObject = operation === 'collect' || operation === 'frameBoxes';
   const reply = await send(task, 'Runtime.evaluate', { contextId: await world(task, frame),
-    expression: `${AGENT}(null, ${JSON.stringify(operation)})`, returnByValue: !asObject,
+    expression: `${AGENT}(null, ${JSON.stringify(operation)}, ${JSON.stringify(x)})`, returnByValue: !asObject,
     objectGroup: 'zov' }, frame.sessionId);
   if (reply.exceptionDetails) throw new Fail('error');
   return asObject ? reply.result.objectId : reply.result.value;
@@ -46,22 +46,79 @@ export async function entries(task, sessionId, objectId) {
   return result.filter((entry) => /^\d+$/.test(entry.name)).map((entry) => entry.value.objectId);
 }
 
+// Hands our world every sealed part (closed shadow root) of these frames, which no script can reach by
+// itself. The debugger's flat snapshot names a node in each; it has no limit on how deep a page is nested.
+// A frame whose sealed parts can't all be had is marked `dark`: it counts as not read.
+const KEEP = `function (...nodes) {
+  for (const node of nodes) {
+    const root = node.getRootNode();
+    if (root !== node && root.host) (globalThis.zovSealed ??= new WeakMap()).set(root.host, root);
+  }
+}`;
+
+async function keep(task, frame, nodes, strings) {
+  const { index = [], value = [] } = nodes.shadowRootType || {};
+  const pseudo = new Set(nodes.pseudoType?.index);
+  const under = new Map(); // a few nodes for each place a sealed part has something in
+  index.forEach((i, k) => {
+    if (strings[value[k]] !== 'closed' || pseudo.has(i)) return;
+    const some = under.get(nodes.parentIndex[i]) || [];
+    if (some.length < 3) under.set(nodes.parentIndex[i], [...some, nodes.backendNodeId[i]]);
+  });
+  const places = [...under.values()];
+  if (!places.length) return;
+  if (places.length > 20000) throw new Fail('error');
+  const executionContextId = await world(task, frame);
+  // The page may have redrawn one meanwhile: then another from the same place does.
+  const one = async (ids) => {
+    for (const backendNodeId of ids) {
+      try {
+        const { object } = await send(task, 'DOM.resolveNode',
+          { backendNodeId, executionContextId, objectGroup: 'zov' }, frame.sessionId);
+        return object.objectId;
+      } catch { /* try the next */ }
+    }
+    throw new Fail('error');
+  };
+  for (let from = 0; from < places.length; from += 200) {
+    const found = await Promise.all(places.slice(from, from + 200).map(one));
+    const reply = await send(task, 'Runtime.callFunctionOn', { objectId: found[0], functionDeclaration: KEEP,
+      arguments: found.map((objectId) => ({ objectId })) }, frame.sessionId);
+    if (reply.exceptionDetails) throw new Fail('error');
+  }
+}
+
+export async function unseal(task, frames) {
+  const read = new Set();
+  for (const sessionId of new Set([...frames.values()].map((frame) => frame.sessionId))) {
+    try {
+      const { documents, strings } = await send(task, 'DOMSnapshot.captureSnapshot', { computedStyles: [] }, sessionId);
+      for (const { frameId, nodes } of documents) {
+        const frame = frames.get(strings[frameId]);
+        if (!frame || frame.sessionId !== sessionId) continue;
+        await keep(task, frame, nodes, strings).then(() => read.add(frame.id), () => {});
+      }
+    } catch { /* none of its frames counts as read */ }
+  }
+  for (const frame of frames.values()) frame.dark = !read.has(frame.id);
+}
+
 // What each frame says it is: address, title, asked-for fields, and whether the page shows it. A frame that can't be read, or a
 // frame box on a page with no frame read behind it, is listed with read: false.
-export async function frameFacts(task, frames) {
+export async function frameFacts(task, frames, stop) {
   const facts = [];
   const index = new Map();
   const unread = [];
   const drawn = new Map();
   for (const frame of frames.values()) {
-    const fact = { url: frame.url.slice(0, 2000), title: '', fields: [], read: true, shown: true, parent: null };
+    const fact = { url: frame.url.slice(0, 2000), title: '', fields: [], read: !frame.dark, shown: true, parent: null };
     const at = facts.push(fact) - 1;
     index.set(frame.id, at);
     try {
       const { result } = await send(task, 'Runtime.evaluate',
         { contextId: await world(task, frame), expression: 'document.title', returnByValue: true }, frame.sessionId);
       fact.title = String(result.value ?? '').slice(0, 500);
-      fact.fields = await inFrame(task, frame, 'fields');
+      fact.fields = await inFrame(task, frame, 'fields', stop);
       for (const objectId of await entries(task, frame.sessionId, await inFrame(task, frame, 'frameBoxes'))) {
         const { node } = await send(task, 'DOM.describeNode', { objectId }, frame.sessionId);
         const shown = await onElement(task, frame.sessionId, objectId, 'drawn');

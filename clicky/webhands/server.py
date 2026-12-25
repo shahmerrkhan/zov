@@ -52,6 +52,7 @@ MAX_TYPE_CHARS = 2000
 ASK_LIMIT_S = 70.0  # longer than the bubble waits for an answer
 MAX_REQUEST_CHARS = 500  # all of it fits in the bubble, where the user says yes to it
 REPLY_TIMEOUT_S = 40.0
+SECOND_LOOK_S = 0.5  # a frame that couldn't be read gets this long before the one more look
 
 # Why a command didn't happen. {n} is the number, {browser} the browser's name.
 FAILURES = {
@@ -396,6 +397,8 @@ class WebHandsServer:
     async def _ask(self, browser: _Browser, cmd: str, args: dict) -> dict:
         if cmd in ("list", "open", "end"):
             self._forget_list("no_list")
+        if cmd in ("list", "peek"):
+            args = {**args, "stop": checks.stop_words()}
         number = next(self._ids)
         since = self._forgotten
         future = asyncio.get_running_loop().create_future()
@@ -412,11 +415,22 @@ class WebHandsServer:
             self._keep_list(browser, reply, since)
         return reply
 
+    async def _peek(self, browser: _Browser, n: int) -> dict:
+        """A fresh look with the mouse there, taken once more if a frame on show couldn't be read."""
+        look = await self._ask(browser, "peek", {"n": n})
+        if not look.get("ok") or not checks.unread_frame(look):
+            return look
+        await asyncio.sleep(SECOND_LOOK_S)
+        again = await self._ask(browser, "peek", {"n": n})
+        # "same" is measured from one look to the next: both steps must say so.
+        again["same"] = again.get("same") is True and look.get("same") is True
+        return again
+
     async def _press(self, browser: _Browser, cmd: str, args: dict) -> dict:
         """A click, or the click before typing: judged on the last list, then on a fresh look with the
         mouse already there. The extension clicks only if nothing changed since that look."""
         checks.check_named(self._item(browser, args["n"]))
-        look = await self._ask(browser, "peek", {"n": args["n"]})
+        look = await self._peek(browser, args["n"])
         if not look.get("ok"):
             return look
         checks.check_look(look)
@@ -424,7 +438,7 @@ class WebHandsServer:
         if question is not None and cmd == "click":  # putting the cursor in a box needs no asking
             if not await self._may_i(*question):
                 raise Refused("declined")
-            look = await self._ask(browser, "peek", {"n": args["n"]})  # you took your time: judged again
+            look = await self._peek(browser, args["n"])  # you took your time: judged again
             if not look.get("ok"):
                 return look
             checks.check_look(look)

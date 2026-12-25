@@ -7,13 +7,29 @@ export function pageAgent(element, operation, x, y) {
   const BY_ARIA = { button: 'button', link: 'link', checkbox: 'checkbox', radio: 'radio button', tab: 'tab',
     menuitem: 'menu item', menuitemcheckbox: 'menu item', menuitemradio: 'menu item', option: 'option',
     switch: 'switch' }; // claiming to be a text box doesn't make it one: only something you can write in is
-  const TYPED = ['', 'text', 'search', 'email', 'url', 'tel', 'number'];
+  // Inputs you don't write text in. Any other kind, one the browser doesn't know included, is a text box.
+  const UNTYPED = ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range', 'hidden'];
   // What these hold is yours, not the page's: it is never among the words reported.
   // (A real button or link that only claims to be a box holds the page's words, and those count.)
   const claims = (...roles) => roles.map((r) => `[role=${r}]:not(button):not(summary):not(a)`).join(',');
   const BOXES = `input,textarea,select,[contenteditable]:not([contenteditable="false"]),${
     claims('textbox', 'searchbox')},[role=combobox]`;
-  const up = (node) => node.assignedSlot || node.parentNode || node.host;
+  // Parts a page seals off (closed shadow roots) can't be reached from script: the debugger hands them in
+  // (`unseal` in frames.js). Every walk over the page goes through `shadowOf` and `up`.
+  const sealed = globalThis.zovSealed;
+  const shadowOf = (el) => el.shadowRoot || sealed?.get(el) || null;
+  // A sealed part doesn't tell which of its slots shows an element.
+  const slotted = (node) => {
+    const root = node.parentNode && sealed?.get(node.parentNode);
+    return root ? [...root.querySelectorAll('slot')].find((slot) => slot.assignedNodes().includes(node)) : null;
+  };
+  const up = (node) => node.assignedSlot || slotted(node) || node.parentNode || node.host;
+  // `closest`, but on out of sealed and open parts.
+  const nearest = (el, selector) => {
+    if (el.closest(selector)) return el.closest(selector);
+    for (let node = up(el); node; node = up(node)) if (node.nodeType === 1 && node.matches(selector)) return node;
+    return null;
+  };
 
   const editable = (el) => el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable);
   const kind = (el) => (el.getAttribute('type') || '').toLowerCase();
@@ -27,7 +43,7 @@ export function pageAgent(element, operation, x, y) {
       if (kind(el) === 'checkbox') return 'checkbox';
       if (kind(el) === 'radio') return 'radio button';
       if (['button', 'submit', 'reset', 'image'].includes(kind(el))) return 'button';
-      return TYPED.includes(kind(el)) ? 'text box' : 'clickable';
+      return UNTYPED.includes(kind(el)) ? 'clickable' : 'text box';
     }
     if (tag === 'textarea') return masked(el) ? 'password box' : 'text box';
     if (tag === 'select') return 'dropdown';
@@ -101,7 +117,7 @@ export function pageAgent(element, operation, x, y) {
     for (const node of root.childNodes) {
       if (node.nodeType === 3) out += node.textContent;
       if (node.nodeType !== 1 || ['style', 'script'].includes(node.localName) || holds(node)) continue;
-      out += ` ${component(node)} ${node.shadowRoot ? component(node.shadowRoot) : ''} `;
+      out += ` ${component(node)} ${shadowOf(node) ? component(shadowOf(node)) : ''} `;
     }
     return out;
   }
@@ -109,11 +125,11 @@ export function pageAgent(element, operation, x, y) {
   // Names of the icons and pictures inside an item, and the words only the eye finds there.
   function inner(el) {
     if (holds(el)) return '';
-    const found = [...styled(el), el.shadowRoot ? component(el.shadowRoot) : ''];
-    for (const root of [el, el.shadowRoot]) {
+    const found = [...styled(el), shadowOf(el) ? component(shadowOf(el)) : ''];
+    for (const root of [el, shadowOf(el)]) {
       for (const node of root ? everything(root) : []) {
         if (typed(node)) continue;
-        found.push(...styled(node), node.shadowRoot && !holds(node) ? component(node.shadowRoot) : '');
+        found.push(...styled(node), shadowOf(node) && !holds(node) ? component(shadowOf(node)) : '');
         found.push(node.getAttribute('aria-label'), node.getAttribute('title'),
           node.localName === 'img' ? node.getAttribute('alt') : '',
           node.localName === 'title' ? node.textContent : '');
@@ -124,7 +140,7 @@ export function pageAgent(element, operation, x, y) {
 
   // A label presses the control it stands for, even one the page hides: that one's words count too.
   function behind(el) {
-    const control = el.closest('label')?.control;
+    const control = nearest(el, 'label')?.control;
     if (!control || control === el) return '';
     const button = control.localName === 'input' && ['button', 'submit', 'reset', 'image'].includes(kind(control));
     return [name(control), words(control, false), inner(control), control.getAttribute('title'), control.getAttribute('name'),
@@ -141,9 +157,9 @@ export function pageAgent(element, operation, x, y) {
     if (el.matches('input,textarea,select') || el.isContentEditable) return false;
     return [el, ...everything(el)].some((node) => (node.matches(claims('textbox', 'searchbox')) && !node.isContentEditable
         && !node.matches('input,textarea'))
-      || (node.shadowRoot && mirrors(node.shadowRoot))
+      || (shadowOf(node) && mirrors(shadowOf(node)))
       || (!holds(node) && node.querySelector(BOXES) && drawnBy(node).some((s) => clean(s)))
-      || (node.localName.includes('-') && !node.shadowRoot && !node.childNodes.length));
+      || (node.localName.includes('-') && !shadowOf(node) && !node.childNodes.length));
   }
 
   // Every text an item carries, kind by kind.
@@ -174,8 +190,8 @@ export function pageAgent(element, operation, x, y) {
 
   function topAt(px, py) {
     let top = document.elementFromPoint(px, py);
-    while (top && top.shadowRoot) {
-      const inside = top.shadowRoot.elementFromPoint(px, py);
+    while (top && shadowOf(top)) {
+      const inside = shadowOf(top).elementFromPoint(px, py);
       if (!inside || inside === top) break;
       top = inside;
     }
@@ -212,7 +228,7 @@ export function pageAgent(element, operation, x, y) {
   }
 
   function point(el) {
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[inert]')) return null;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || nearest(el, '[inert]')) return null;
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
     for (const r of el.getClientRects()) {
       const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth);
@@ -227,10 +243,80 @@ export function pageAgent(element, operation, x, y) {
     return null;
   }
 
+  // What a box calls itself. Never what it holds.
+  const calls = (el) => (typed(el) ? [] : [el.getAttribute('aria-label'), referenced(el, 'aria-labelledby'),
+    labelled(el), el.getAttribute('placeholder'), el.getAttribute('name'), el.getAttribute('id')]
+    .map((s) => clean(s).replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').slice(0, 200)));
+
+  // The words drawn in a block: `all` of them, and the `prose` that isn't on a button. Links are left out
+  // (they lead elsewhere), so is what boxes hold, and so is any one piece too long to be a label. `boxes`:
+  // how many there are to write in. Each block is read once.
+  const blocks = new Map();
+  const add = (sum, piece) => {
+    const text = clean(piece);
+    return text && text.length <= 200 && sum.length <= 200 ? clean(`${sum} ${text}`) : sum;
+  };
+  function block(node) {
+    let found = blocks.get(node);
+    if (found) return found;
+    found = { all: '', prose: '', boxes: 0 };
+    blocks.set(node, found);
+    const root = node.nodeType === 1 && shadowOf(node);
+    for (const child of [...node.childNodes, ...(root ? root.childNodes : [])]) {
+      if (child.nodeType === 3) {
+        found.all = add(found.all, child.textContent);
+        found.prose = add(found.prose, child.textContent);
+      }
+      if (child.nodeType !== 1 || child.matches('style,script,a[href],[role=link]')) continue;
+      const style = getComputedStyle(child);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      if (['text box', 'password box'].includes(role(child))) found.boxes += 1;
+      for (const name of ['aria-label', 'title', 'alt']) found.all = add(found.all, child.getAttribute(name));
+      if (child.localName === 'input' && ['button', 'submit', 'reset', 'image'].includes(kind(child))) {
+        found.all = add(found.all, child.getAttribute('value'));
+      }
+      if (holds(child)) continue;
+      const inside = block(child);
+      found.boxes += inside.boxes;
+      found.all = add(found.all, inside.all);
+      if (!child.matches('button,[role=button]')) found.prose = add(found.prose, inside.prose);
+    }
+    return found;
+  }
+
+  // The words right beside a box: the nearest block with words, then on to the nearest with words that
+  // aren't a button's, but never on into a block with another box.
+  function beside(box) {
+    let near = '';
+    for (let node = outer(box); node; node = outer(node)) {
+      const own = node.getAttribute('aria-label'), found = block(node);
+      if (near && found.boxes > 1) break;
+      const said = add(add('', own), found.prose);
+      near ||= add(add('', own), found.all);
+      if (near.length > 200 || said.length > 200) return near.length > 200 ? '' : near; // too much to be "beside"
+      if (/[\p{L}\p{N}]/u.test(said)) return `${near} ${said}`;
+    }
+    return near;
+  }
+
+  // Which of Zov's stop words (`entries`, handed in by Zov) are in a text: at the start of a word, or
+  // anywhere in scripts written without spaces. Only those entries are ever told, never the page's words,
+  // so nothing you typed can leave with them.
+  const fold = (s) => s.normalize('NFKD').replace(/[\p{Mn}\p{Cf}]/gu, '').toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
+  const UNSPACED = /[\p{sc=Thai}\p{sc=Lao}\p{sc=Myanmar}\p{sc=Khmer}\p{sc=Hangul}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/u;
+  function stops(text, entries) {
+    const plain = fold(text), joined = plain.replace(/ /g, '');
+    return entries.filter((entry) => {
+      const wanted = fold(entry);
+      return wanted && (UNSPACED.test(entry) ? joined.includes(wanted.replace(/ /g, '')) : ` ${plain}`.includes(` ${wanted}`));
+    });
+  }
+
   function* everything(root) {
     for (const el of root.querySelectorAll('*')) {
       yield el;
-      if (el.shadowRoot) yield* everything(el.shadowRoot);
+      if (shadowOf(el)) yield* everything(shadowOf(el));
     }
   }
 
@@ -279,19 +365,25 @@ export function pageAgent(element, operation, x, y) {
     return { inside: chain.some((node) => node.item), chain };
   }
 
-  // The password and autofill fields the page draws, on screen or not: kind and autofill hint only.
+  // The boxes the page draws, on screen or not: kind, autofill hint, and for a text box the stop words
+  // among its own names and, if it is a plain one (what a shown password is), the words beside it.
   if (operation === 'fields') {
     const found = new Map();
     for (const el of everything(document)) {
-      if (!el.matches('input,textarea,select') || kind(el) === 'hidden'
-        || !el.checkVisibility({ visibilityProperty: true })) continue;
+      const own = el.matches('input,textarea,select');
+      if ((!own && !editable(el)) || kind(el) === 'hidden' || !el.checkVisibility({ visibilityProperty: true })) continue;
       const type = kind(el) === 'password' || masked(el) ? 'password'
-        : el.localName === 'input' ? kind(el) || 'text' : el.localName;
+        : el.localName === 'input' ? kind(el) || 'text' : own ? el.localName : 'text';
       const autocomplete = clean(el.getAttribute('autocomplete')).toLowerCase().slice(0, 100);
-      if (type !== 'password' && ['', 'on', 'off'].includes(autocomplete)) continue;
-      found.set(`${type} ${autocomplete}`, { type, autocomplete });
+      let words = '';
+      if (type !== 'password' && role(el) === 'text box' && x) {
+        const plain = el.localName === 'input' && !['search', 'email', 'url', 'tel', 'number'].includes(type);
+        words = stops([...calls(el), plain ? beside(el) : ''].join(' | '), x).join(' | ');
+      }
+      if (type !== 'password' && ['', 'on', 'off'].includes(autocomplete) && !words) continue;
+      found.set(`${type} ${autocomplete} ${words}`, words ? { type, autocomplete, words } : { type, autocomplete });
     }
-    return [...found.values()].slice(0, 200);
+    return [...found.values()];
   }
 
   if (operation === 'frameBoxes') {
@@ -310,7 +402,7 @@ export function pageAgent(element, operation, x, y) {
     const content = (box) => {
       const held = [clean(words(box, true))];
       for (const el of everything(box)) {
-        if (el.shadowRoot) held.push(clean(el.shadowRoot.textContent));
+        if (shadowOf(el)) held.push(clean(shadowOf(el).textContent));
         if (el.matches(BOXES) || editable(el)) held.push(value(el), Boolean(el.checked));
       }
       return JSON.stringify(held);
@@ -339,7 +431,7 @@ export function pageAgent(element, operation, x, y) {
   if (operation === 'hits') return hits(element, x, y);
 
   if (operation === 'opensTab') {
-    const link = element.closest('a[href],area[href]');
+    const link = nearest(element, 'a[href],area[href]');
     if (!link) return false;
     const target = (link.getAttribute('target') || document.querySelector('base[target]')?.getAttribute('target')
       || '').toLowerCase();
@@ -351,7 +443,7 @@ export function pageAgent(element, operation, x, y) {
   // a box of its own that sits inside.
   if (operation === 'focused') {
     let at = document.activeElement;
-    while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+    while (at && shadowOf(at)?.activeElement) at = shadowOf(at).activeElement;
     // The box itself (it may have become a password box meanwhile), or the frame box around it.
     if (!element.matches('iframe,frame') && role(element) !== 'text box') return false;
     return at === element || Boolean(at && element.isContentEditable && element.contains(at)

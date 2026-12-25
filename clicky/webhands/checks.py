@@ -143,11 +143,20 @@ def _address_words(url: object) -> str:
     return unquote(f"{parts.path} {route}")
 
 
+def stop_words() -> list[str]:
+    """The stop words as written, for the extension to look for beside each box: it tells only which of
+    these it found, never the page's words, which may repeat what you typed."""
+    return [entry.raw.lstrip("=").strip() for entry in words.load(words.BLOCKED_PAGE_FILE)]
+
+
 def _private_field(field: object) -> bool:
     if not isinstance(field, dict):
         raise Refused("unchecked")
     hints = str(field.get("autocomplete") or "").lower().split()
-    return field.get("type") == "password" or any(h in PRIVATE_FIELDS or h.startswith("cc-") for h in hints)
+    if field.get("type") == "password" or any(h in PRIVATE_FIELDS or h.startswith("cc-") for h in hints):
+        return True
+    # A password shown as plain text: the box's own names, or the words beside it, say what it is for.
+    return bool(words.blocked_page_hits(*as_read(str(field.get("words") or ""))))
 
 
 def _holders(frames: list[dict], at: object) -> list[dict]:
@@ -159,6 +168,21 @@ def _holders(frames: list[dict], at: object) -> list[dict]:
         found.append(at)
         at = frames[at].get("parent")
     return [frames[i] for i in found]
+
+
+def unread_frame(look: dict) -> bool:
+    """Is there a frame the page shows that couldn't be read? Worth one more look before refusing."""
+    frames = look.get("frames")
+    if not isinstance(frames, list) or not all(isinstance(f, dict) for f in frames):
+        return False  # nothing to go by: `check_page` refuses it
+    try:
+        return any(f.get("read") is not True and _shown(frames, i) for i, f in enumerate(frames))
+    except Refused:
+        return False
+
+
+def _shown(frames: list[dict], at: int) -> bool:
+    return not any(f.get("shown") is False for f in _holders(frames, at))
 
 
 def check_page(look: dict) -> None:
@@ -178,9 +202,10 @@ def _check_frames(frames: object, at: object) -> None:
     around = _holders(frames, at)
     if not around or around[-1] is not frames[0] or not all(f.get("read") is True for f in around):
         raise Refused("unchecked")
-    hidden_hit = False
+    hidden_hit = dark = False
     for i, frame in enumerate(frames):
-        hidden = any(f.get("shown") is False for f in _holders(frames, i))
+        hidden = not _shown(frames, i)
+        dark = dark or (frame.get("read") is not True and not hidden)
         if words.blocked_page_hits(*as_read(str(frame.get("title") or ""), _address_words(frame.get("url")))):
             if not hidden:
                 raise Refused("stop_page")
@@ -190,6 +215,8 @@ def _check_frames(frames: object, at: object) -> None:
             raise Refused("unchecked")
         if any(_private_field(field) for field in fields) and not hidden:
             raise Refused("stop_page")
+    if dark:
+        raise Refused("unchecked")  # a frame on show that wasn't read could hold a password box
     if hidden_hit:
         raise Refused("stop_hidden")
 

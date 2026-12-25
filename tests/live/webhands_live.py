@@ -180,6 +180,24 @@ async def user_answers(question, _yes, _no):
     return says
 
 
+# Closed parts, and a password shown as plain text. One thing per page, `k` says which.
+SEALED = """<!doctype html><title>Parts</title><body style="margin:0;font:16px sans-serif"><div id=at></div><script>
+const k='%(k)s', say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'sealed',e,d:d||'',v:v??'',t:t??''}));
+const part=(into,html)=>{const host=into.appendChild(document.createElement('x-part'));host.style.display='block';
+  const root=host.attachShadow({mode:'closed'});root.innerHTML=html;
+  root.addEventListener('click',e=>say('click',e.target.id));root.addEventListener('input',e=>say('input',e.target.id,e.target.value));
+  return root;};
+if(k=='plain')part(at,'<button id=vault>Vault button</button> <input id=note aria-label="Vault note">');
+if(k=='nested')part(part(at,'<button>Go on</button><div></div>').querySelector('div'),'<input type=password aria-label=Key>');
+if(k=='deep'){let d=at;for(let i=0;i<1500;i++)d=d.appendChild(document.createElement('div'));
+  at.insertAdjacentHTML('beforebegin','<button>Go on</button>');part(d,'<input type=password aria-label=Key>');}
+if(k=='shown')at.innerHTML='<button>Go on</button><div><input><button aria-label="Show password">&#128065;</button></div>';
+if(k=='header')at.innerHTML='<div><input type=search aria-label=Find><button>Go on</button> <a href=/p>Log in</a></div>';
+if(k=='frame')at.innerHTML='<button>Go on</button><iframe src="http://localhost:%(port)d/sealed?k=nested"></iframe>';
+if(k=='later'){at.innerHTML='<button id=grow>Grow</button>';
+  grow.onclick=()=>part(document.body,'<button id=late>Late button</button>');}
+say('ready',k);
+</script>"""
 FORTY = "a homemade button of forty characters ab"
 CARD = """<!doctype html><title>Card frame</title><input autocomplete=cc-number aria-label=Card>"""
 
@@ -210,6 +228,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
             body = (STOP % {"kind": kind, "title": "Checkout" if kind == "title" else "Stop",
                             "extra": STOP_EXTRA.get(kind, "") % {"other": query["other"]},
                             "below": "<input autocomplete=cc-csc aria-label=Digits>" if kind == "below" else ""}).encode()
+        elif url.path == "/sealed":
+            body = (SEALED % {"k": query["k"], "port": self.server.server_port}).encode()
         elif url.path in ("/p", "/frame", "/facts", "/card", "/over", "/sly"):
             page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD, "/over": OVER, "/sly": SLY}[url.path]
             body = (page % {"n": query.get("n", "x"), "forty": FORTY, "port": self.server.server_port}).encode()
@@ -507,6 +527,39 @@ def sly(run, zov, loop):
     run.say("end")
 
 
+def sealed(run):
+    """Closed parts are read too, and a password shown as plain text is known by the words beside it."""
+    def page(k):
+        mark = len(LOG)
+        run.say("open", f"http://127.0.0.1:{run.port}/sealed?k={k}")
+        seen("sealed", "ready", since=mark, wait=10)
+        time.sleep(1.0)
+        _, numbers, out = run.listed()
+        return numbers, out
+
+    numbers, out = page("plain")
+    run.check("sealed: a button and a box in a closed part are listed", {"Vault button", "Vault note"} <= set(numbers), out)
+    mark = len(LOG)
+    code, out = run.say("click", str(numbers.get("Vault button", 999)))
+    run.check("sealed: ...and clicked", code == 0 and seen("sealed", "click", "vault", mark), out)
+    code, out = run.say("type", str(numbers.get("Vault note", 999)), "hello")
+    run.check("sealed: ...and typed in", code == 0 and seen("sealed", "input", "note", mark), out)
+    numbers, _ = page("later")
+    run.say("click", str(numbers.get("Grow", 999)))
+    _, numbers, out = run.listed()
+    mark = len(LOG)
+    code, out = run.say("click", str(numbers.get("Late button", 999)))
+    run.check("sealed: a closed part made after the first list is read too", code == 0 and seen("sealed", "click", "late", mark), out)
+    for k in ("nested", "deep", "frame", "shown"):
+        numbers, out = page(k)
+        code, out = run.say("click", str(numbers.get("Go on", 999)))
+        run.check(f"sealed: {k}: a password box stops the page", code == 1 and "This part is yours" in out, out)
+    numbers, out = page("header")
+    code, out = run.say("click", str(numbers.get("Go on", 999)))
+    run.check("sealed: a search box beside a Log in link stops nothing", code == 0, out)
+    run.say("end")
+
+
 def over(run):
     """Fix 1 and the homemade buttons: what gets clicked on a real page, and what doesn't. A page for each."""
     assert len(FORTY) == 40
@@ -729,6 +782,7 @@ def browser_run(name, desk, port):
                   REPORTS and "Browser allowed" in REPORTS[-1][0], REPORTS[-1:])
         facts(run, zov, loop)
         sly(run, zov, loop)
+        sealed(run)
         over(run)
         stops(run)
         asks(run)

@@ -16,6 +16,12 @@ ROOT = Path(sys.argv[1]).resolve()
 SCRATCH = Path(tempfile.mkdtemp(prefix="zov-lock-"))
 RESULTS = []
 
+sys.path.insert(0, str(ROOT))
+from clicky.acting import words as WORDS
+from clicky.webhands import checks as CHECKS
+
+STOP = CHECKS.stop_words()  # what Zov hands the extension with every list and peek
+
 
 def check(name, ok, detail=""):
     RESULTS.append(bool(ok))
@@ -64,9 +70,12 @@ globalThis.chrome = {
         const value = world.run(`return ${params.expression}`);
         return { result: params.returnByValue ? { value } : hold(value) };
       }
+      if (method === 'DOMSnapshot.captureSnapshot') return world.snapshot();
+      if (method === 'DOM.resolveNode') return { object: hold(world.node(params.backendNodeId)) };
       if (method === 'Runtime.callFunctionOn') {
         const agent = world.run(`return (${params.functionDeclaration})`);
-        return { result: { value: agent.apply(held[params.objectId], params.arguments.map((a) => a.value)) } };
+        const given = (params.arguments || []).map((a) => ('objectId' in a ? held[a.objectId] : a.value));
+        return { result: { value: agent.apply(held[params.objectId], given) } };
       }
       if (method === 'Runtime.getProperties') {
         return { result: held[params.objectId].map((o, i) => ({ name: String(i), value: hold(o) })) };
@@ -159,7 +168,7 @@ class Element {
   closest(selector) { for (let el = this; el; el = el.parentElement) if (el.matches(selector)) return el; return null; }
   contains(other) { for (let el = other; el; el = el.parentNode) if (el === this) return true; return false; }
   get isConnected() { return true; }
-  getRootNode() { return document; }
+  getRootNode() { let top = this; while (top.parentNode) top = top.parentNode; return top.nodeType === 11 ? top : document; }
   checkVisibility() { return this.style.display !== 'none'; }
   getClientRects() { return this.rect ? [this.rect] : []; }
   getBoundingClientRect() { const r = this.rect; return { width: r ? r.right - r.left : 0, height: r ? r.bottom - r.top : 0 }; }
@@ -213,10 +222,11 @@ if (S) {
   put('part', E('button', { 'aria-label': 'Part' }, []));
   const inside = E('shadow', {}, ['Remove', E('style', {}, ['zstyle']), E('b', {}, ['all'])]);
   inside.elementFromPoint = () => null;
-  byId.part.shadowRoot = inside;
+  byId.part.shadowRoot = Object.assign(inside, { nodeType: 11, host: byId.part });
   put('mixed', E('button', { 'aria-label': 'Mixed' }, []));
   byId.mixed.shadowRoot = E('shadow', {}, [`${S}-copy`, E('textarea', {}, [])]);
   byId.mixed.shadowRoot.elementFromPoint = () => null;
+  Object.assign(byId.mixed.shadowRoot, { nodeType: 11, host: byId.mixed }); // as a real shadow root is
   put('closed', E('button', { 'aria-label': 'Closed' }, [E('x-words', {}, [])]));
   put('choice', E('div', { role: 'combobox', 'aria-label': 'Choice' }, ['Discard']));
   put('inlabel', E('span', { onclick: '' }, ['Sure']));
@@ -225,16 +235,84 @@ if (S) {
   put('stands', E('label', { onclick: '' }, ['Go there'], { control: hidden }));
   put('frame', E('iframe', { src: 'https://other.example/pay' }, [], { frameId: 'never-connected' }));
 }
+// A closed part: no script sees it from its host; only the debugger's snapshot names what is in it.
+const sealedRoots = [];
+let unreadable = false;
+function seal(host, kids) {
+  const root = { nodeType: 11, childNodes: [], host, mode: 'closed', add: Element.prototype.add,
+    querySelectorAll: Element.prototype.querySelectorAll, querySelector: Element.prototype.querySelector,
+    getElementById: (id) => under(root).find((el) => el.attrs.id === id) ?? null,
+    elementFromPoint: (x, y) => under(root).filter((el) => el.rect && x >= el.rect.left && x < el.rect.right
+      && y >= el.rect.top && y < el.rect.bottom).pop() ?? null,
+    get activeElement() { return under(root).includes(active) ? active : (under(root).find((el) => sealedRoots.some(
+      (r) => r.host === el && under(r).includes(active))) ?? null); } };
+  for (const kid of kids) root.add(kid);
+  sealedRoots.push(root);
+  return host;
+}
+export const snapshot = () => {
+  if (unreadable) throw new Error('no snapshot');
+  return { strings: ['main', 'closed'], documents: [{ frameId: 0, nodes: {
+    parentIndex: sealedRoots.map((_, i) => i), backendNodeId: sealedRoots.map((_, i) => i),
+    shadowRootType: { index: sealedRoots.map((_, i) => i), value: sealedRoots.map(() => 1) } } }] };
+};
+export const node = (i) => sealedRoots[i].childNodes[0];
+function hosted(el) { el.rect = rect(row++); return el; }
 const location = { href: 'https://example.org/' };
 export const run = (code) => new Function('location', 'document', 'getComputedStyle', 'innerWidth', 'innerHeight', code)(
   location, document, (el, side) => (side ? { content: el[side.slice(2)] ?? 'none' } : { cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
   1000, 1000);
+const deepest = (x, y) => {
+  let top = document.elementFromPoint(x, y);
+  for (let root; (root = sealedRoots.find((r) => r.host === top)) && root.elementFromPoint(x, y); ) top = root.elementFromPoint(x, y);
+  return top;
+};
 export function mouse({ type, x, y }) {
-  if (type === 'mousePressed') { active = document.elementFromPoint(x, y); steal?.(); }
+  if (type === 'mousePressed') { active = deepest(x, y); steal?.(); }
   if (type === 'mouseMoved' && hover) { hover(); hover = null; }
 }
 export function insert(text) { if (active) active.value += text; }
 export function change(what, id, value, type) {
+  if (what === 'closed') { // a closed part with a button and a box, and a password box in a closed part inside it
+    const inner = E('x-inner', {}, []), vault = E('x-vault', {}, []);
+    const press = hosted(E('button', {}, ['Vault button'])), note = hosted(E('input', { 'aria-label': 'Vault note' }, []));
+    hosted(vault); inner.rect = rect(row++);
+    const secret = E('input', { type: 'password', 'aria-label': 'Vault key' }, []);
+    secret.rect = inner.rect;
+    seal(vault, [press, note, inner]);
+    seal(inner, [secret]);
+    vault.rect = { ...press.rect, bottom: inner.rect.bottom };
+    body.add(vault);
+  }
+  if (what === 'shown') { // a password switched to plain text, with no names: only the toggle beside it says so
+    const block = E('div', {}, [E('input', {}, []), E('button', { 'aria-label': 'Show password' }, [E('svg', {}, [])])]);
+    body.add(block);
+  }
+  if (['copied', 'header', 'search', 'required', 'long', 'txt'].includes(what)) body.childNodes.length = 0; // alone on the page
+  if (what === 'copied') { // a page that shows what you type beside its box, as code editors do
+    body.add(E('div', {}, [E('input', {}, [], { value: `password ${process.env.SECRET}` }),
+      E('div', { 'aria-label': `Editing ${process.env.SECRET}` }, [`password ${process.env.SECRET}`])]));
+  }
+  if (what === 'search') { // search and email boxes are never a shown password
+    body.add(E('div', {}, [E('input', { type: 'search' }, []), E('input', { type: 'email' }, []),
+      E('button', {}, ['Sign up'])]));
+  }
+  if (what === 'required') { // the walk stops before it reaches into another box's block
+    body.add(E('div', {}, [E('div', {}, [E('input', { 'aria-label': 'City' }, []), E('button', {}, ['Go'])]),
+      E('div', {}, ['Password', E('input', { type: 'password' }, [])])]));
+  }
+  if (what === 'long') { // a long paragraph beside the label doesn't hide the label
+    body.add(E('div', {}, ['Password', E('input', {}, []), E('p', {}, ['rules '.repeat(50)])]));
+  }
+  if (what === 'txt') body.add(E('div', {}, ['Password', E('input', { type: 'txt' }, [])])); // an unknown kind is a text box
+  if (what === 'entries') {
+    for (const entry of JSON.parse(process.env.STOP)) body.add(E('input', { 'aria-label': entry }, []));
+  }
+  if (what === 'header') { // a search box beside a link to sign in
+    body.add(E('div', {}, [E('input', { 'aria-label': 'Find' }, []), E('button', {}, ['Search']),
+      E('a', { href: '/login' }, ['Log in'])]));
+  }
+  if (what === 'unreadable') unreadable = true;
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
   if (what === 'address') location.href = value;
@@ -264,7 +342,7 @@ def start(store, *steps, secret=""):
     done = subprocess.run(["node", str(SCRATCH / "fake.mjs"), str(SCRATCH / store), json.dumps(steps)],
                           capture_output=True, text=True, timeout=60, check=False,
                           env=dict(os.environ, EXTENSION=extension.as_uri(),
-                                   PAGE_FAKE=(SCRATCH / "page.mjs").as_uri(), SECRET=secret))
+                                   PAGE_FAKE=(SCRATCH / "page.mjs").as_uri(), SECRET=secret, STOP=json.dumps(STOP)))
     if done.returncode or not done.stdout:
         raise RuntimeError(done.stderr[-800:])
     return json.loads(done.stdout.splitlines()[-1])
@@ -364,9 +442,51 @@ r = start("c", ["page", "hide", "frame"], ["reply", "list"], secret=SECRET)
 check("...and says so when the page doesn't show that box",
       [f["shown"] for f in r["results"][-1]["frames"]] == [True, False], r["results"][-1]["frames"])
 check("...and changes nothing else: the page is listed, nothing refused", seen["ok"] and seen["skipped"] == 0, seen["skipped"])
+top = dict(seen["frames"][0])
+fields = top.pop("fields")
 check("the read frame reports its title, address and password field",
-      seen["frames"][0] == {"url": "https://example.org/", "title": "A page", "read": True, "shown": True, "parent": None,
-                            "fields": [{"type": "password", "autocomplete": "current-password"}]}, seen["frames"][0])
+      top == {"url": "https://example.org/", "title": "A page", "read": True, "shown": True, "parent": None}
+      and [f for f in fields if f["type"] == "password"] == [{"type": "password", "autocomplete": "current-password"}], seen["frames"][0])
+check("no box on this page is named for a stop word", not any("words" in f for f in fields), fields)
+
+
+def boxes(reply):
+    return reply["frames"][0]["fields"]
+
+
+r = start("c", ["page", "closed"], ["reply", "list"], secret=SECRET)
+closed = r["results"][-1]
+labels = {i["label"]: i for i in closed.get("items", [])}
+check("a button inside a closed part is listed", "Vault button" in labels, sorted(labels))
+check("a password box in a closed part inside a closed part is reported",
+      {"type": "password", "autocomplete": ""} in boxes(closed), boxes(closed))
+if "Vault note" in labels:
+    at = {"n": labels["Vault note"]["n"]}
+    r = start("c", ["page", "closed"], ["reply", "list"], ["ask", "peek", at], ["ask", "type", dict(at, text="hi")], secret=SECRET)
+    check("a box in a closed part takes the cursor and the text", r["results"][-1] == "ok"
+          and "Input.insertText" in r["input"], (r["results"][2:], r["input"]))
+else:
+    check("a box in a closed part takes the cursor and the text", False, sorted(labels))
+listing = ["reply", "list", {"stop": STOP}]
+r = start("c", ["page", "shown"], listing, secret=SECRET)
+check("a nameless box beside a Show password toggle says so, in Zov's own word",
+      [f.get("words") for f in boxes(r["results"][-1]) if f.get("words")] == ["password"], boxes(r["results"][-1]))
+r = start("c", ["page", "copied"], listing, secret=SECRET)
+check("a copy of your typing beside its box stays in the browser",
+      r["results"][-1]["ok"] and SECRET not in json.dumps(r["results"][-1])
+      and any("password" in f.get("words", "") for f in boxes(r["results"][-1])), boxes(r["results"][-1]))
+for what, stopped in (("header", False), ("search", False), ("required", False), ("long", True), ("txt", True)):
+    r = start("c", ["page", what], listing, secret=SECRET)
+    said = [f["words"] for f in boxes(r["results"][-1]) if f.get("words")]
+    check(f"{what}: {'the box says password' if stopped else 'no box says a stop word'}",
+          bool(said) is stopped, said)
+r = start("c", ["page", "entries"], listing, secret=SECRET)
+said = " | ".join(f.get("words", "") for f in boxes(r["results"][-1])).split(" | ")
+check("the extension finds every entry of the stop list, in every script", not set(STOP) - set(said), set(STOP) - set(said))
+check("...as Zov's own matcher does", all(WORDS.blocked_page_hits(entry) for entry in STOP), "")
+r = start("c", ["page", "unreadable"], ["reply", "list"], secret=SECRET)
+check("sealed parts that can't be had: the frame counts as not read", r["results"][-1]["frames"][0]["read"] is False,
+      r["results"][-1]["frames"][0])
 
 steps = [["reply", "list"]]
 for label in ("Notes", "Lines", "Password", "Draft", "Reply", "Send it"):

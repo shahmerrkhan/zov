@@ -334,7 +334,14 @@ async def stop_pages(zov, chrome):
         for item, cmd in ((button, "click"), (box, "type")):
             reached, r = await attempt(item, *frames, cmd=cmd)
             check(f"stop page: {what}: no {cmd}", not reached and "This part is yours" in r["text"], r)
-    fine = {"an ordinary page": [MAIN], "another frame that can't be read": [MAIN, frame("", "https://ads.example/x", read=False)],
+    stops["a password shown as plain text"] = [dict(MAIN, fields=[dict(field(), words="Show password")])]
+    stops["a box named for a password"] = [dict(MAIN, fields=[dict(field(), words="user Password")])]
+    for what in ("a password shown as plain text", "a box named for a password"):
+        for item, cmd in ((button, "click"), (box, "type")):
+            reached, r = await attempt(item, *stops[what], cmd=cmd)
+            check(f"stop page: {what}: no {cmd}", not reached and "This part is yours" in r["text"], r)
+    fine = {"an ordinary page": [MAIN], "an ordinary search box": [dict(MAIN, fields=[dict(field("search"), words="Search Go")])],
+            "a frame that isn't shown and can't be read": [MAIN, frame(shown=False, read=False)],
             "a word only in the site's name or the question part": [dict(MAIN, url="https://payment.example/news?next=login#login")],
             "a field with an ordinary hint": [dict(MAIN, fields=[field(hint="street-address")])],
             "a password box in a frame that isn't shown": [MAIN, frame(shown=False, fields=[field("password")])]}
@@ -357,6 +364,23 @@ async def stop_pages(zov, chrome):
                              ("fields that make no sense", [dict(MAIN, fields="x")], 0)):
         reached, r = await attempt(button, *frames, at=at)
         check(f"a report with {what}: no click", not reached and "couldn't check" in r["text"], r)
+    # A frame on show that can't be read: one more look, and then no.
+    bad, good = {"frames": [MAIN, frame("", "https://ads.example/x", read=False)]}, {"frames": [MAIN, frame()]}
+    for item, cmd in ((button, "click"), (box, "type")):
+        for what, looks, works in (("reads on the second look", [bad, good], True), ("never reads", [bad], False)):
+            await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[item], skipped=0, frames=[MAIN]))
+            chrome.looks, chrome.looked = {1: [dict(look, frame=0) for look in looks]}, 0
+            got = asyncio.ensure_future(chrome.answer(ok=True, role=item["role"]))
+            r = await terminal(*((cmd, "1", "x") if cmd == "type" else (cmd, "1")))
+            await asyncio.sleep(0.05)
+            reached = got.done() and got.result()["cmd"] == cmd
+            if not got.done():
+                await terminal("scroll", "down")
+                await got
+            twice = chrome.looked == 2
+            chrome.looks = {}
+            check(f"another frame that {what}: {cmd if works else 'no ' + cmd}, after two looks",
+                  reached == works and twice and (r["ok"] if works else "couldn't check" in r["text"]), (r, reached, twice))
     for what, item in {"I'm not a robot": thing(1, "I'm not a robot", "checkbox"), "Sign in": thing(1, "Sign in"),
                        "a description that says it": thing(1, "Next", texts={"description": "Goes to checkout"}),
                        "an HTML name that says it": thing(1, "Next", texts={"name": "login"})}.items():
@@ -446,6 +470,12 @@ async def ask_first(zov, chrome):
         check(f"only a plain yes counts, not {says!r}", not reached, r)
     reached, r, asked = await attempt(thing(1, "Send", "text box"), cmd="type")
     check("typing in a box called Send asks nothing", reached and not asked, (r, asked))
+
+    # A second look taken for an unreadable frame must not forget what the first one saw change.
+    dark = {"frames": [MAIN, dict(MAIN, parent=0, read=False, shown=True)]}
+    reached, r, asked = await attempt(thing(1, "Send"), looks=[{}, dict(dark, same=False), {}], says=True)
+    check("after yes: changed, then one frame unreadable for a moment: still no click",
+          not reached and "changed just before" in r["text"], (r, chrome.looked))
 
     # Fix 4: after yes everything must be as it was, and the page is judged again.
     for what, second, why in (("the button's row, its boxes or the address changed", {"same": False}, "changed just before"),
