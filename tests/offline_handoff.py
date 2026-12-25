@@ -174,10 +174,11 @@ until(lambda: sm._typer.calls != []); spin(0.1)
 # ---- G. what is never handed off
 TERM = st.WritingTarget(90, 900, "Xfce4-terminal", "t", 0, 0, 10, 10)
 setup(fg_delay=0.6); sm._writing_target = TERM; CURRENT[0] = TERM; ask(FG_REQ)
-ok = until(lambda: sm._state == st.CompanionState.IDLE and sm._typer.calls != [], 4.0)
-check("G. a terminal request is never handed off (it is typed plainly, in the foreground)", ok and handoffs() == [] and sm.background_count() == 0)
+ok = until(lambda: sm._state == st.CompanionState.IDLE and clip != [], 4.0)
+check("G. a request from an app that isn't a browser is never handed off: shown and copied, in the foreground",
+      ok and handoffs() == [] and sm.background_count() == 0 and sm._typer.calls == [] and sm._typer.activated == [], (clip, sm._typer.calls))
 setup(delay=3.0, fg_delay=0.6)
-for i in range(3): sm._tasks.start(__import__("gate_fakes").words(f"filler {i} very long"), st.WritingTarget(200 + i, 5151, "Mousepad", "x", 0, 0, 10, 10),
+for i in range(3): sm._tasks.start(__import__("gate_fakes").words(f"filler {i} very long"), st.WritingTarget(200 + i, 5151, "Firefox", "x", 0, 0, 10, 10),
                                   payload=st.ParsedPrompt(__import__("gate_fakes").words(f"filler {i} very long"))).reminded = True
 ask(FG_REQ)
 ok = until(lambda: sm._state == st.CompanionState.IDLE and sm._typer.calls != [], 4.0)

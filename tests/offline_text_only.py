@@ -288,15 +288,15 @@ def fake_region(x, y, w, h, *a, **k):
 st.cleared_region = fake_region
 st.cleared_screens = lambda i: regions.append("all") or screens()
 st.enumerate_monitors = lambda: [MonitorInfo(1, 0, 0, 1920, 1080)]
-CURRENT = [NOTES]
+# Write types in browser windows only (step 5): the through-Clicky checks use a browser.
+WEB = WritingTarget(51, 5151, "Firefox", "notes.txt - Mousepad", 0, 0, 1200, 800)
+CURRENT = [WEB]
 st.refresh_target = lambda t: CURRENT[0]
 class CountingTyper:
     def __init__(self): self.calls = []
     async def activate(self, target): return True
     async def type_draft(self, target, draft, cancel, where="caret"):
         self.calls.append(draft); return TY.TypeResult(True, TY.Method.INSERT, draft, len(draft))
-    async def replace_previous(self, previous, new, cancel):
-        self.calls.append(new); return TY.TypeResult(True, TY.Method.REPLACE, new, len(new))
     async def rewrite_part(self, target, old, new, cancel):
         self.calls.append(new); return TY.TypeResult(True, TY.Method.REWRITE, new, len(new))
     async def aclose(self): pass
@@ -311,11 +311,11 @@ class TestLimits:
 sm._usage = TestLimits(sm._usage)
 settings.my_name = "Sam Tester"
 
-def write(gem, target=NOTES, boxes=EASY, last_fill=None, my_name="Sam Tester", saved=None, extra=0.3):
+def write(gem, target=WEB, boxes=EASY, last_fill=None, my_name="Sam Tester", saved=None, extra=0.3):
     WIN_BOXES[:] = boxes; CURRENT[0] = target; regions.clear(); RECORDS.clear()
     settings.my_name = my_name; sm._persisted.my_name = saved
     sm._usage.limited.clear(); sm._typer = CountingTyper(); sm._gemini = gem; clip.clear()
-    sm._writing_target = target; sm._last_draft = None; sm._last_fill = last_fill
+    sm._writing_target = target; sm._last_fill = last_fill
     sm._persisted.agent_mode = "writing"; sm._router = Router(); sm._web_search = None
     ov.prompt_submitted.emit(REQ, None, AskOptions()); app.processEvents()
     task = sm._current_task
@@ -325,29 +325,20 @@ def write(gem, target=NOTES, boxes=EASY, last_fill=None, my_name="Sam Tester", s
 def kinds2(gem): return [("text" if c["images"] == 0 else "shot", "fast" if c["model"] == FAST else "strong") for c in gem.calls]
 T1, S1 = go(f"text only typed {M}"), go(f"screenshot typed {M}")
 
-gem = Gem(**{FAST: [T1]})
+# Write types in a browser only. Anything else: no look at the window, no question about it, nothing
+# typed, the draft shown and copied.
+for cls in ("Mousepad", "Slack", "Xfce4-terminal", "Code", "Thunderbird", "Neverheardofit", "Operator", ""):
+    gem = Gem(**{FAST: [T1, S1]})
+    typed = write(gem, target=WritingTarget(51, 5151, cls, "notes", 0, 0, 1200, 800))
+    check(f"Clicky in a window of {cls or 'an unreadable class'!r}: nothing typed, no question asked, no screenshot",
+          typed == [] and gem.calls == [] and getattr(gem, "browser_asks", 0) == 0 and regions == [], (typed, kinds2(gem), regions))
+    check("...and the draft is shown and copied, with the reason",
+          len(clip) == 1 and clip[0] == ov._bubble.text() and "only in a web browser" in sm._explanation
+          and "copied to your clipboard" in sm._explanation, (len(clip), sm._explanation))
+gem = Gem(**{FAST: [S1]})
 typed = write(gem)
-check("Clicky easy: typed once, from the text-only plan, no screenshot taken",
-      typed == [f"text only typed {M}"] and kinds2(gem) == [("text", "fast")] and regions == [], (typed, kinds2(gem), regions))
-check("Clicky easy: the log has the text-only line and no user text",
-      any("text only: go" in x for x in RECORDS) and leaks() == [], leaks())
-
-gem = Gem(**{FAST: ['{"status": "need_screen"}', S1]})
-typed = write(gem)
-check("Clicky need the screen: typed once, from the screenshot plan",
-      typed == [f"screenshot typed {M}"] and kinds2(gem) == [("text", "fast"), ("shot", "fast")] and len(regions) == 1, (typed, kinds2(gem)))
-gem = Gem(**{FAST: [f"{M} not json", S1]})
-typed = write(gem)
-check("Clicky unreadable: typed once, from the screenshot plan",
-      typed == [f"screenshot typed {M}"] and kinds2(gem) == [("text", "fast"), ("shot", "fast")], (typed, kinds2(gem)))
-gem = Gem(**{FAST: [(1.0, T1), S1]})
-typed = write(gem, extra=1.0)
-check("Clicky text-only too slow: typed once from the screenshot plan; its late reply is never typed",
-      typed == [f"screenshot typed {M}"] and gem.calls[0]["cancelled"], (typed, kinds2(gem)))
-gem = Gem(**{FAST: [json.dumps(dict(status="unsure", steps=[{"text": "x"}])), S1]})
-typed = write(gem)
-check("Clicky unsure: no click wait from the text-only answer; typed once from the screenshot plan",
-      typed == [f"screenshot typed {M}"], typed)
+check("Clicky in a browser: typed once, from the screenshot plan",
+      typed == [f"screenshot typed {M}"] and kinds2(gem) == [("shot", "fast")] and len(regions) == 1, (typed, kinds2(gem)))
 check("leaks: none of the Clicky runs logged user text", leaks() == [], leaks())
 
 ADD = json.dumps(dict(status="go", why="", name_on_screen=None,
@@ -359,20 +350,20 @@ def clicky_normal(name, plan=S1, **kw):
           len(typed) == 1 and typed[0].endswith(f"screenshot typed {M}") and kinds2(gem) == [("shot", "fast")], (typed, kinds2(gem)))
 # a follow-up: what Clicky typed last time is still in its box (since Phase A commit c that is what makes it one)
 clicky_normal("a follow-up", plan=ADD, boxes=[SEARCH_FULL, field("0:1", "editor", multi=True, focused=True, y=60, text="before")],
-              last_fill=(NOTES.window_id, [F.Earlier("before", "message", "editor", EMPTY_FOCUSED)]))
+              last_fill=(WEB.window_id, [F.Earlier("before", "message", "editor", EMPTY_FOCUSED)]))
 clicky_normal("a browser", target=CHROME)
 clicky_normal("the focused box has text", plan=ADD, boxes=[SEARCH_FULL, field("0:1", "editor", multi=True, focused=True, y=60, text="hi")])
 clicky_normal("another empty box", boxes=[field("0:2", "title", y=20), EMPTY_FOCUSED])
 clicky_normal("no focused box", boxes=[SEARCH_FULL, field("0:1", "editor", multi=True, y=60)])
-# the name: unknown (no setting, nothing saved) and the text-only plan signs → screenshot plan with the name on screen
-gem = Gem(**{FAST: [go("Hi\n\n{MY_NAME}"), go(f"Hi {M}\n\n{{MY_NAME}}", name="Sam Screen")]})
+# the name: unknown (no setting, nothing saved) and the plan signs → the plan with the name on screen
+gem = Gem(**{FAST: [go(f"Hi {M}\n\n{{MY_NAME}}", name="Sam Screen")]})
 typed = write(gem, my_name="", saved=None)
 check("Clicky name unknown, plan signs: the screenshot plan typed once, signed with the name on screen",
-      typed == [f"Hi {M}\n\nSam Screen"] and kinds2(gem) == [("text", "fast"), ("shot", "fast")], (typed, kinds2(gem)))
+      typed == [f"Hi {M}\n\nSam Screen"] and kinds2(gem) == [("shot", "fast")], (typed, kinds2(gem)))
 gem = Gem(**{FAST: [go("Hi\n\n{MY_NAME}")]})
 typed = write(gem, my_name="", saved="Sam Saved")
-check("Clicky name saved earlier, plan signs: the text-only plan typed once, with the saved name",
-      typed == ["Hi\n\nSam Saved"] and kinds2(gem) == [("text", "fast")], (typed, kinds2(gem)))
+check("Clicky name saved earlier, plan signs: typed once, with the saved name",
+      typed == ["Hi\n\nSam Saved"] and kinds2(gem) == [("shot", "fast")], (typed, kinds2(gem)))
 settings.my_name = "Sam Tester"; sm._persisted.my_name = None
 
 st.check_plan = real_check_plan

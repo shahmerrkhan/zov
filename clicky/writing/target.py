@@ -13,14 +13,6 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-# WM_CLASS names of terminals: there Enter would run the text as a command,
-# so drafts are typed without line breaks and Enter is never pressed.
-TERMINAL_CLASSES = {
-    "xfce4-terminal", "gnome-terminal", "gnome-terminal-server", "konsole", "xterm", "uxterm",
-    "kitty", "alacritty", "tilix", "terminator", "wezterm", "org.wezfurlong.wezterm", "urxvt",
-    "st-256color", "foot", "terminology", "qterminal", "lxterminal", "mate-terminal", "ptyxis",
-}
-
 
 @dataclass(frozen=True)
 class WritingTarget:
@@ -32,10 +24,6 @@ class WritingTarget:
     y: int
     width: int
     height: int
-
-    @property
-    def is_terminal(self) -> bool:
-        return self.app_class.lower() in TERMINAL_CLASSES
 
     @property
     def app_name(self) -> str:

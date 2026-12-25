@@ -4,7 +4,7 @@
   (commits 3 and 4b of plan-providers; Groq's pictures are ON, for Vision answers and Write drafts only): a
   normal request gets one Groq try (3 s) first; the strong button (or auto strong) runs strong, Groq as the
   backup, then fast. Groq's answer never moves the pointer (no size is trusted, so nothing is padded). Small
-  screenshot checks and Act mode never come through here: they call Gemini directly. No try and no backup
+  screenshot checks never come through here: they call Gemini directly. No try and no backup
   if Groq's pictures were switched off (the client's `TAKES_IMAGES`), with an empty GROQ_VISION_MODEL, while "groq-pictures" is
   cooling, or with more than 3 pictures. With no Gemini key Groq is the only answer (10 s when strong), with
   a plain error when it fails or is cooling; with its pictures off the request gets an error and nothing is

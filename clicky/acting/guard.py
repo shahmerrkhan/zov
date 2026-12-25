@@ -16,7 +16,7 @@ LINE_BREAK_KEY = "shift+Return"
 # Every key the typing code may send (typer.py). Anything else is refused.
 ALLOWED_KEYS = frozenset({
     "ctrl+Home", "ctrl+End",  # to the start or end of a box
-    "ctrl+a", "ctrl+v", "ctrl+shift+v",  # select all, paste (terminals: Ctrl+Shift+V)
+    "ctrl+a", "ctrl+v",  # select all, paste
     "BackSpace", "ctrl+z",  # a follow-up rewrite: remove Clicky's own selected text, undo a surprise
     LINE_BREAK_KEY,
 })

@@ -1,6 +1,6 @@
 """What a Write draft becomes, and where each piece goes, in the window the user was in.
 
-Before any draft is typed (every Write draft, however it started; never for terminals):
+Before any draft is typed (every Write draft for a browser window, however it started; other apps get none):
   1. a screenshot of the window the text is for (only the part on screen; every monitor when
      none of it is), Clicky's own windows hidden, read by Gemini at medium detail;
   2. the window's text boxes, from accessibility (name, kind, position, focus, the text in it);
@@ -13,7 +13,7 @@ Before any draft is typed (every Write draft, however it started; never for term
      The fast stage only: when its first request hasn't answered by SECOND_REQUEST_S, the
      same request is sent once more, and the first readable answer of the two is used (`_race`).
      The easy case (`easy_case`: not a follow-up, the focused box is the only empty box, not a
-     browser) first asks the fast model without the screenshot (TEXT_ONLY_TIMEOUT_S); it may
+     browser; never for Zov itself now that Write types only in browsers) first asks the fast model without the screenshot (TEXT_ONLY_TIMEOUT_S); it may
      answer "need the screen". That answer, "unsure", an unreadable reply, a failure, or a plan
      that needs the user's name while it isn't known yet: the screenshot is taken and the steps
      above run. Every request's timer is cut to what is left of one budget (the three stage
@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from functools import lru_cache
 
+from ..acting.windows import window_under_pointer
 from ..acting.closeup import Ask as CloseupAsk
 from ..acting.closeup import ask_in_time
 from ..acting.guard import CLOSEUP_LIMIT_S
@@ -67,7 +68,7 @@ from ..privacy import gate
 from ..progress import valid_hints
 from ..screen.capture import CapturedScreen
 from .blank import CODES_LIMIT, ROLES_LIMIT, blank_note, holds_only_objects, is_empty
-from .browsers import BrowserCheck, listed
+from .browsers import ONLY_BROWSERS, BrowserCheck, listed, may_type_in
 from .target import WritingTarget, active_window_target
 from .typer import _run, atspi, find_span
 
@@ -1293,10 +1294,13 @@ async def click_at(
 ) -> tuple[bool, str, Field | None]:
     """The backup: click the point in the remembered window, then put the pointer back.
 
-    Only while that window is active, and only once `spot_check` says the spot is a text box;
+    Only while that window is active and really under the pointer, and only once `spot_check` says the
+    spot is a text box;
     afterwards the window must still be active and the editable box under the point must
     have focus, or it counts as failed (nothing is typed).
     """
+    if not may_type_in(target):
+        return False, ONLY_BROWSERS, None
     if not _is_active(target):
         return False, f"{target.app_name} isn't the active window", None
     if not (target.x <= point[0] < target.x + target.width and target.y <= point[1] < target.y + target.height):
@@ -1315,7 +1319,10 @@ async def click_at(
         return False, f"{target.app_name} isn't the active window", None
     before = await pointer_position()
     try:
-        await _run("xdotool", "mousemove", "--sync", str(point[0]), str(point[1]), "click", "1", timeout=3)
+        await _run("xdotool", "mousemove", "--sync", str(point[0]), str(point[1]), timeout=3)
+        if window_under_pointer() != target.window_id:
+            return False, "another window is over that spot, so Zov didn't click", None
+        await _run("xdotool", "click", "1", timeout=3)
     except (TimeoutError, OSError):
         return False, "couldn't click there", None
     finally:
@@ -1342,6 +1349,8 @@ async def move_to(
 
     Returns the box that has focus afterwards, read again, so the caller sees its text as it is now.
     """
+    if not may_type_in(target):
+        return False, ONLY_BROWSERS, None
     if place.field is not None:
         if target.pid is None:
             return False, "the window has no process", None

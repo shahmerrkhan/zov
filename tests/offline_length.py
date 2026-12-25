@@ -219,7 +219,6 @@ st.cleared_region = lambda *a: shot
 st._monitor_index_at_cursor = lambda: 1
 class NoTyper:
     async def type_draft(self, *a): raise AssertionError("must not type")
-    async def replace_previous(self, *a): raise AssertionError("must not type")
     async def aclose(self): pass
 
 FASTM, STRONGM = settings.gemini_fast_model, settings.gemini_model

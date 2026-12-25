@@ -185,7 +185,7 @@ exec(compile(head.replace("PASS = []", "PASS = __import__('builtins').__dict__.s
 exec(compile(harness, "harness_state", "exec"), ns)
 sys.argv = _argv
 sm, st, ov, app, loop, F, TY = ns["sm"], ns["st"], ns["ov"], ns["app"], ns["loop"], ns["F"], ns["TY"]
-NOTES, EASY, clip, AskOptions, CURRENT = ns["NOTES"], ns["EASY"], ns["clip"], ns["AskOptions"], ns["CURRENT"]
+NOTES, EASY, clip, AskOptions, CURRENT = ns["WEB"], ns["EASY"], ns["clip"], ns["AskOptions"], ns["CURRENT"]
 from clicky.acting import windows as WN
 from clicky.llm.gemini import GeminiReply
 from clicky.llm.model_router import ModelChoice, RoutedAnswer
@@ -200,6 +200,7 @@ st.active_window_target = lambda: OTHER
 class Typer(ns["CountingTyper"]):
     def __init__(self): super().__init__(); self.activated = []
     async def activate(self, target): self.activated.append(target.window_id); return True
+    give_back_focus = activate
 class SlowRouter:
     """A draft per request text; background drafts take `delay` seconds."""
     def __init__(self, delay=0.15): self.delay, self.calls = delay, []
@@ -228,7 +229,7 @@ def setup(delay=0.15, idle=10.0, boxes=EASY):
     sm._tasks.cancel_all(); sm._tasks._typed_boxes.clear(); sm._tasks._tasks.clear()
     sm._reminder = None; sm._tasks._held_at = None
     sm._typer = Typer(); sm._gemini = PlanGem(); sm._router = SlowRouter(delay); sm._web_search = None
-    sm._usage.limited.clear(); sm._writing_target = NOTES; sm._last_draft = None; sm._last_fill = None
+    sm._usage.limited.clear(); sm._writing_target = NOTES; sm._last_fill = None
     sm._persisted.agent_mode = "writing"; sm._persisted.speak_on = False; ns["settings"].my_name = "Sam Tester"
 def ask(text):
     ov.prompt_submitted.emit(text, None, AskOptions()); app.processEvents()
@@ -293,7 +294,7 @@ ok = until(lambda: clip != [], 4.0)
 check("the window never comes back: the finished draft is kept in the bubble and copied, with the exact reason",
       ok and clip == [f"BG draft {MARK}"] and sm._typer.calls == [] and "closed or hidden" in sm._explanation, (clip, sm._explanation))
 
-setup(); INFO[NOTES.window_id] = WN.WindowInfo(NOTES.window_id, NOTES.pid, "Firefox", "x", 0, 0, 1, 1); ask(BG_REQ)
+setup(); INFO[NOTES.window_id] = WN.WindowInfo(NOTES.window_id, NOTES.pid, "Opera", "x", 0, 0, 1, 1); ask(BG_REQ)
 ok = until(lambda: clip != [], 3.0)
 check("the window is a different app now: nothing typed there, draft kept and copied", ok and sm._typer.calls == [] and "different app" in sm._explanation)
 

@@ -12,6 +12,8 @@
 
 The answer only says browser or not. It never allows a click, a key or a step.
 Used by the where-to-type check (a web page's boxes are never the easy case, fields.py).
+
+Write types in browser windows only: `may_type_in` (the exact list, never a name stem or the model).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from ..llm.gemini import GeminiErrorKind, GeminiRequest, classify_error
 from ..privacy import check as privacy_check
 from ..privacy import gate
 from ..llm.length import DailyLimits, TextModel
+from .target import WritingTarget
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +112,17 @@ def listed(app_class: str | None) -> bool:
     if not cls:
         return False
     return cls in KNOWN_CLASSES or cls.startswith(WEBAPP_PREFIX) or any(stem in cls for stem in STEMS)
+
+
+ONLY_BROWSERS = "Zov types only in a web browser"
+
+
+def may_type_in(target: WritingTarget | None) -> bool:
+    """May Write type, click or move focus in this window? Only when its class is exactly a known browser's
+    or a browser's web-app window. A name that only resembles one, an unknown or unreadable class is a no,
+    and no model is ever asked: its yes would allow typing."""
+    cls = _norm(target.app_class) if target is not None else ""
+    return cls in KNOWN_CLASSES or cls.startswith(WEBAPP_PREFIX)
 
 
 def not_a_browser(app_class: str | None) -> bool:

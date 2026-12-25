@@ -70,11 +70,11 @@ check("request line: a single request that is too slow is logged as timed out",
       [(g[1], g[4]) for g in sorted(got)] == [("fast", "timed out"), ("strong", "timed out"), ("fast retry", "timed out")], request_lines())
 
 # the text-only request (the easy case) is request 1 of its check
-r = run(Gem(fast=[json.dumps({"status": "need_screen"}), go(box=2)]), target=NOTES, boxes=EASY)
+r = run(Gem(fast=[json.dumps({"status": "need_screen"}), go(box=2)]), target=ns["NOTES"], boxes=EASY)
 got = requests()
 check("request line: a text-only request that needs the screen is logged as not used, the next one wins",
       [(g[0], g[1], g[4]) for g in sorted(got)] == [("1", "fast, text only", "not used"), ("2", "fast", "won")], request_lines())
-r = run(Gem(fast=[go(box=2)]), target=NOTES, boxes=EASY)
+r = run(Gem(fast=[go(box=2)]), target=ns["NOTES"], boxes=EASY)
 check("request line: a text-only request that is used is logged as won",
       [(g[1], g[4]) for g in requests()] == [("fast, text only", "won")] and r.text_only, request_lines())
 check("request line: no draft text in any of these logs", leaks() == [], leaks())

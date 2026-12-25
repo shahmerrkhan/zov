@@ -218,6 +218,25 @@ def compositor_owner(disp=None) -> int | None:
             disp.close()
 
 
+def window_under_pointer() -> int | None:
+    """The app window a click right now would land in: the one X itself finds under the pointer (an
+    overlay that lets clicks through doesn't count). None when it can't be told."""
+    try:
+        from Xlib import display
+
+        disp = display.Display()
+        try:
+            child = disp.screen().root.query_pointer().child
+            if not child:
+                return None
+            client = _client_of(disp, child)
+            return int((client or child).id)
+        finally:
+            disp.close()
+    except Exception:  # noqa: BLE001 - no X11 or the window just closed: can't be told
+        return None
+
+
 def active_window_id() -> int | None:
     try:
         from Xlib import X, display

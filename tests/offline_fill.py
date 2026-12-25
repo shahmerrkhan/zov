@@ -138,6 +138,7 @@ class Clicks:
         now = None
         for at, box in self.script:
             if t >= at: now = box
+        if now == FL.ELSEWHERE: return now
         return (WIN, now) if now is not None else None
     async def match(self, pieces, box, target):
         self.matches.append(box.name)
@@ -171,6 +172,14 @@ c = Clicks([(0, TO), (0.05, BODY)], replies=[(0.15, "Done.")])
 o = wait(c, ONE)
 check("one piece: nothing typed on the click, then 'done' types it into the box clicked last",
       o.ended == "all" and c.typed == [("Message Body", "I'll be there by 5.")] and c.matches == [])
+c = Clicks([(0, BODY), (0.05, FL.ELSEWHERE)], replies=[(0.15, "done")])
+o = wait(c, ONE, wait_s=0.4)
+check("one piece: a box clicked, then an app that isn't a browser, then 'done' → nothing typed in the box left behind, and it says why",
+      c.typed == [] and o.ended == "timeout" and any("only in a web browser" in s for s in c.status)
+      and any("Click the box first" in s for s in c.status), (o.ended, c.typed, c.status))
+c = Clicks([(0, FL.ELSEWHERE), (0.05, BODY)], replies=[(0.15, "done")])
+o = wait(c, ONE)
+check("...starting in another app, then clicking a box in a browser: 'done' types there", o.ended == "all" and [t[0] for t in c.typed] == ["Message Body"])
 c = Clicks([(0, BODY), (0.05, None)], replies=[(0.1, "done")])
 o = wait(c, ONE)
 check("one piece: while the user types 'done' in Clicky (no box has focus) the clicked box is kept", c.typed == [("Message Body", "I'll be there by 5.")])
@@ -323,6 +332,7 @@ async def fake_run(*cmd, stdin=None, timeout=5.0):
 TY.atspi, TY._run = fake_atspi, fake_run
 async def no_sleep(s): pass
 real_sleep = asyncio.sleep
+TY._is_active = lambda t: True  # the pretend browser window stays the active one
 typer = TY.DraftTyper()
 async def fake_type_draft(target, draft, cancel, where="caret"):
     keys.append(("typed", draft)); box.text = box.text[:cut] + draft + box.text[cut:]; return TypeResult(True, "typed key by key", draft, len(draft))
@@ -354,7 +364,7 @@ check("rewrite_part: the box changed more than expected → undone (ctrl+z), not
       not r.typed and "undone" in r.why_not and keys == ["BackSpace", "ctrl+z"], (r, keys))
 TY._run = fake_run
 term = WritingTarget(5, 4243, "Xfce4-terminal", "bash", 0, 0, 800, 600)
-check("rewrite_part: never in a terminal", not asyncio.run(typer.rewrite_part(term, SIGNED, NEW, asyncio.Event())).typed)
+check("rewrite_part: never outside a browser", not asyncio.run(typer.rewrite_part(term, SIGNED, NEW, asyncio.Event())).typed)
 
 print(f"\n{sum(PASS)}/{len(PASS)} passed")
 sys.exit(0 if all(PASS) else 1)

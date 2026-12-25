@@ -98,7 +98,6 @@ class Search:
 
 class NoTyper:
     async def type_draft(self, *a): raise AssertionError("must not type")
-    async def replace_previous(self, *a): raise AssertionError("must not type")
     async def aclose(self): pass
 
 class FakeSpeech:

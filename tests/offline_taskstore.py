@@ -7,7 +7,7 @@ from harness_bg import *
 from clicky import taskstore as TS
 PATH = TS.store_path()
 def rec(i=1, **k):
-    r = dict(id=f"id{i}", request=f"request {MARK}", draft=f"draft {MARK}", target=dict(window_id=7, pid=70, app_class="Mousepad", app_name="mousepad"),
+    r = dict(id=f"id{i}", request=f"request {MARK}", draft=f"draft {MARK}", target=dict(window_id=7, pid=70, app_class="Firefox", app_name="firefox"),
              follow_up=False, earlier=[], tries=0, attempts=0, typing_started=False, ready_at=None, length=None, strong=False)
     r.update(k); return r
 def mode(p): return stat.S_IMODE(os.lstat(p).st_mode)
@@ -63,7 +63,7 @@ setup(idle=0.0); ask(BG_REQ); until(lambda: logged("draft ready"))
 disk = on_disk(); raw = open(PATH).read()
 check("a pending task is saved with its request, draft, window ids, app class and name, tries and times",
       len(disk) == 1 and disk[0]["request"] == BG_REQ and disk[0]["draft"] == f"BG draft {MARK}"
-      and disk[0]["target"] == dict(window_id=NOTES.window_id, pid=NOTES.pid, app_class="Mousepad", app_name="mousepad")
+      and disk[0]["target"] == dict(window_id=NOTES.window_id, pid=NOTES.pid, app_class="Firefox", app_name="firefox")
       and disk[0]["tries"] == 0 and disk[0]["typing_started"] is False and isinstance(disk[0]["ready_at"], float), disk)
 check("the page title is not in the file", "notes.txt" not in raw)
 check("the file is owner-only", mode(PATH) == 0o600)
@@ -98,7 +98,7 @@ check("a task saved while its draft was still being written has no draft in the 
 sm._router = SlowRouter(0.05); n = sm.resume_background(); ok = until(lambda: sm._typer.calls != [])
 check("after the restart its draft is written and typed, once", n == 1 and ok and sm._typer.calls == [f"BG typed {MARK}"] and len(sm._router.calls) == 1)
 
-setup(); TS.save([rec(1, typing_started=True, target=dict(window_id=NOTES.window_id, pid=NOTES.pid, app_class="Mousepad", app_name="mousepad"), ready_at=time.time())])
+setup(); TS.save([rec(1, typing_started=True, target=dict(window_id=NOTES.window_id, pid=NOTES.pid, app_class="Firefox", app_name="firefox"), ready_at=time.time())])
 n = sm.resume_background(); ok = until(lambda: clip != [])
 spin(0.3)
 check("a task that had started typing before the restart is never typed again",
@@ -107,12 +107,12 @@ check("its draft goes to the bubble and the clipboard, saying it may have been p
       "may have been partly typed" in sm._explanation and logged("bubble: showed background_restarted_mid_typing"), sm._explanation)
 check("and it leaves the file", not os.path.exists(PATH))
 
-HERE = dict(window_id=NOTES.window_id, pid=NOTES.pid, app_class="Mousepad", app_name="mousepad")
+HERE = dict(window_id=NOTES.window_id, pid=NOTES.pid, app_class="Firefox", app_name="firefox")
 setup(); INFO.clear(); CURRENT[0] = None; sm._tasks._gaps_s = (0.01,)
 TS.save([rec(1, target=HERE, ready_at=time.time())]); sm.resume_background(); ok = until(lambda: clip != [], 6.0)
 check("after a restart the window id is gone: every try counts as 'window closed', nothing is typed anywhere",
       ok and sm._typer.calls == [] and len(logged("retry (window_gone)")) == 10 and "closed or hidden" in sm._explanation, len(logged("retry (window_gone)")))
-setup(); INFO[NOTES.window_id] = WN.WindowInfo(NOTES.window_id, 9999, "Mousepad", "other", 0, 0, 10, 10); sm._tasks._gaps_s = (0.01,)
+setup(); INFO[NOTES.window_id] = WN.WindowInfo(NOTES.window_id, 9999, "Firefox", "other", 0, 0, 10, 10); sm._tasks._gaps_s = (0.01,)
 TS.save([rec(1, target=HERE, ready_at=time.time())]); sm.resume_background(); ok = until(lambda: clip != [], 6.0)
 check("the same window number now belongs to another process: never typed into", ok and sm._typer.calls == [] and logged("retry (window_gone)"))
 setup(); TS.save([rec(1, target=HERE, ready_at=time.time() - 700)]); sm.resume_background(); ok = until(lambda: clip != [])
@@ -139,7 +139,7 @@ sm.cancel_background(); spin(0.2)
 
 # ---- Quit drops the pending tasks
 setup(idle=0.0, delay=0.05); ask(BG_REQ); until(lambda: logged("draft ready"))
-sm._tasks.start(__import__("gate_fakes").words(f"second very long {MARK}"), st.WritingTarget(88, 5151, "Mousepad", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words(f"second very long {MARK}")))
+sm._tasks.start(__import__("gate_fakes").words(f"second very long {MARK}"), st.WritingTarget(88, 5151, "Firefox", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words(f"second very long {MARK}")))
 until(lambda: len(logged("draft ready")) == 2)
 newest = max(sm._tasks.running(), key=lambda t: t.ready_at).draft
 sm.user_quit(); loop.run_until_complete(sm._close_tasks()); IDLE[0] = 10.0; spin(0.3)

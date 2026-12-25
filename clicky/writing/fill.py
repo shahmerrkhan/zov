@@ -29,6 +29,7 @@ from dataclasses import field as dc_field
 from ..logsafe import log_name
 from ..privacy import gate
 from .blank import holds_only_objects, is_empty
+from .browsers import ONLY_BROWSERS
 from .fields import (
     ADD_END,
     ADD_START,
@@ -427,7 +428,8 @@ class WaitOutcome:
     why: str = ""  # "failed": why the typing didn't work
 
 
-Poll = Callable[[], Awaitable[tuple[WritingTarget, Field] | None]]
+ELSEWHERE = "elsewhere"  # a poll's answer: the user is in an app that isn't a browser
+Poll = Callable[[], Awaitable[tuple[WritingTarget, Field] | str | None]]
 Match = Callable[[list[Step], Field, WritingTarget], Awaitable[tuple[int | None, str]]]
 TypeInto = Callable[[WritingTarget, Field, str], Awaitable[TypeResult]]
 
@@ -448,10 +450,12 @@ async def click_wait(
     Several pieces: each box the user clicks gets the piece that fits it (no "done"
     needed in between); the wait ends once all are typed, or early on "done".
     Anything else the user sends ends the wait (it runs as a new question). After
-    `wait_s` without a piece typed, the wait ends with nothing more typed.
+    `wait_s` without a piece typed, the wait ends with nothing more typed. Going to an app that isn't a
+    browser forgets the box clicked before: "done" there never types into a box the user left.
     """
     rest, outcome = list(pieces), WaitOutcome()
     first = await poll()
+    first = None if first == ELSEWHERE else first
     baseline = first[1] if first else None  # focus at the start isn't a click
     last: tuple[WritingTarget, Field] | None = first
     handled: Field | None = baseline
@@ -486,6 +490,11 @@ async def click_wait(
             outcome.ended = "all"
             break
         now = await poll()
+        if now == ELSEWHERE:
+            if last is not None:
+                on_status(f"{ONLY_BROWSERS}. Click a box on a page there.")
+            last = None
+            continue
         if now is None:
             continue
         last = now

@@ -67,7 +67,7 @@ check("normal page titles are not blocked",
 
 # ---------- keys
 check("the typing code's keys are allowed",
-      all(G.key_allowed(k) for k in ("ctrl+Home", "ctrl+End", "ctrl+a", "ctrl+v", "ctrl+shift+v", "BackSpace", "ctrl+z")))
+      all(G.key_allowed(k) for k in ("ctrl+Home", "ctrl+End", "ctrl+a", "ctrl+v", "BackSpace", "ctrl+z")))
 banned = ["Return", "KP_Enter", "ctrl+Return", "shift+ctrl+Return", "Delete", "KP_Delete", "alt+F4", "ctrl+w", "ctrl+q",
           "Tab", "space", "ctrl+Enter", "Enter", "super", "ctrl+shift+w", "alt+Return"]
 check("Enter, Ctrl+Enter, Delete, Alt+F4, Ctrl+W, Ctrl+Q, Tab, Space… are never allowed",
@@ -78,7 +78,7 @@ check("control characters are never typed key by key",
       and G.text_safe_for_keys("Hey Sam,\n\nThanks 👋🏽 ✓ é"))
 
 # The typer with fake xdotool and fake accessibility: a key log of everything sent.
-WIN = WritingTarget(77, 4242, "Mousepad", "notes", 0, 0, 800, 600)
+WIN = WritingTarget(77, 4242, "Firefox", "notes", 0, 0, 800, 600)
 TERM = WritingTarget(78, 4243, "Xfce4-terminal", "bash", 0, 0, 800, 600)
 log = []
 async def fake_run(*cmd, stdin=None, timeout=5.0):
@@ -121,7 +121,28 @@ r = asyncio.run(typer.type_draft(WIN, "bad\rtext", asyncio.Event()))
 check("a carriage return in the draft: nothing typed key by key", not r.typed and log == [], (r, log))
 log.clear(); typed_chunks.clear()
 r = asyncio.run(typer.type_draft(TERM, "ls\n-la", asyncio.Event()))
-check("terminals: one line, never Enter or Shift+Enter", r.typed and keys() == [] and typed_chunks == ["ls -la"], (r, log))
+check("a terminal: nothing typed, no key", not r.typed and "only in a web browser" in r.why_not and log == [] and typed_chunks == [], (r, log))
+for cls in ("Mousepad", "Slack", "Neverheardofit", "Operator", "Chromatic", ""):  # a name that only resembles a browser's is no browser
+    other = WritingTarget(79, 4244, cls, "x", 0, 0, 800, 600); log.clear(); typed_chunks.clear()
+    for where in ("caret", "start", "end", "replace"):
+        r = asyncio.run(typer.type_draft(other, "hello", asyncio.Event(), where))
+        check(f"the typer itself refuses {cls or 'an unreadable class'!r} ({where}): no key, paste, insert or focus", not r.typed and log == [], (r, log))
+    r = asyncio.run(typer.rewrite_part(other, "old", "new", asyncio.Event()))
+    check(f"...and never rewrites text there, brings it to the front, or presses a key in it",
+          not r.typed and not asyncio.run(typer.activate(other)) and log == [], (r, log))
+    moved = asyncio.run(F.move_to(other, F.Place(field=F.Field("0:1", "entry", "x", "", False, True, 0, 0, 5, 5, True, "", 0))))
+    clicked = asyncio.run(F.click_at(other, (10, 10)))
+    check("...and no box in it is focused or clicked", not moved[0] and not clicked[0] and "only in a web browser" in moved[1] + clicked[1], (moved, clicked))
+check("focus may still be given back to any app after a background draft (no key)",
+      asyncio.run(typer.give_back_focus(WritingTarget(79, 4244, "Thunar", "files", 0, 0, 800, 600))) and log == [], log)
+check("the terminals' paste key is never sent", not G.key_allowed("ctrl+shift+v"))
+TY._is_active = lambda t: False; log.clear()
+async def press(k):
+    try: await TY.DraftTyper._press(WIN, k); return True
+    except OSError: return False
+check("a key is refused once the browser window isn't the active one any more",
+      not any(asyncio.run(press(k)) for k in ("ctrl+v", "ctrl+End", "ctrl+a", "BackSpace")) and log == [], log)
+TY._is_active = lambda t: True
 log.clear()
 r = asyncio.run(typer._keys_inner(WIN, "a\nb", asyncio.Event()))
 check("key-by-key itself refuses line breaks unless told the box is multi-line", not r.typed and log == [])

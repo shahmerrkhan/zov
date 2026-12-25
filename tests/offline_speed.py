@@ -416,8 +416,6 @@ class CountingTyper:
     async def activate(self, target): return True
     async def type_draft(self, target, draft, cancel, where="caret"):
         self.calls.append(draft); return TY.TypeResult(True, TY.Method.INSERT, draft, len(draft))
-    async def replace_previous(self, previous, new, cancel):
-        self.calls.append(new); return TY.TypeResult(True, TY.Method.REPLACE, new, len(new))
     async def rewrite_part(self, target, old, new, cancel):
         self.calls.append(new); return TY.TypeResult(True, TY.Method.REWRITE, new, len(new))
     async def aclose(self): pass
@@ -435,7 +433,7 @@ sm._usage = TestLimits(real_usage)
 def start_write(gem):
     sm._usage.limited.clear()
     sm._typer = CountingTyper(); sm._gemini = gem; clip.clear()
-    sm._writing_target = WIN; sm._last_draft = None; sm._last_fill = None
+    sm._writing_target = WIN; sm._last_fill = None
     sm._persisted.agent_mode = "writing"; sm._router = Router(); sm._web_search = None
     ov.prompt_submitted.emit(REQ, None, AskOptions()); app.processEvents()
     return sm._current_task

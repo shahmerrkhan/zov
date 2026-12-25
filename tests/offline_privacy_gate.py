@@ -449,7 +449,7 @@ def target_is(verdict, category="", sendable=False):
     async def fake(wid, pid, sources=None): return PC.TargetCheck(verdict, category, sendable)
     ST.check_target = fake
 def bubble(): return HB.ov._bubble._text.toPlainText() if hasattr(HB.ov._bubble, "_text") else ""
-NOTE_T = hns["NOTES"]
+NOTE_T = hns["WEB"]
 target_is(PK.PRIVATE, "banking")
 gem = hns["Gem"](**{hns["FAST"]: [hns["TEXT_PLAN"]]})
 typed = hns["write"](gem)
@@ -502,7 +502,7 @@ real_cc, real_mon, real_client, real_atspi = ST.cleared_closeup, ST.enumerate_mo
 ST.cleared_closeup, ST.enumerate_monitors = slow_closeup, lambda: [MonitorInfo(1, 0, 0, 1920, 1080)]
 async def nothing_at(*a): return {"ok": True, "found": False}
 F.atspi = nothing_at
-SPOT_T = WritingTarget(61, 6161, "Mousepad", "notes.txt - Mousepad", 0, 0, 1200, 800)
+SPOT_T = WritingTarget(61, 6161, "Firefox", "notes.txt - Mousepad", 0, 0, 1200, 800)
 def spot(look_s, gem_s, reply='{"text_box": true}'):
     LOOK_S[0] = look_s; c = SlowClient(gem_s, reply); HB.sm._client = lambda: c
     t0 = _t.monotonic(); why = run(F.spot_check(SPOT_T, (300, 300), HB.sm._closeup_says_text_box))
@@ -993,7 +993,7 @@ real_look4 = PC.look
 async def timed_look(sources=None, limit_s=None):
     t0 = _t4.monotonic(); shot = await real_look4(sources, limit_s)
     LOOKS4.append((_t4.monotonic() - t0, shot.sendable, shot.note())); return shot
-NOTES4 = hns["NOTES"]
+NOTES4 = hns["WEB"]
 TREE4 = (xt(NOTES4.window_id - 1, NOTES4.title, pid=NOTES4.pid),)
 HELP4 = [None]
 real_src4, real_ocr4, real_lim4 = PC.Sources, PC.OCR_CHECK, PC.LOOK_LIMIT_S
@@ -1011,7 +1011,6 @@ def write4(plan, replies, helper=None, limit=0.5):
     gem = hns["Gem"](**{hns["FAST"]: list(replies)}); t0 = _t4.monotonic()
     typed = hns["write"](gem, extra=0.1)
     return typed, gem, _t4.monotonic() - t0
-NEED4 = json.dumps(dict(status="need_screen", why=""))
 # 1. the real limit: one Write try whose target look meets an OCR stuck for 17 s
 typed, gem, took = write4([17.0], [hns["TEXT_PLAN"]], limit=15.0)
 check("R4 Write (real 15 s limit): OCR stuck 17 s → the target check's look is cut off by about 15 s",
@@ -1040,13 +1039,13 @@ check("R4 Write D5: every request through the door was text only (no image left)
       OUT4 and all(n == 0 for n, _ in OUT4) and all(c["images"] == 0 for c in gem.calls), OUT4)
 # 4. (since R5) one look per try: the window shot is cut from the try's clean look, so a second, slow OCR
 # never runs; a slow first look gives no image at all (cases 1–3 above)
-typed, gem, took = write4([0.0, 2.0], [NEED4, hns["TEXT_PLAN"]])
+typed, gem, took = write4([0.0, 2.0], [hns["TEXT_PLAN"]])
 check("R4/R5 Write screenshot look: one look per try (one OCR run), clean and in time",
       len(LOOKS4) == 1 and LOOKS4[0][1] and OCR4 == [0], (LOOKS4, OCR4))
 check("R4/R5 Write screenshot look: the one image that left is the window shot cut from that look",
       [n for n, _ in OUT4].count(1) == 1 and [c["images"] for c in gem.calls].count(1) == 1, (OUT4, [c["images"] for c in gem.calls]))
 # 5. control: both looks fast → the window shot does go (so 4 proves the cut-off, not a broken path)
-typed, gem, took = write4([0.0], [NEED4, hns["TEXT_PLAN"]])
+typed, gem, took = write4([0.0], [hns["TEXT_PLAN"]])
 check("R4 Write control: both looks in time → the window shot leaves through the door, once",
       [n for n, _ in OUT4].count(1) == 1 and all(l[1] for l in LOOKS4), (OUT4, LOOKS4))
 # 6. Vision typed, OCR stuck: text only, with the too-slow note in the bubble footer, nothing visual left
@@ -1147,7 +1146,7 @@ check("R4b: the OCR step, the sources and the door are back as they were", PC.OC
 # B3R R5: Write takes one look per try (the real check_target and look, on fake sources), the try's
 # screenshot is cut from it, and the target check uses that look's proof
 import dataclasses as _dc5
-NOTES5 = hns["NOTES"]
+NOTES5 = hns["WEB"]
 LOOK_COLOURS5 = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (200, 200, 40), (40, 200, 200), (200, 40, 200)]
 LOOKS5, EV5, FRESH5 = [], [], []  # every look Write took; overlay and look events; fresh looks outside a try
 ALL5 = []  # every look of the section (never cleared): look n gets colour n
@@ -1181,15 +1180,15 @@ def write5(replies, window=WIN5, owner=None, name_fails=False):
     gem = hns["Gem"](**{hns["FAST"]: list(replies)})
     return hns["write"](gem, extra=0.1), gem
 def near(c, want): return all(abs(a - b) <= 12 for a, b in zip(c, want))
-# 1. three tries on the text-only path, three on the screenshot path: exactly one look each
+# 1. six tries, each with its window shot (a browser is asked with the screenshot): exactly one look each
 per = []
-for replies in ([hns["TEXT_PLAN"]],) * 3 + ([NEED4, hns["TEXT_PLAN"]],) * 3:
+for replies in ([hns["TEXT_PLAN"]],) * 3 + ([hns["TEXT_PLAN"]],) * 3:
     typed, gem = write5(replies)
     per.append((len(LOOKS5), list(FRESH5), len(typed), [c["images"] for c in gem.calls], list(IMGS4b), len(ALL5) - 1))
-check("R5 one look per try: three text-only tries → three looks, one each, all typed",
-      [p[0] for p in per[:3]] == [1, 1, 1] and all(p[2] == 1 and p[3] == [0] for p in per[:3]), [p[:4] for p in per[:3]])
-check("R5 one look per try: three screenshot tries → three looks, one each (no second look for the window shot)",
-      [p[0] for p in per[3:]] == [1, 1, 1] and all(p[2] == 1 and p[3] == [0, 1] for p in per[3:]), [p[:4] for p in per[3:]])
+check("R5 one look per try: the first three tries → three looks, one each, all typed",
+      [p[0] for p in per[:3]] == [1, 1, 1] and all(p[2] == 1 and p[3] == [1] for p in per[:3]), [p[:4] for p in per[:3]])
+check("R5 one look per try: the next three tries → three looks, one each (no second look for the window shot)",
+      [p[0] for p in per[3:]] == [1, 1, 1] and all(p[2] == 1 and p[3] == [1] for p in per[3:]), [p[:4] for p in per[3:]])
 check("R5 one look per try: no fresh look (cleared_region / cleared_screens) during any try", all(p[1] == [] for p in per), [p[1] for p in per])
 # 2. the screenshot is cut from that try's look: its colour is the colour of the try's one look
 cols = [p[4][0].getpixel((p[4][0].size[0] // 2, p[4][0].size[1] // 2)) if p[4] else None for p in per[3:]]
@@ -1209,7 +1208,7 @@ check("R5 see-through target, fallback with a compositor running (not proven) �
 check("R5 ...and the target check still took just its one look", len(LOOKS5) == 1 and FRESH5 == [], (LOOKS5, FRESH5))
 typed, gem = write5([hns["TEXT_PLAN"]], SEE5, owner=None)
 check("R5 see-through target, no compositor (X draws it opaque: proven) → typed", len(typed) == 1, typed)
-typed, gem = write5([NEED4, hns["TEXT_PLAN"]], SEE5, owner=999)
+typed, gem = write5([hns["TEXT_PLAN"]], SEE5, owner=999)
 check("R5 see-through target on the own-pixels path (proven) → typed, its screenshot cut from that look",
       len(typed) == 1 and len(IMGS4b) == 1 and len(LOOKS5) == 1, (typed, len(IMGS4b), LOOKS5))
 tc_ = run(PC.check_target(WIN5.client_id, WIN5.pid, src5(SEE5, 999, True)))
@@ -1234,7 +1233,7 @@ check("R5 hide rule: nothing of Clicky's over the target → the look runs at on
 check("R5 hide rule: the overlap was asked about the target window's on-screen area",
       AREAS5 and all(len(a) == 4 for a in AREAS5), AREAS5)
 ovl.overlaps = covers5(True)
-typed, gem = write5([NEED4, hns["TEXT_PLAN"]])
+typed, gem = write5([hns["TEXT_PLAN"]])
 ev = EV5[:]
 check("R5 hide rule: the bubble covers the target → hidden for the look, back after, the shot still cut from it",
       len(typed) == 1 and ev.index("hide") < ev.index("look") < ev.index("restore") and len(IMGS4b) == 1 and FRESH5 == [], ev)

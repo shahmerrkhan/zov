@@ -12,7 +12,7 @@ def pending(idle=0.0, **k):
 # ---- the reminder itself
 task = pending()
 ask(FG_REQ)
-check("a new request while a task is unfinished: Clicky says so first", sm._reminder is not None and ov._bubble.text() == "You still have an unfinished task: the draft for mousepad.", ov._bubble.text())
+check("a new request while a task is unfinished: Clicky says so first", sm._reminder is not None and ov._bubble.text() == "You still have an unfinished task: the draft for firefox.", ov._bubble.text())
 check("with three buttons: Finish it, Wait, Drop it", ov.bubble_replies() == ["Finish it", "Wait", "Drop it"] and st.REMINDER_BUTTONS == ("Finish it", "Wait", "Drop it"))
 check("the new request is held, not run: Gemini wasn't asked for it and nothing was typed", len(sm._router.calls) == 1 and sm._typer.calls == [] and sm._reminder.held[0] == FG_REQ)
 check("the log has a code and lengths only", logged("bubble: showed reminder") and logged("reminder: shown for task") and MARK not in "".join(LOG))
@@ -98,14 +98,14 @@ sm._tasks._wall = real_wall
 
 # ---- two tasks, and the label
 setup(idle=0.0, delay=0.05); ask(BG_REQ); until(lambda: logged("draft ready"))
-other = sm._tasks.start(__import__("gate_fakes").words(f"second very long {MARK}"), st.WritingTarget(88, 5151, "Thunderbird", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words(f"second very long {MARK}")))
+other = sm._tasks.start(__import__("gate_fakes").words(f"second very long {MARK}"), st.WritingTarget(88, 5151, "Firefox", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words(f"second very long {MARK}")))
 sm._tasks._tasks[0].label = "email to Taaha"
 ask(FG_REQ)
 check("the reminder names the task with Gemini's own label when there is one", ov._bubble.text() == "You still have an unfinished task: email to Taaha.", ov._bubble.text())
 ask("Wait"); sm._router.fg_delay = 0.0; until(lambda: FG_TYPED in sm._typer.calls); spin(0.1)
 ask(f"note a third thing {MARK}")
 check("with two tasks pending, the next new request reminds of the other one (without a label: the app's name)",
-      sm._reminder is not None and sm._reminder.task is other and ov._bubble.text() == "You still have an unfinished task: the draft for thunderbird.", ov._bubble.text())
+      sm._reminder is not None and sm._reminder.task is other and ov._bubble.text() == "You still have an unfinished task: the draft for firefox.", ov._bubble.text())
 ask("Drop it"); until(lambda: sm._typer.calls.count(FG_TYPED) == 2); sm.cancel_background(); spin(0.1)
 
 # ---- the label field

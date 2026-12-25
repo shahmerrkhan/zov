@@ -38,7 +38,7 @@ CLEAR_S = 0.15
 _PLACEHOLDERS = {
     "vision": "ask zov anything…",
     "code": "ask claude code…",
-    "writing": "dump your thoughts — zov writes the message and types it where you were…",
+    "writing": "dump your thoughts — zov writes the message, and types it if you were in a browser…",
 }
 
 
@@ -317,7 +317,7 @@ class _InputCard(QWidget):
     Modes:
       - 'vision': screenshot the screen and ask about it.
       - 'code': hand the prompt to a `claude -p` subprocess in a workspace.
-      - 'writing': turn messy thoughts into a message, typed into the window
+      - 'writing': turn messy thoughts into a message, typed into the browser window
         the user was in.
     Alt+1 / Alt+2 / Alt+3 switch to vision / code / writing. The mode is never
     saved: Clicky always starts in vision. Alt+P / Alt+S / Alt+W strong, search,

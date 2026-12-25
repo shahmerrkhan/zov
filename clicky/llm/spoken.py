@@ -8,7 +8,7 @@ it uses this too.
   - Code: never any code. "Edited app.py and panel.py." first, then Claude's
     closing summary (its text after the last tool call). Nothing at all when
     Claude edited nothing and wrote nothing.
-  - Write: a status line ("Draft typed into your window."), then the draft.
+  - Write: a status line ("Draft typed into your window.", or that it is copied), then the draft.
     Nothing at all when Esc stopped the typing.
 
 Who answered is only shown in the bubble footer, never spoken.
@@ -29,7 +29,6 @@ from pathlib import PurePath
 
 from ..privacy import gate
 from ..tts.piper import speakable
-from ..writing.typer import Method, TypeResult
 from .gemini import GeminiRequest
 
 logger = logging.getLogger(__name__)
@@ -90,24 +89,6 @@ def without_code(text: str) -> str:
 
 def _fences_removed(text: str) -> str:
     return re.sub(r"```.*?(```|$)", " ", text, flags=re.DOTALL)
-
-
-def write_status_line(result: TypeResult | None, copied: bool, replacing: bool) -> str | None:
-    """The first spoken line in Write mode; None means "say nothing" (Esc stopped the typing)."""
-    if result is None:
-        return None
-    if result.stopped and not result.why_not:
-        return None  # Esc (or the tray) stopped the typing: say nothing
-    clipboard = "it's on your clipboard" if copied else "it's in the bubble"
-    if replacing and not (result.typed and not result.why_not):
-        return f"Not replaced, so the new version is {'on your clipboard' if copied else 'in the bubble'}."
-    if not result.typed:
-        return f"Couldn't type the draft, so {clipboard}."
-    if result.why_not:
-        return f"Typing stopped partway, so the full draft {'is on your clipboard' if copied else 'is in the bubble'}."
-    if result.method in (Method.REPLACE, Method.REPLACE_PASTE):
-        return "Draft replaced."
-    return "Draft typed into your window."
 
 
 def opening_sentences(text: str, limit: int = CUTOFF_CHARS) -> str:

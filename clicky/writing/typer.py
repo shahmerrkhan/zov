@@ -1,10 +1,10 @@
-"""Types a finished draft into the window the user was in.
+"""Types a finished draft into the browser window the user was in.
 
 Order of attempts (the first that works wins):
   1. direct insert through accessibility (AT-SPI), in a helper run with the
      system Python — no keystrokes, real line breaks;
-  2. paste: the user's text clipboard is saved, the draft pasted with Ctrl+V
-     (Ctrl+Shift+V in terminals), and the old text put back about 1 s later.
+  2. paste: the user's text clipboard is saved, the draft pasted with Ctrl+V,
+     and the old text put back about 1 s later.
      Skipped when the clipboard holds something that isn't text (an image or
      file), so nothing the user copied is lost;
   3. key by key with xdotool, in small chunks, line breaks as Shift+Enter.
@@ -19,11 +19,13 @@ that part must be found in the box exactly once (whitespace aside); the rest of 
 box is never touched, and is checked afterwards.
 
 Safety rules:
+  - only a web browser's window (browsers.py `may_type_in`), checked here whoever calls: any other app,
+    a terminal or an unknown class included, gets no key, paste, insert or focus;
   - only the remembered window: it's re-checked, focus is handed back to it,
     and nothing is typed unless it really is the active window afterwards;
-    key-by-key typing stops if focus moves away;
+    typing stops if focus moves away, checked again right before every key;
   - never one of Clicky's own windows;
-  - terminals: line breaks become spaces and Enter is never pressed;
+  - Enter is never pressed;
   - a stop request (Esc, closing the bubble, …) is honoured between steps and
     between key-by-key chunks.
 """
@@ -37,13 +39,10 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from ..acting.guard import LINE_BREAK_KEY, key_allowed, text_safe_for_keys
+from .browsers import ONLY_BROWSERS, may_type_in
 from .target import WritingTarget, active_window_target, refresh_target
-
-if TYPE_CHECKING:
-    from .fields import Place
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +60,6 @@ class Method:
     INSERT = "inserted directly"
     PASTE = "pasted"
     KEYS = "typed key by key"
-    REPLACE = "replaced the previous draft"
-    REPLACE_PASTE = "replaced the previous draft (select all, paste)"
     REPLACE_BOX = "replaced the box's text"
     REPLACE_BOX_PASTE = "replaced the box's text (select all, paste)"
     REWRITE = "replaced the text it typed last time"
@@ -77,26 +74,6 @@ class TypeResult:
     why_not: str = ""  # set when nothing (or only part) was typed
     stopped: bool = False
     insert_offset: int | None = None  # where a direct insert put the text (for safe replacing)
-
-
-@dataclass
-class TypedDraft:
-    """The last draft Clicky typed in full: what and where (for follow-up replacing).
-
-    After a draft that went into several boxes, `text` is the main text only and
-    `place` is its box (focus is moved back there before replacing).
-    """
-
-    target: WritingTarget
-    text: str
-    place: Place | None = None
-
-
-def text_for_target(draft: str, target: WritingTarget) -> str:
-    """Terminals get one line (a line break there is Enter); others keep their line breaks."""
-    if target.is_terminal:
-        return re.sub(r"\s*\n\s*", " ", draft).strip()
-    return draft.strip("\n")
 
 
 async def _run(*cmd: str, stdin: str | None = None, timeout: float = 5.0) -> tuple[int, str]:
@@ -321,10 +298,12 @@ class DraftTyper:
         current = refresh_target(target)
         if current is None:
             return TypeResult(False, why_not=f"{target.app_name} was closed")
+        if not may_type_in(current):
+            return TypeResult(False, why_not=ONLY_BROWSERS)
         if not await self._activate(current):
             return TypeResult(False, why_not=f"couldn't switch back to {target.app_name}")
         # Text added next to existing text keeps its leading/trailing line breaks (the gap).
-        text = text_for_target(draft, current) if where == "caret" or current.is_terminal else draft
+        text = draft.strip("\n") if where == "caret" else draft
         if not text.strip():
             return TypeResult(False, why_not="the draft was empty")
         if cancel.is_set():
@@ -332,7 +311,7 @@ class DraftTyper:
         if where == "replace":
             return await self._replace_box(current, text)
 
-        if not current.is_terminal and current.pid is not None:
+        if current.pid is not None:
             args = (where,) if where in ("start", "end") else ()
             result = await atspi("insert", current.pid, *args, text=text)
             if result.get("ok"):
@@ -344,7 +323,7 @@ class DraftTyper:
         if where in ("start", "end"):
             key = "ctrl+Home" if where == "start" else "ctrl+End"
             try:
-                await _key(key)
+                await self._press(current, key)
             except (TimeoutError, OSError):
                 return TypeResult(False, why_not=f"couldn't move to the {where} of the box")
         if await self._paste(current, text):
@@ -362,7 +341,7 @@ class DraftTyper:
 
     async def _box_is_multi_line(self, target: WritingTarget) -> bool:
         """Accessibility confirms the focused box takes several lines (Shift+Enter is a line break there)."""
-        if target.pid is None or target.is_terminal:
+        if target.pid is None:
             return False
         result = await atspi("focused", target.pid)
         field = result.get("field") if result.get("ok") else None
@@ -370,7 +349,7 @@ class DraftTyper:
 
     async def _replace_box(self, target: WritingTarget, text: str) -> TypeResult:
         """The box's whole text swapped for `text` (the user asked for it). Confirmed afterwards when readable."""
-        if target.pid is None or target.is_terminal:
+        if target.pid is None:
             return TypeResult(False, why_not="Zov can't replace text in that window")
         read = await atspi("read", target.pid)
         if read.get("ok") and read.get("editable"):
@@ -380,7 +359,7 @@ class DraftTyper:
             method = Method.REPLACE_BOX
         else:
             try:
-                await _key("ctrl+a")
+                await self._press(target, "ctrl+a")
             except (TimeoutError, OSError):
                 return TypeResult(False, why_not="couldn't select the text in that box, so it was left alone")
             if not await self._paste(target, text):
@@ -393,8 +372,19 @@ class DraftTyper:
         return TypeResult(True, method, text, len(text))
 
     async def activate(self, target: WritingTarget) -> bool:
-        """Bring the remembered window back to the front (True once it's active)."""
+        """Bring the remembered browser window back to the front (True once it's active)."""
+        return may_type_in(target) and await self._activate(target)
+
+    async def give_back_focus(self, target: WritingTarget) -> bool:
+        """After a background draft: back to the window the user was in, whatever it is. Nothing is typed."""
         return await self._activate(target)
+
+    @staticmethod
+    async def _press(target: WritingTarget, key: str, line_break: bool = False) -> None:
+        """One key, only while the browser window it is for is the active one."""
+        if not may_type_in(target) or not _is_active(target):
+            raise KeyRefused("that window isn't the active browser window any more")
+        await _key(key, line_break=line_break)
 
     async def _activate(self, target: WritingTarget) -> bool:
         if _is_active(target):
@@ -417,9 +407,8 @@ class DraftTyper:
         if not await set_clipboard_text(text):
             return False
         await asyncio.sleep(0.1)
-        key = "ctrl+shift+v" if target.is_terminal else "ctrl+v"
         try:
-            await _key(key)
+            await self._press(target, "ctrl+v")
         except (TimeoutError, OSError):
             return False
         if previous:
@@ -464,95 +453,25 @@ class DraftTyper:
             if line_number < len(lines) - 1:
                 if cancel.is_set():
                     return TypeResult(typed > 0, Method.KEYS, text[:typed], typed, "stopped", stopped=True)
-                # Never in terminals (their text has no line breaks): Shift+Enter adds a
-                # line in chat apps instead of sending the message. Only in a box
+                # Shift+Enter adds a line in a chat instead of sending the message. Only in a box
                 # accessibility confirmed is multi-line (`line_breaks`).
                 try:
-                    await _key(LINE_BREAK_KEY, line_break=line_breaks)
+                    await self._press(target, LINE_BREAK_KEY, line_break=line_breaks)
                 except (TimeoutError, OSError) as exc:
                     return TypeResult(typed > 0, Method.KEYS, text[:typed], typed, f"couldn't add a line break ({exc})")
                 typed += 1
         return TypeResult(True, Method.KEYS, text, typed)
 
-    async def replace_previous(
-        self, previous: TypedDraft, new_draft: str, cancel: asyncio.Event
-    ) -> TypeResult:
-        """Swap Clicky's previous draft for a new version — only when it's provably untouched.
-
-        Replaces only if the box can be read and still contains the previous
-        draft exactly once. Where the box can be read but not edited directly
-        (Chrome, Opera), only when it holds nothing but that draft. Otherwise
-        nothing is touched (the caller copies the new version to the clipboard
-        instead). Never deletes anything else.
-        """
-        target = refresh_target(previous.target)
-        if target is None:
-            return TypeResult(False, why_not=f"{previous.target.app_name} was closed")
-        if target.is_terminal or target.pid is None:
-            return TypeResult(False, why_not="Zov can't read a terminal, so it can't be sure the old draft is untouched")
-        if not await self._activate(target):
-            return TypeResult(False, why_not=f"couldn't switch back to {target.app_name}")
-        new_text = text_for_target(new_draft, target)
-        read = await atspi("read", target.pid)
-        if not read.get("ok"):
-            return TypeResult(False, why_not="Zov can't read that text box, so it can't be sure the old draft is untouched")
-        box = read.get("text", "")
-        if cancel.is_set():
-            return TypeResult(False, why_not="stopped before replacing", stopped=True)
-        if read.get("editable"):
-            return await self._replace_in_place(target, previous, new_text, box)
-        return await self._replace_by_select_all(target, previous, new_text, box)
-
-    async def _replace_in_place(
-        self, target: WritingTarget, previous: TypedDraft, new_text: str, box: str
-    ) -> TypeResult:
-        """Native apps: the old draft must be there exactly once, character for character."""
-        if box.count(previous.text) != 1:
-            return TypeResult(False, why_not="the old draft was edited or isn't in that box any more")
-        offset = box.index(previous.text)
-        done = await atspi("replace", target.pid, str(offset), str(len(previous.text)), text=new_text)
-        if not done.get("ok"):
-            return TypeResult(False, why_not="couldn't replace the old draft, so it was left alone")
-        await asyncio.sleep(0.3)
-        after = await atspi("read", target.pid)
-        if not after.get("ok") or new_text not in after.get("text", ""):
-            return TypeResult(False, why_not="couldn't confirm the new version is in the box")
-        return TypeResult(True, Method.REPLACE, new_text, len(new_text), insert_offset=after["text"].index(new_text))
-
-    async def _replace_by_select_all(
-        self, target: WritingTarget, previous: TypedDraft, new_text: str, box: str
-    ) -> TypeResult:
-        """Readable but not directly editable (Chrome, Opera): select all and paste —
-        only when the box holds nothing but the old draft.
-
-        Compared ignoring all whitespace: these browsers read line breaks back
-        differently (a pasted line break comes back missing).
-        """
-        old, current = _squash(previous.text), _squash(box)
-        if current != old:
-            if old and old in current:
-                return TypeResult(False, why_not="the box has other text besides the old draft, so it was left alone")
-            return TypeResult(False, why_not="the old draft was edited or isn't in that box any more")
-        try:
-            await _key("ctrl+a")
-        except (TimeoutError, OSError):
-            return TypeResult(False, why_not="couldn't select the old draft, so it was left alone")
-        if not await self._paste(target, new_text):
-            return TypeResult(False, why_not="couldn't paste over the old draft, so it was left alone")
-        await asyncio.sleep(0.3)
-        after = await atspi("read", target.pid)
-        if not after.get("ok") or _squash(after.get("text", "")) != _squash(new_text):
-            return TypeResult(False, why_not="couldn't confirm the new version is in the box")
-        return TypeResult(True, Method.REPLACE_PASTE, new_text, len(new_text))
-
     async def rewrite_part(self, target: WritingTarget, old: str, new: str, cancel: asyncio.Event) -> TypeResult:
         """Swap the text Clicky typed last time (`old`) for `new` in the focused box; nothing else changes.
 
-        Native apps: replaced directly. Readable but not editable (Chrome, Opera): the old
+        A box accessibility can edit: replaced directly. Readable but not editable (Chrome, Opera): the old
         part is selected through accessibility (and the selection read back), deleted with
         BackSpace, checked, then the new text is typed at the caret.
         """
-        if target.pid is None or target.is_terminal:
+        if not may_type_in(target):
+            return TypeResult(False, why_not=ONLY_BROWSERS)
+        if target.pid is None:
             return TypeResult(False, why_not="Zov can't read that box")
         read = await atspi("read", target.pid)
         if not read.get("ok"):
@@ -578,7 +497,7 @@ class DraftTyper:
         if not selected.get("ok") or _squash(selected.get("text", "")) != _squash(old):
             return TypeResult(False, why_not="couldn't select the earlier text, so it was left alone")
         try:
-            await _key("BackSpace")
+            await self._press(target, "BackSpace")
         except (TimeoutError, OSError):
             return TypeResult(False, why_not="couldn't remove the earlier text, so it was left alone")
         await asyncio.sleep(0.3)
@@ -586,7 +505,7 @@ class DraftTyper:
         if not after.get("ok") or _squash(after.get("text", "")) != _squash(before[:start] + before[end:]):
             # Something other than the earlier text changed: undo it and stop.
             try:
-                await _key("ctrl+z")
+                await self._press(target, "ctrl+z")
             except (TimeoutError, OSError):
                 logger.warning("couldn't undo an unexpected change")
             return TypeResult(False, why_not="the box didn't change as expected, so the change was undone")
@@ -604,23 +523,3 @@ class DraftTyper:
     async def aclose(self) -> None:
         if self._restore_task is not None and not self._restore_task.done():
             await asyncio.gather(self._restore_task, return_exceptions=True)
-
-
-def explanation(result: TypeResult, target: WritingTarget | None, draft_copied: bool) -> str:
-    """The strip under the draft: what was typed where, in plain English."""
-    copied = " The draft is copied to your clipboard." if draft_copied else ""
-    if not result.typed and not result.stopped:
-        return f"Not typed: {result.why_not}.{copied}"
-    if result.stopped:
-        return f"Stopped after {result.typed_chars} characters; the full draft is above.{copied}"
-    if result.why_not:
-        return f"Typed {result.typed_chars} characters, then stopped: {result.why_not}.{copied}"
-    name = target.app_name if target else "the window you were in"
-    if result.method in (Method.REPLACE, Method.REPLACE_PASTE):
-        return f"In {name}: {result.method}."
-    if target is not None and target.is_terminal:
-        return (
-            f"Typed into {name} ({result.method}). Enter was not pressed. If you press Enter, the terminal "
-            "will run this text as a command (or send it to the program running there)."
-        )
-    return f"Typed into {name} ({result.method})."

@@ -61,6 +61,7 @@ check("helper: a label on its own stays 'other' (then the close-up decides)", s[
 # ---------- the backup click: accessibility first, the close-up only when it shows nothing
 WIN = WritingTarget(77, 4242, "Google-chrome", "Chat", 0, 0, 1920, 1080)
 F.active_window_target = lambda: WIN
+F.window_under_pointer = lambda: WIN.window_id
 runs = []
 async def fake_run(*cmd, stdin=None, timeout=5.0):
     runs.append(cmd)
@@ -127,7 +128,7 @@ F.set_closeup(None)
 switch = {"n": 0}
 def moves_away():
     switch["n"] += 1
-    return WIN if switch["n"] == 1 else WritingTarget(9, 1, "x", "y", 0, 0, 1, 1)
+    return WIN if switch["n"] == 1 else WritingTarget(9, 1, "Firefox", "y", 0, 0, 1, 1)
 F.active_window_target = moves_away
 ok, why, box = click({"ok": True, "found": False}, look_with(True, delay=0.1))
 check("the window changed during the close-up look → no click", not ok and not clicked(), why)

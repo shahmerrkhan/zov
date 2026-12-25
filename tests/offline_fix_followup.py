@@ -69,7 +69,7 @@ check("other tab: Gemini isn't told about the other tab's text", all("what click
 check("other tab: the draft is typed as a plain new text", calls == [PLAIN], calls)
 check("other tab: no own_text_not_found any more", not any("own_text_not_found" in x for x in LOG), [x for x in LOG if "own_text" in x])
 check("other tab: the safety step and the typing step get the filtered (empty) list", SEEN["vet"] == [[]] and SEEN["steps"] == [[]], SEEN)
-check("other tab: not a follow-up, so the easy text-only request is allowed again", gem.calls[0]["images"] == 0, gem.calls[0]["images"])
+check("other tab: not a follow-up, so the boxes alone are the easy case again", F.easy_case(ns["NOTES"], OTHER_TAB, SEEN["vet"][0]) == "")
 check("other tab: what was typed now is what Clicky remembers for the next follow-up",
       sm._last_fill is not None and [e.text for e in sm._last_fill[1]] == [PLAIN], sm._last_fill and [e.text for e in sm._last_fill[1]])
 check("other tab: the unfiltered list is read once only", SEEN["read"] == 1, SEEN["read"])

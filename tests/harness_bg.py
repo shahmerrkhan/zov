@@ -28,7 +28,7 @@ ns = {"__name__": "harness"}
 exec(compile(head.replace("PASS = []", "PASS = __import__('builtins').__dict__.setdefault('_bg_pass', [])"), "harness_head", "exec"), ns)
 exec(compile(harness, "harness_state", "exec"), ns)
 sm, st, ov, app, loop, F, TY = ns["sm"], ns["st"], ns["ov"], ns["app"], ns["loop"], ns["F"], ns["TY"]
-NOTES, EASY, clip, AskOptions, CURRENT, settings = ns["NOTES"], ns["EASY"], ns["clip"], ns["AskOptions"], ns["CURRENT"], ns["settings"]
+NOTES, EASY, clip, AskOptions, CURRENT, settings = ns["WEB"], ns["EASY"], ns["clip"], ns["AskOptions"], ns["CURRENT"], ns["settings"]
 field, go = ns["field"], ns["go"]
 from clicky.acting import windows as WN
 from clicky.llm.gemini import GeminiReply
@@ -45,6 +45,7 @@ class Typer(ns["CountingTyper"]):
     """Counts typing calls; notes which windows got focus and whether the task was already marked."""
     def __init__(self): super().__init__(); self.activated, self.marked, self.delay = [], [], 0.0
     async def activate(self, target): self.activated.append(target.window_id); return True
+    give_back_focus = activate
     async def type_draft(self, target, draft, cancel, where="caret"):
         self.marked.append(sm._delivering.typing_started if sm._delivering is not None else None)
         if self.delay: await asyncio.sleep(self.delay)
@@ -94,7 +95,7 @@ def setup(delay=0.15, idle=10.0, boxes=EASY, script=None, errors=0, fg_delay=0.0
     sm._tasks._draft_gaps_s = (0.02,) * 5
     sm._tasks._gaps_s = (0.05, 0.1); sm._tasks._cap_s = 3.0; sm._tasks._no_answer_gap_s = 0.05; sm._tasks._show_wait_s = 0.3
     sm._typer = Typer(); sm._gemini = PlanGem(script); sm._router = SlowRouter(delay, errors, fg_delay); sm._web_search = None
-    sm._usage.limited.clear(); sm._writing_target = NOTES; sm._last_draft = None; sm._last_fill = None
+    sm._usage.limited.clear(); sm._writing_target = NOTES; sm._last_fill = None
     sm._persisted.agent_mode = "writing"; sm._persisted.speak_on = False; settings.my_name = "Sam Tester"
 def ask(text):
     ov.prompt_submitted.emit(text, None, AskOptions()); app.processEvents()

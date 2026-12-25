@@ -285,7 +285,7 @@ SHOT = CapturedScreen(MonitorInfo(1, 0, 0, 1920, 1080), __import__("gate_fakes")
 st.cleared_screens = lambda *a, **k: seen() or [SHOT]
 st.cleared_region = lambda *a, **k: seen() or SHOT
 st.enumerate_monitors = lambda: [MonitorInfo(1, 0, 0, 1920, 1080)]
-WIN = WritingTarget(61, 6161, "Mousepad", "notes", 100, 100, 1200, 800)
+WIN = WritingTarget(61, 6161, "Firefox", "notes", 100, 100, 1200, 800)
 st.refresh_target = lambda t: t
 class Router:
     def __init__(self, text="Here you go."): self.text = text

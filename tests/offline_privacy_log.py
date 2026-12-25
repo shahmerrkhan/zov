@@ -108,8 +108,6 @@ class Typer:
     async def activate(self, target): return True
     async def type_draft(self, target, draft, cancel, where="caret"):
         typed.append(draft); return TY.TypeResult(True, TY.Method.INSERT, draft, len(draft))
-    async def replace_previous(self, previous, new, cancel):
-        typed.append(new); return TY.TypeResult(True, TY.Method.REPLACE, new, len(new))
     async def rewrite_part(self, target, old, new, cancel):
         typed.append(new); return TY.TypeResult(True, TY.Method.REWRITE, new, len(new))
     async def aclose(self): pass
@@ -129,7 +127,7 @@ BODY = {"box": 3, "do": "add_start", "what": "message", "main": True, "text": f"
 
 def send(replies=(DRAFT,)):
     RECORDS.clear(); typed.clear(); clipboard.clear(); gem.calls.clear()
-    sm._writing_target = WEB; sm._last_draft = None; sm._last_fill = None
+    sm._writing_target = WEB; sm._last_fill = None
     sm._persisted.agent_mode = "writing"; sm._router = Router(replies); sm._web_search = None
     ov.prompt_submitted.emit(REQ, None, AskOptions()); app.processEvents()
     task = sm._current_task

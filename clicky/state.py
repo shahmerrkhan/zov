@@ -88,8 +88,8 @@ from .writing.target import WritingTarget, active_window_target, refresh_target
 from .writing.esc_guard import SPEECH_MARGIN_S, EscGrab, speaking_time_s, typing_deadline_s
 from .acting import windows
 from .acting.closeup import CLOSEUP_H, CLOSEUP_W, spot_is_text_box
-from .writing.browsers import BrowserCheck, listed
-from .writing.typer import DraftTyper, TypedDraft, TypeResult, explanation, set_clipboard_text
+from .writing.browsers import ONLY_BROWSERS, BrowserCheck, listed, may_type_in
+from .writing.typer import DraftTyper, TypeResult, set_clipboard_text
 from .writing.fields import (
     FAILED,
     FAILED_TEXT,
@@ -119,6 +119,7 @@ from .writing.fields import (
     move_to,
 )
 from .writing.fill import (
+    ELSEWHERE,
     refusal_line,
     WAIT_S,
     FOREGROUND,
@@ -139,7 +140,6 @@ from .writing.screen_request import (
     SCREEN_INSTRUCTIONS,
     SCREENSHOT_LABEL,
     WITH_SCREEN_INSTRUCTIONS,
-    is_revision,
     model_asks_for_screen,
     voice_asks_for_screen,
 )
@@ -229,8 +229,8 @@ class _WriteJob:
 
     clock: stages.PausableClock  # started when the user sent the request; paused while Clicky waits for them
     progress: stages.Progress
-    eligible: bool  # may it be handed to the background at all (a window to type into, not a terminal)
-    stage: str = "draft"  # "draft", "check" or "act": what is running right now
+    eligible: bool  # may it be handed to the background at all (a browser window to type into)
+    stage: str = "draft"  # "draft" or "check": what is running right now
     handoff: bool = False  # the marks were passed: it goes to the background at the next safe point
     typing: bool = False  # typing has started: it always finishes in the foreground
     go: asyncio.Event = dc_field(default_factory=asyncio.Event)  # set with `handoff` (wakes the draft stage)
@@ -351,7 +351,6 @@ class CompanionStateMachine(QObject):
         self._writing_target: WritingTarget | None = None
         self._typer = DraftTyper()
         self._typing_cancel: asyncio.Event | None = None
-        self._last_draft: TypedDraft | None = None  # typed plainly (terminals); a follow-up may replace it
         # A checked draft: what went into which box, by window id (a follow-up there is checked again).
         self._last_fill: tuple[int, list[Earlier]] | None = None
         self._check_task: asyncio.Task | None = None  # the where-to-type check (Esc stops it)
@@ -680,7 +679,6 @@ class CompanionStateMachine(QObject):
         self._unhidden.clear()
         self._overlay.set_bubble_hidden([])
         self._last_fill = None
-        self._last_draft = None
         logger.info("memory cleared (%d turn(s), summary %s, typing memory)", turns, "yes" if had_summary else "no")
         if self._foreground_free():
             self._overlay.set_bubble_said("")
@@ -1566,43 +1564,23 @@ class CompanionStateMachine(QObject):
             succeeded = (
                 bool(draft) and not reply.was_blocked and not reply.was_cut_off and answer.interrupted_error is None
             )
-            # Only a draft typed plainly (terminals) is replaced in place; every other
-            # follow-up goes through the where-to-type check again.
-            replacing = (
-                succeeded
-                and is_revision(reply.text)
-                and self._last_draft is not None
-                and target is not None
-                and self._last_draft.target.window_id == target.window_id
-            )
-            # Terminals keep the plain typing (no check); everything else is checked first.
-            plain = replacing or (target is not None and target.is_terminal)
             if succeeded:
                 self._usage.record_question(used_search=search is not None)
-                if plain:
-                    self._remember(question, draft)  # otherwise once the final text is known
 
             show(_final_draft_text(answer, draft))
             notes = " ".join(n for n in (note, search_note, length_note) if n) or None
             self._overlay.update_bubble_footer(self._vision_footer_html(search, notes, answer))
             if succeeded:
-                if replacing:
-                    result = await self._replace_draft(draft)
-                    status = speech_text.write_status_line(result, self._draft_copied, replacing)
-                elif plain:
-                    result = await self._type_draft(draft, target)
-                    status = speech_text.write_status_line(result, self._draft_copied, replacing)
-                else:
-                    try:
-                        status = await self._place_and_type(draft, question, target)
-                    except _Handoff:
-                        # Past the mark before any typing: the finished draft goes to the background.
-                        handed = True
-                        self._hand_off(job, parsed, target, draft=draft)
-                        self._end_speech(None, None, error=False)
-                        self._finish_question()
-                        self._run_pending_question()
-                        return
+                try:
+                    status = await self._place_and_type(draft, question, target)
+                except _Handoff:
+                    # Past the mark before any typing: the finished draft goes to the background.
+                    handed = True
+                    self._hand_off(job, parsed, target, draft=draft)
+                    self._end_speech(None, None, error=False)
+                    self._finish_question()
+                    self._run_pending_question()
+                    return
                 if speak and status is not None:  # None: Esc stopped the typing, so say nothing
                     body = await speech_text.fit_for_speech(draft, "writing", self._summarizer())
                     self._say(speech_text.join_spoken(status, body))
@@ -1643,7 +1621,7 @@ class CompanionStateMachine(QObject):
     def _begin_job(self, target: WritingTarget | None) -> _WriteJob:
         """Start watching this Write request: its clock (running since the user sent it) and its steps."""
         clock, self._asked = self._asked or stages.PausableClock(), None
-        eligible = target is not None and target.pid is not None and not target.is_terminal
+        eligible = target is not None and target.pid is not None and may_type_in(target)
         job = _WriteJob(clock, stages.Progress(self._task_kind(target)), eligible)
         self._job = job
         if eligible:
@@ -1725,8 +1703,8 @@ class CompanionStateMachine(QObject):
 
     @contextmanager
     def _waiting_for_user(self):
-        """While Clicky waits for the user (click the box, the name, a page only they can deal
-        with), the handoff clock stands still."""
+        """While Clicky waits for the user (click the box, the name), the
+        handoff clock stands still."""
         job = self._job
         if job is not None:
             job.clock.pause()
@@ -1885,8 +1863,8 @@ class CompanionStateMachine(QObject):
 
     def _start_background(self, parsed: ParsedPrompt, target: WritingTarget | None) -> bool:
         """Run this Write request as a background task? Only when the user's own words ask for a
-        long job (BACKGROUND_CUES), there is a window to type into, and it isn't a terminal."""
-        if target is None or target.pid is None or target.is_terminal or parsed.strong:
+        long job (BACKGROUND_CUES) and the window is one Write types in (a browser)."""
+        if target is None or target.pid is None or not may_type_in(target) or parsed.strong:
             return False
         if not BACKGROUND_CUES.search(parsed.question):
             return False
@@ -1995,6 +1973,8 @@ class CompanionStateMachine(QObject):
         The where-to-type check runs again on the screen as it is now (things may have moved).
         The window is checked again on every try (same window, same app). Never Enter. Focus goes back to the window the user was in after the try, however it ended.
         """
+        if not may_type_in(task.target):  # a task kept from an older version: shown, never typed
+            return Delivery(GIVE_UP, ONLY_BROWSERS, "not_a_browser")
         target = refresh_target(task.target)
         now = windows.window_info(task.target.window_id) if target is not None else None
         if target is None or now is None:
@@ -2020,7 +2000,7 @@ class CompanionStateMachine(QObject):
             # Back to where the user was (never one of Clicky's own windows).
             if was_in is not None and was_in.window_id != target.window_id:
                 try:
-                    await self._typer.activate(was_in)
+                    await self._typer.give_back_focus(was_in)
                 except Exception:  # noqa: BLE001 - the draft is typed; focus stays where it is
                     logger.info("background: couldn't switch back to the window the user was in")
             self._finish_question()
@@ -2135,41 +2115,6 @@ class CompanionStateMachine(QObject):
         client, model = self._client(), settings.gemini_fast_model
         return lambda: spot_is_text_box(client, model, image)
 
-    async def _type_draft(self, draft: str, target: WritingTarget | None = None) -> TypeResult:
-        """Type the draft into the remembered window; explain the outcome in the bubble."""
-        target = target or self._writing_target
-        if target is None:
-            result = TypeResult(False, why_not="there was no window to type into")
-        else:
-            result = await self._with_esc_grab(draft, lambda cancel: self._typer.type_draft(target, draft, cancel))
-        copied = False
-        if not result.typed or result.why_not:
-            copied = await set_clipboard_text(draft)
-            self._last_draft = None
-        else:
-            self._last_draft = TypedDraft(target, result.text)
-        self._draft_copied = copied
-        self._explain(explanation(result, target, copied))
-        return result
-
-    async def _replace_draft(self, draft: str) -> TypeResult:
-        """A follow-up ("make it shorter") to a draft typed plainly, which is only ever in a terminal.
-
-        The typer never replaces text in a terminal (it can't read it), so nothing is replaced:
-        the new version is copied to the clipboard, and the bubble says why.
-        """
-        previous = self._last_draft
-        assert previous is not None
-        result = await self._with_esc_grab(
-            draft, lambda cancel: self._typer.replace_previous(previous, draft, cancel)
-        )
-        self._draft_copied = False
-        copied = await set_clipboard_text(draft)
-        self._draft_copied = copied
-        note = " The new version is copied to your clipboard." if copied else ""
-        self._explain(f"Not replaced: {result.why_not}.{note}")
-        return result
-
     async def _with_esc_grab(self, draft: str, run, refused=None):
         """Run a typing job while Esc is grabbed; Esc (or the watchdog) stops it.
 
@@ -2199,7 +2144,7 @@ class CompanionStateMachine(QObject):
             result.stopped, result.why = False, "typing took too long"
         return result
 
-    # --- where the draft goes (every Write draft outside terminals) ---------------------
+    # --- where the draft goes (browser windows; other apps: shown) ----------------------
 
     async def _place_and_type(self, draft: str, request: str, target: WritingTarget | None) -> str | None:
         """Work out what goes in which box (fields.py), apply the safety rules (fill.py), then type.
@@ -2226,6 +2171,15 @@ class CompanionStateMachine(QObject):
             self._remember(request, draft)
             status = await self._nothing_typed(draft, line, bubble, needs_user=needs_user)
             return Delivery(FINAL, why, code) if bg is not None else status
+
+        if target is not None and not may_type_in(target):
+            # Not a browser: the window isn't looked at, and nothing in it is clicked, focused or typed into.
+            logger.info("fill: nothing typed: the window isn't a browser")
+            if bg is not None:
+                return Delivery(GIVE_UP, ONLY_BROWSERS, "not_a_browser")
+            self._remember(request, draft)
+            return await self._nothing_typed(draft, f"Not typed: {ONLY_BROWSERS}.", draft, code="not_a_browser",
+                                             said="Your draft is ready:")
 
         job = self._job if bg is None else None  # the foreground request's clock and steps (for the handoff)
 
@@ -2457,20 +2411,21 @@ class CompanionStateMachine(QObject):
         self._last_fill = (window_id, pieces) if pieces else None
 
     async def _nothing_typed(
-        self, copy_text: str, line: str, bubble: str, needs_user: bool = True, code: str = "not_typed"
+        self, copy_text: str, line: str, bubble: str, needs_user: bool = True, code: str = "not_typed",
+        said: str = "Couldn't type the draft, so",
     ) -> str:
         """Nothing was typed: the bubble shows why and the text, which is copied to the clipboard.
 
         What Clicky typed before (in `_last_fill`) is still there, so it stays remembered.
         A hidden bubble comes back for it (not when the user stopped it with Esc: `needs_user`)."""
         copied = await set_clipboard_text(copy_text)
-        self._draft_copied, self._last_draft = copied, None
+        self._draft_copied = copied
         self._overlay.update_bubble_text(bubble)
         self._explain(line + (" It's copied to your clipboard." if copied else ""))
         self._bubble_code(f"{code} ({'copied' if copied else 'not copied'})")
         if needs_user:
             self._overlay.bring_back()
-        return f"Couldn't type the draft, so it's {'on your clipboard' if copied else 'in the bubble'}."
+        return f"{said} it's {'on your clipboard' if copied else 'in the bubble'}."
 
     async def _report_fill(
         self, outcome: FillOutcome, result: CheckResult, target: WritingTarget, earlier: list[Earlier] = ()
@@ -2486,7 +2441,6 @@ class CompanionStateMachine(QObject):
         self._bubble_code("typed" if outcome.complete else f"typed_partly_{outcome.code or 'stopped'}")
         if not outcome.complete and not outcome.stopped:
             self._overlay.bring_back()  # something wasn't typed: a hidden bubble comes back to say so
-        self._last_draft = None
         self._remember_fill(target.window_id, earlier, outcome.typed)
         if outcome.complete:
             return TYPED_STATUS
@@ -2612,7 +2566,6 @@ class CompanionStateMachine(QObject):
                     "no plan in time" if result.no_plan else "unsure", outcome.ended or "?",
                     len(outcome.typed), len(steps))
         labels = [t.label for t in outcome.typed]
-        self._last_draft = None
         window = next((t.target for t in outcome.typed if t.target is not None), None)
         if window is not None:
             same = [t for t in outcome.typed if t.target is not None and t.target.window_id == window.window_id]
@@ -2638,11 +2591,13 @@ class CompanionStateMachine(QObject):
         self._explain(f"{typed}Stopped: {outcome.why}.{copy}")
         return f"Couldn't type it, so it's {where}."
 
-    async def _poll_focus(self) -> tuple[WritingTarget, object] | None:
+    async def _poll_focus(self) -> tuple[WritingTarget, object] | str | None:
         """The text box that has focus right now, in any window that isn't Clicky's (the click wait)."""
         active = active_window_target()
         if active is None or active.pid is None or active.pid == os.getpid():
             return None
+        if not may_type_in(active):
+            return ELSEWHERE  # nothing in it is read
         box = await focused_field(active.pid)
         return (active, box) if box is not None else None
 

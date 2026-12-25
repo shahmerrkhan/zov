@@ -186,11 +186,8 @@ if STEP >= 5:
     from clicky.writing import target as T
     term = T.WritingTarget(11, 999, "Xfce4-terminal", "bash", 0, 0, 800, 600)
     web = T.WritingTarget(22, 998, "Opera", "Gmail", 10, 20, 1200, 900)
-    check("terminal detected by program name", term.is_terminal and not web.is_terminal and term.app_name == "xfce4-terminal")
+    check("the bubble names a window by its program", term.app_name == "xfce4-terminal")
     from clicky.writing import typer as TY
-    check("explanation names the app and the method", TY.explanation(TY.TypeResult(True, TY.Method.PASTE, "x", 1), web, False) == "Typed into opera (pasted).")
-    check("explanation for no target", TY.explanation(TY.TypeResult(False, why_not="there was no window to type into"), None, True)
-          == "Not typed: there was no window to type into. The draft is copied to your clipboard.")
     seen = []
     st.active_window_target = lambda: seen.append("noted") or web
     sm._writing_target = None; sm.trigger_open_input(); app.processEvents()
@@ -226,11 +223,6 @@ if STEP >= 5:
 
 # ---------- step 6: typing (logic only; real typing in real_writing_test.py on scratch windows)
 if STEP >= 6:
-    check("terminal text: line breaks become spaces, no trailing newline", TY.text_for_target("Line one.\nLine two.\n", term) == "Line one. Line two.")
-    check("other apps keep line breaks", TY.text_for_target("Line one.\nLine two.\n", web) == "Line one.\nLine two.")
-    tr = TY.TypeResult(True, TY.Method.PASTE, "x", 1)
-    check("terminal explanation (approved wording)", TY.explanation(tr, term, False) ==
-          "Typed into xfce4-terminal (pasted). Enter was not pressed. If you press Enter, the terminal will run this text as a command (or send it to the program running there).")
     typed_calls.clear(); clipboard.clear(); sm._writing_target = web
     submit("tell sarah thanks", write=True, router=Seq([DRAFT]))
     check("draft typed once into the remembered window, clipboard untouched", typed_calls == [(web, DRAFT)] and clipboard == [])
@@ -313,13 +305,9 @@ if STEP >= 7:
 if STEP >= 8:
     ops = []
     class RecTyper:
-        replace_result = None
         async def activate(self, target): return True
         async def type_draft(self, target, draft, cancel, where="caret"):
             ops.append(("type", draft)); return TY.TypeResult(True, TY.Method.PASTE, draft, len(draft))
-        async def replace_previous(self, previous, new, cancel):
-            ops.append(("replace", previous.text, new))
-            return RecTyper.replace_result or TY.TypeResult(True, TY.Method.REPLACE, new, len(new))
         async def rewrite_part(self, target, old, new, cancel): raise AssertionError('no rewrite expected')
         async def aclose(self): pass
     loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
@@ -333,7 +321,7 @@ if STEP >= 8:
     clipboard.clear(); ops.clear()
     submit8("tell sarah the deploy slipped", [DRAFT])
     check("first draft (checked) typed; what went where is remembered for that window",
-          ops == [("type", DRAFT)] and sm8._last_draft is None and sm8._last_fill is not None
+          ops == [("type", DRAFT)] and sm8._last_fill is not None
           and sm8._last_fill[0] == web.window_id and [e.text for e in sm8._last_fill[1]] == [DRAFT], sm8._last_fill)
     SHORT = "Hi Sarah, the deploy slipped; can we move the demo to Friday?"
     n = len(plan_checks)
@@ -345,38 +333,21 @@ if STEP >= 8:
           and plan_earlier[-1][0].label == PLAN_BOX.label, plan_earlier[-1])
     check("the marker is never shown", b8._label.text() == SHORT, b8._label.text())
     check("follow-up request carried the previous draft in memory", any(t.assistant_text == DRAFT for t in rt.calls[0]["request"].history))
-    other = T.WritingTarget(44, 996, "Mousepad", "notes", 0, 0, 800, 600)
+    other = T.WritingTarget(44, 996, "Firefox", "notes", 0, 0, 800, 600)
     sm8._writing_target = other
     submit8("now a thank-you note to tom", ["Thanks for your help today, Tom."])
     check("a request in another window -> checked with nothing from before", plan_earlier[-1] == [])
-    # terminals keep the plain typing, so a follow-up there replaces in place (and terminals can't be read)
-    sm8._writing_target = term; ops.clear()
+    # an app that isn't a browser: shown and copied; a follow-up there still rewrites the last draft
+    sm8._writing_target = term; ops.clear(); clipboard.clear(); n = len(plan_checks)
     submit8("tell sarah the deploy slipped", [DRAFT])
-    check("terminal: typed plainly, remembered for replacing", ops == [("type", DRAFT)] and sm8._last_draft is not None and sm8._last_draft.text == DRAFT)
-    # like the real typer: a terminal replace is always refused (Clicky can't read a terminal)
-    TERM_WHY = "Zov can't read a terminal, so it can't be sure the old draft is untouched"
-    RecTyper.replace_result = TY.TypeResult(False, why_not=TERM_WHY); clipboard.clear()
+    check("a terminal: nothing typed, no check, the draft shown and copied",
+          ops == [] and len(plan_checks) == n and clipboard == [DRAFT] and b8._label.text() == DRAFT
+          and b8._explain.text() == "Not typed: Zov types only in a web browser. It's copied to your clipboard.", b8._explain.text())
+    clipboard.clear()
     rt = submit8("make it shorter", ["[REVISION] " + SHORT])
-    check("terminal follow-up marked as a revision -> replaces the previous draft", ops[-1] == ("replace", DRAFT, SHORT), ops[-1])
-    check("...bubble says it wasn't replaced and the new version is copied",
-          clipboard == [SHORT] and b8._explain.text() == f"Not replaced: {TERM_WHY}. The new version is copied to your clipboard.", b8._explain.text())
-    check("remembered draft is still the first one after the refused replace", sm8._last_draft.text == DRAFT)
-    RecTyper.replace_result = TY.TypeResult(False, why_not="Zov can't read a terminal"); clipboard.clear()
-    submit8("make it shorter", ["[REVISION] Short!"])
-    check("can't be sure -> nothing replaced, new version copied, bubble says why",
-          clipboard == ["Short!"] and b8._explain.text() == "Not replaced: Zov can't read a terminal. The new version is copied to your clipboard.", b8._explain.text())
-    check("after a refused replace the old draft is still the remembered one", sm8._last_draft.text == DRAFT)
-    RecTyper.replace_result = None; sm8._last_draft = None; ops.clear()
-    submit8("make it shorter", ["[REVISION] Short one."])
-    check("revision with no typed draft to replace -> typed normally", ops == [("type", "Short one.")])
+    check("...a follow-up is shown and copied too, and the model had the first draft",
+          ops == [] and clipboard == [SHORT] and any(t.assistant_text == DRAFT for t in rt.calls[0]["request"].history), clipboard)
     sm8._writing_target = web
-    # terminals are never replaced (Clicky can't read them)
-    prev = TY.TypedDraft(term, "old draft")
-    real_refresh = TY.refresh_target; TY.refresh_target = lambda t: t
-    real_typer = TY.DraftTyper()
-    r = loop.run_until_complete(real_typer.replace_previous(prev, "new draft", asyncio.Event()))
-    TY.refresh_target = real_refresh
-    check("terminal -> never replaced", not r.typed and "can't read a terminal" in r.why_not)
 
 # ---------- step 9: Write mode on, voice
 if STEP >= 9:
@@ -394,7 +365,6 @@ if STEP >= 9:
     class T9:
         async def activate(self, target): return True
         async def type_draft(self, target, draft, cancel, where="caret"): typed9.append(draft); return TY.TypeResult(True, TY.Method.PASTE, draft, len(draft))
-        async def replace_previous(self, previous, new, cancel): return TY.TypeResult(False, why_not="x")
         async def rewrite_part(self, target, old, new, cancel): raise AssertionError('no rewrite expected')
         async def aclose(self): pass
     sm9._typer = T9(); sm9._writing_target = web

@@ -190,16 +190,6 @@ code_text = "Changed `foo(x)` in `panel.py`.\n    x = 1\n$ ls -la\n```py\nprint(
 cleaned = " ".join(S.without_code(code_text).split())
 check("no code: inline code, indented lines, commands and fences removed; plain names kept",
       cleaned == "Changed in panel.py. All done.", cleaned)
-R = TY.TypeResult
-check("Write status lines", [S.write_status_line(r, cp, rep) for r, cp, rep in [
-    (R(True, TY.Method.PASTE), False, False), (R(True, TY.Method.REPLACE), False, True),
-    (R(False, why_not="x"), True, False), (R(True, TY.Method.KEYS, why_not="y"), True, False),
-    (R(True, TY.Method.KEYS, stopped=True), False, False), (R(False, why_not="z"), True, True),
-    (R(True, TY.Method.KEYS, stopped=True, why_not="typing took too long"), True, False)]] == [
-    "Draft typed into your window.", "Draft replaced.", "Couldn't type the draft, so it's on your clipboard.",
-    "Typing stopped partway, so the full draft is on your clipboard.", None,
-    "Not replaced, so the new version is on your clipboard.", "Typing stopped partway, so the full draft is on your clipboard."])
-
 def run(coro): return loop.run_until_complete(coro)
 async def good(t, m): return "A short summary."
 async def empty(t, m): return ""
@@ -489,7 +479,7 @@ async def main():
 
     # --- Write mode
     web = T.WritingTarget(22, 998, "Opera", "Gmail", 10, 20, 1200, 900)
-    other = T.WritingTarget(33, 997, "Mousepad", "notes", 0, 0, 800, 600)
+    other = T.WritingTarget(33, 997, "Firefox", "notes", 0, 0, 800, 600)
     typed = []
     class FakeTyper:
         result = None; delay = 0.0
@@ -498,29 +488,30 @@ async def main():
             typed.append((target, draft, ov.input_visible()))
             await asyncio.sleep(FakeTyper.delay)
             return FakeTyper.result or TY.TypeResult(True, TY.Method.PASTE, draft, len(draft))
-        async def replace_previous(self, previous, draft, cancel):
-            return TY.TypeResult(True, TY.Method.REPLACE, draft, len(draft))
         async def rewrite_part(self, target, old, new, cancel): raise AssertionError('no rewrite expected')
         async def aclose(self): pass
     sm._typer = FakeTyper()
     DRAFT = "Hi Sam, the deploy moved to Friday. Thanks for waiting."
-    sm._writing_target = web; sm._last_draft = None
+    sm._writing_target = web
     out = await ask("tell sam deploy friday", write=True, speak=True, router=FakeRouter(DRAFT, choice=STRONG))
     check("Write /speak: status then draft, no 'Written by'",
           out == ["Draft typed into your window.", "Hi Sam, the deploy moved to Friday.", "Thanks for waiting."], out)
     check("Write /speak: typed once into the remembered window", typed[-1][:2] == (web, DRAFT))
-    sm._last_draft = None
     out = await ask("tell sam deploy friday", write=True, router=FakeRouter(DRAFT, choice=STRONG))
     check("Write without /speak: silent", out == [])
-    sm._last_draft = None
     FakeTyper.result = TY.TypeResult(True, TY.Method.KEYS, DRAFT[:10], 10, stopped=True)
     n = n_piper()
     out = await ask("tell sam", write=True, speak=True, router=FakeRouter(DRAFT, choice=STRONG))
     check("Write: Esc stopped the typing -> nothing spoken at all", out == [] and n_piper() == n, out)
-    FakeTyper.result = TY.TypeResult(False, why_not="opera was closed"); clipboard.clear(); sm._last_draft = None
+    FakeTyper.result = TY.TypeResult(False, why_not="opera was closed"); clipboard.clear()
     out = await ask("tell sam", write=True, speak=True, router=FakeRouter(DRAFT, choice=STRONG))
     check("Write: not typed -> says it's on the clipboard, then the draft", out[0] == "Couldn't type the draft, so it's on your clipboard." and clipboard == [DRAFT], out)
-    FakeTyper.result = None; sm._last_draft = None
+    FakeTyper.result = None
+    sm._writing_target = T.WritingTarget(34, 996, "Slack", "chat", 0, 0, 800, 600); clipboard.clear(); n_typed = len(typed)
+    out = await ask("tell sam", write=True, speak=True, router=FakeRouter(DRAFT, choice=STRONG))
+    check("Write from an app that isn't a browser: says the draft is on the clipboard, then the draft",
+          out[0] == "Your draft is ready: it's on your clipboard." and out[1:] != [] and clipboard == [DRAFT] and len(typed) == n_typed, out)
+    sm._writing_target = web
     long_draft = " ".join(f"Paragraph {i} of the long email says something." for i in range(20))
     out = await ask("long mail", write=True, speak=True, router=FakeRouter(long_draft, choice=STRONG), gem=FakeGem("A long email about the plan."))
     check("long Write draft: status, then summary", out == ["Draft typed into your window.", "A long email about the plan."], out)
@@ -530,7 +521,7 @@ async def main():
     check("Write failure: failure line", out == [S.FAILED_LINE], out)
 
     # bar opened (and focus elsewhere) while a Write /speak draft is written
-    sm._writing_target = web; sm._last_draft = None
+    sm._writing_target = web
     sm._persisted.agent_mode = "writing"; sm._router = FakeRouter(DRAFT, delay=0.6, choice=STRONG); sm._gemini = FakeGem()
     before = len(says())
     sm._persisted.speak_on = True
@@ -548,7 +539,7 @@ async def main():
 
     # the screenshot step with the bar open: hidden for the shot, then restored with its text; bubble stays hidden
     import clicky.llm.prompts  # noqa
-    sm._writing_target = web; sm._last_draft = None
+    sm._writing_target = web
     class AskScreen(FakeRouter):
         async def answer(self, request, system_prompt, on_text, on_status, prefer_strong=False, strong_timeout_s=None, fast_tries=None):
             self.calls.append(request); await asyncio.sleep(0.5)

@@ -7,7 +7,7 @@ Like every client behind the door it takes only a request the door has sealed (C
 door calls it. Images are ON (`TAKES_IMAGES`) for streamed answers only: Vision answers and Write drafts. Each
 sealed (already blacked-out) JPEG, the very copy Gemini would get, goes as a base64 data URL, followed by its
 label, and the reply cap is `IMAGE_MAX_TOKENS`. The model for screenshots is the GROQ_VISION_MODEL setting. The
-one-shot `generate_text` (small screenshot checks, Act mode checks) refuses an image here whatever the door
+one-shot `generate_text` (small screenshot checks) refuses an image here whatever the door
 does: those stay on Gemini.
 
 Pointing: a Groq picture answer never moves the pointer. `TRUSTED_SIZES` is empty (the by-hand 1600x900 check
@@ -347,7 +347,7 @@ class GroqClient:
     async def generate_text(self, request: Any, system_prompt: Any, model: str, thinking_level: str,
                             max_output_tokens: int = 1024) -> str:
         """One short non-streaming answer. "" for an empty reply. Errors propagate."""
-        # no picture here: small screenshot checks and Act mode stay on Gemini (a picture is refused)
+        # no picture here: small screenshot checks stay on Gemini (a picture is refused)
         body = build_body(request, system_prompt, model, thinking_level, max_output_tokens, stream=False,
                           allow_images=False)
         response = await self._http.post(self._url("/chat/completions"), json=body, headers=self._headers)

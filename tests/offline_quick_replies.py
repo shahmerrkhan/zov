@@ -68,9 +68,9 @@ ask(f"note something else {MARK}"); spin(0.05)
 check("a new question instead of an answer ends the wait and removes the buttons", not waiting("box") and ov.bubble_replies() == [])
 until(lambda: sm._state == st.CompanionState.IDLE, 5.0); sm._end_wait(); spin(0.2)
 
-TERMLESS = st.WritingTarget(91, None, "Mousepad", "t", 0, 0, 10, 10)
+TERMLESS = st.WritingTarget(91, None, "Firefox", "t", 0, 0, 10, 10)
 setup(script=[UNSURE_REPLY]); sm._writing_target = TERMLESS; CURRENT[0] = TERMLESS
-for i in range(3): sm._tasks.start(__import__("gate_fakes").words(f"filler {i} very long"), st.WritingTarget(200 + i, 5151, "Mousepad", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words("x"))).reminded = True
+for i in range(3): sm._tasks.start(__import__("gate_fakes").words(f"filler {i} very long"), st.WritingTarget(200 + i, 5151, "Firefox", "x", 0, 0, 10, 10), payload=st.ParsedPrompt(__import__("gate_fakes").words("x"))).reminded = True
 sm._router.delay = 3.0; sm._writing_target = NOTES; CURRENT[0] = NOTES
 ask(FG_REQ); ok = until(lambda: waiting("box"))
 ov._bubble.reply_clicked.emit("Not now"); app.processEvents(); spin(0.3)

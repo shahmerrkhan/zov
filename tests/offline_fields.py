@@ -226,6 +226,8 @@ async def fake_run(*cmd, stdin=None, timeout=5.0):
     if cmd[:2] == ("xdotool", "getmouselocation"): return 0, "X=33\nY=44\nSCREEN=0\nWINDOW=1\n"
     return 0, ""
 F.atspi, F._run = fake_atspi, fake_run
+UNDER = {"id": 77}  # the window X finds under the pointer
+F.window_under_pointer = lambda: UNDER["id"]
 F.asyncio.sleep = (lambda real: (lambda s: real(0)))(asyncio.sleep)
 
 calls.clear()
@@ -250,9 +252,16 @@ FOCUSED["box"] = BODY_AT; calls.clear()
 ok, why, box = asyncio.run(F.move_to(WIN, F.Place(point=(960, 540))))
 runs = [c[1:] for c in calls if c[0] == "run"]
 check("backup click: pointer read, click at the point, pointer put back",
-      ok and runs == [("xdotool", "getmouselocation", "--shell"), ("xdotool", "mousemove", "--sync", "960", "540", "click", "1"),
+      ok and runs == [("xdotool", "getmouselocation", "--shell"), ("xdotool", "mousemove", "--sync", "960", "540"), ("xdotool", "click", "1"),
                       ("xdotool", "mousemove", "--sync", "33", "44")], runs)
 check("...then it confirms the box under the point has focus", ("atspi", "focused", 4242) in calls and box.name == "Message Body")
+for under in (9, None):
+    UNDER["id"] = under; calls.clear()
+    ok, why, box = asyncio.run(F.move_to(WIN, F.Place(point=(960, 540))))
+    check(f"{'another window is over that spot' if under else 'what is under the pointer cannot be told'} → no click, pointer put back",
+          not ok and "another window" in why and not any("click" in c for c in calls if c[0] == "run")
+          and calls[-1] == ("run", "xdotool", "mousemove", "--sync", "33", "44"), calls)
+UNDER["id"] = 77
 FOCUSED["box"] = None; calls.clear()
 ok, why, box = asyncio.run(F.move_to(WIN, F.Place(point=(960, 540))))
 check("click didn't land in a text box → not ok (nothing will be typed), pointer still put back",
@@ -265,7 +274,7 @@ ACTIVE["id"] = 5; calls.clear()
 ok, why, box = asyncio.run(F.move_to(WIN, F.Place(point=(960, 540))))
 check("remembered window not active → no click at all", not ok and not any(c[0] == "run" and "click" in c for c in calls), calls)
 ACTIVE["id"] = 77
-ok, why, box = asyncio.run(F.move_to(WritingTarget(77, 4242, "x", "y", 0, 0, 800, 600), F.Place(point=(960, 540))))
+ok, why, box = asyncio.run(F.move_to(WritingTarget(77, 4242, "Firefox", "y", 0, 0, 800, 600), F.Place(point=(960, 540))))
 check("a point outside the remembered window → no click", not ok and why == "that spot isn't inside the window")
 switch = {"n": 0}
 def active_then_other():

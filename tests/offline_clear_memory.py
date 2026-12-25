@@ -41,11 +41,10 @@ def fill_memory():
     for i in range(5): sm._memory.add(f"question {i} {MARK}", f"answer {i} {MARK}")
     sm._memory.summary = f"a running summary {MARK}"
     sm._last_fill = (NOTES.window_id, [Earlier(f"typed before {MARK}", "message", "editor", ns["EMPTY_FOCUSED"])])
-    sm._last_draft = object()
 setup(); fill_memory(); settings.my_name = "Sam Tester"; sm._persisted.my_name = "Saved Name"; sm._persisted.speak_on = False
 sm.clear_memory(); app.processEvents()
 check("one press clears the chat memory: the last 5 turns and the running summary", sm._memory.recent == [] and sm._memory.summary == "")
-check("and the typing memory: what Clicky remembers typing, and the last draft", sm._last_fill is None and sm._last_draft is None and sm._earlier_in(NOTES) == [])
+check("and the typing memory: what Clicky remembers typing", sm._last_fill is None and sm._earlier_in(NOTES) == [])
 check("the bubble says 'Memory cleared.'", ov._bubble.text() == "Memory cleared." and logged("bubble: showed memory_cleared"), ov._bubble.text())
 check("saved settings and the sign-off name are untouched", sm._persisted.my_name == "Saved Name" and settings.my_name == "Sam Tester")
 check("the log has counts only", any("memory cleared (5 turn(s), summary yes" in x for x in LOG) and MARK not in "".join(LOG))

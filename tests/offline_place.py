@@ -67,7 +67,7 @@ st.refresh_target = lambda t: t
 st.cleared_screens = lambda i: []
 
 WEB = T.WritingTarget(22, 998, "Google-chrome", "Gmail", 0, 0, 1920, 1080)
-OTHER = T.WritingTarget(33, 997, "Mousepad", "notes", 0, 0, 800, 600)
+OTHER = T.WritingTarget(33, 997, "Firefox", "notes", 0, 0, 800, 600)
 def field(id, name, multi=False, y=100, text=""):
     return F.Field(id, "text" if multi else "entry", name, "", multi, False, 10, y, 500, 30 if not multi else 300, True, text, len(text))
 TO, SUBJ, BODY = field("0:1", "To recipients", y=100), field("0:2", "Subject", y=140), field("0:3", "Message Body", True, y=180)
@@ -104,8 +104,6 @@ class Typer:
     async def activate(self, target): return True
     async def type_draft(self, target, draft, cancel, where="caret"):
         ops.append(("type", target.app_class, draft, where)); return TY.TypeResult(True, TY.Method.INSERT, draft, len(draft))
-    async def replace_previous(self, previous, new, cancel):
-        ops.append(("replace", previous.text, new)); return TY.TypeResult(True, TY.Method.REPLACE, new, len(new))
     rewrite_result = None
     async def rewrite_part(self, target, old, new, cancel):
         ops.append(("rewrite", old, new)); return Typer.rewrite_result or TY.TypeResult(True, TY.Method.REWRITE, new, len(new))
@@ -119,7 +117,7 @@ def reset(result, my_name=None, setting=""):
     CHECK["result"], CHECK["delay"], CHECK["screen"] = result, 0.0, None
     ops.clear(); moves.clear(); clipboard.clear(); checks.clear(); gem.calls.clear()
     sm._persisted.my_name = my_name; settings.my_name = setting
-    sm._writing_target = WEB; sm._last_draft = None; sm._last_fill = None
+    sm._writing_target = WEB; sm._last_fill = None
 def send(text, replies=(DRAFT,), wait=True):
     sm._persisted.agent_mode = "writing"; sm._router = Router(replies); sm._web_search = None
     ov.prompt_submitted.emit(text, None, AskOptions()); app.processEvents()
@@ -144,7 +142,7 @@ check("bubble line says where it went", b._explain.text() == "Typed into To reci
 check("nothing copied", clipboard == [])
 SIGNED = "Hey Sam,\n\nI'll be there by 5.\n\nThanks,\nShahmeer Khan"
 check("every piece is remembered for follow-ups, with its box (and nothing for plain replacing)",
-      sm._last_draft is None and sm._last_fill[0] == WEB.window_id
+      sm._last_fill[0] == WEB.window_id
       and [(e.label, e.text) for e in sm._last_fill[1]] == [("To recipients", "sam@x.com"), ("Subject", "Running late"), ("Message Body", SIGNED)], sm._last_fill)
 check("...and the chat memory holds every piece and what it is", sm._memory.recent[-1].assistant_text == b._label.text())
 check("the Esc grab was held and released", grabs and grabs[-1].released)
@@ -289,7 +287,8 @@ check("closing the bubble during the check: cancelled, nothing typed", task.canc
 reset(F.CheckResult(F.GO, steps=EMAIL), setting="X")
 sm._writing_target = T.WritingTarget(11, 999, "Xfce4-terminal", "bash", 0, 0, 800, 600)
 send("say hi")
-check("terminals: no check, typed as before", checks == [] and ops == [("type", "Xfce4-terminal", DRAFT, "caret")], ops)
+check("a terminal: no check, nothing typed, the draft shown and copied",
+      checks == [] and ops == [] and clipboard == [DRAFT] and b._label.text() == DRAFT and "only in a web browser" in b._explain.text(), (ops, b._explain.text()))
 
 # ============ 4. unsure: the click wait
 FOCUS = {"target": None, "box": None}
@@ -306,12 +305,15 @@ check("unsure: nothing typed, the bubble asks to click the box and reply 'done'"
 NOTES = field("", "Notes", True, y=50)
 click(OTHER, NOTES)
 check("...clicking a box types nothing yet", ops == [])
+FOCUS.update(target=T.WritingTarget(34, 996, "Slack", "chat", 0, 0, 800, 600), box=field("", "Message", True, y=50))
+check("...a box in an app that isn't a browser is never taken (or read)", loop.run_until_complete(sm._poll_focus()) == FL.ELSEWHERE)
+FOCUS.update(target=OTHER, box=NOTES)
 FOCUS["target"] = None  # the user is in Clicky's input bar now
 sm.trigger_open_input(); app.processEvents()
 ov.prompt_submitted.emit("done", None, AskOptions()); app.processEvents(); finish(task)
 check("'done': typed into the box clicked (another window counts), at the caret",
-      ops == [("type", "Mousepad", DRAFT, "caret")] and b._explain.text() == "Typed into Notes.", (ops, b._explain.text()))
-check("...remembered for follow-ups (that window and box)", sm._last_draft is None and sm._last_fill[0] == OTHER.window_id
+      ops == [("type", "Firefox", DRAFT, "caret")] and b._explain.text() == "Typed into Notes.", (ops, b._explain.text()))
+check("...remembered for follow-ups (that window and box)", sm._last_fill[0] == OTHER.window_id
       and [(e.label, e.text) for e in sm._last_fill[1]] == [("Notes", DRAFT)], sm._last_fill)
 
 reset(F.CheckResult(F.UNSURE, steps=ONE)); FOCUS.update(target=None, box=None)
@@ -342,7 +344,7 @@ reset(F.CheckResult(F.UNSURE, steps=ONE)); FOCUS.update(target=None, box=None)
 task = send(REQ, wait=False); run_for(0.2); click(OTHER, NOTES)
 FOCUS["target"] = None
 loop.run_until_complete(sm._finish_voice(Heard("Done."), None, None)); finish(task)
-check("'done' by Fn+F5 works too", ops == [("type", "Mousepad", DRAFT, "caret")], ops)
+check("'done' by Fn+F5 works too", ops == [("type", "Firefox", DRAFT, "caret")], ops)
 
 # several pieces: each box clicked gets the piece that fits it
 reset(F.CheckResult(F.UNSURE, steps=[step(None, "sam@x.com", "recipient address"), step(None, "Hi Sam", "message", main=True)]))
