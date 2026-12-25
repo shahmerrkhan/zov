@@ -53,6 +53,7 @@ class FakeBrowser:
         self.items = {}   # the last list it gave, by number
         self.looks = {}   # number -> what a look at it answers instead, or on top of, the usual
         self.looked = 0
+        self.unlimited = None  # the server whose step count is kept at nothing
         self.send({"role": "browser", "browser": name})
 
     def send(self, message):
@@ -84,6 +85,8 @@ class FakeBrowser:
             self.send(dict(self.look(message["args"]["n"]), id=message["id"]))
 
     async def answer(self, **reply):
+        if self.unlimited and self.unlimited._request:
+            self.unlimited._request.steps = 0  # these parts are about something else than the limits
         message = await self.next()
         self.seen.append(message)
         if message["cmd"] == "list" and isinstance(reply.get("items"), list):
@@ -473,6 +476,17 @@ async def ask_first(zov, chrome):
     check("every entry but comment and merge comes from the old list", new - old == {"=comment", "merge"}, new - old)
 
 
+class Clock:
+    """Seconds that pass only when a test says so."""
+    now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+CLOCK = Clock()
+
+
 def kept(zov):
     """The words of the request Zov holds, "" for none."""
     return getattr(zov._request, "text", zov._request) or ""
@@ -577,11 +591,107 @@ async def no_made_up(zov, chrome):
     check("...and the refusal repeats none of it", "bob@" not in LOG.getvalue() and "evil" not in LOG.getvalue())
 
 
+async def limits(zov, chrome):
+    """Commit 8: 30 actions, 5 minutes and 4 new tabs for one request, and only a new request starts over."""
+    url = "https://example.org/x"
+
+    async def does(*words, looks=None, **reply):
+        """(did it reach the page?, the answer)"""
+        chrome.looks = {1: looks} if looks else {}
+        got = asyncio.ensure_future(chrome.answer(**dict({"ok": True, "role": "button", "items": [thing(1, "Next")]}, **reply)))
+        r = await terminal(*words)
+        await asyncio.sleep(0.01)
+        reached = got.done()
+        if not reached:
+            await terminal("end")
+            await got
+        chrome.looks = {}
+        return reached, r
+
+    async def fresh():
+        """A new request the user said yes to, and a list."""
+        await confirm(f"open {url}")
+        await does("list")
+
+    zov._request = None
+    await does("list")
+    for words in (("click", "1"), ("type", "1", "x"), ("scroll", "down"), ("open", url)):
+        reached, r = await does(*words)
+        check(f"without a request nothing is done: {words[0]}", not reached and "doesn't know what you asked" in r["text"], r)
+        await does("list")
+    await fresh()
+    done = [(await does("scroll", "down"))[0] for _ in range(29)]
+    reached, r = await does("click", "1")
+    check("30 actions are done", all(done) and reached, r)
+    for words in (("click", "1"), ("scroll", "down"), ("open", url)):
+        await does("list")
+        reached, r = await does(*words)
+        check(f"the 31st isn't: {words[0]}", not reached and "30 things" in r["text"], r)
+    reached, r = await does("list")
+    check("looking still works", reached and r["ok"], r)
+    await does("end")
+    reached, r = await does("scroll", "down")
+    check("end starts nothing over", not reached and "30 things" in r["text"], r)
+    ASKER.says = False
+    await terminal("request", "something", "else")
+    reached, r = await does("scroll", "down")
+    check("nor does a request without a yes", not reached and "30 things" in r["text"], r)
+    await fresh()
+    reached, r = await does("scroll", "down")
+    check("a new request does", reached and r["ok"], r)
+
+    CLOCK.now += 299
+    reached, r = await does("scroll", "down")
+    check("just under 5 minutes: done", reached, r)
+
+    async def slowly():
+        CLOCK.now += 50
+        return True
+    await does("list", items=[thing(1, "Send")])
+    ASKER.says = slowly
+    reached, r = await does("click", "1", items=[])
+    check("the time you take to answer doesn't count", reached and r["ok"], r)
+    CLOCK.now += 1
+    reached, r = await does("scroll", "down")
+    check("5 minutes: no more", not reached and "5 minutes" in r["text"], r)
+
+    await fresh()
+    CLOCK.now += 299
+    await does("list")
+
+    def later():  # time passes between the look and the click
+        CLOCK.now += 5
+        return {}
+    usual, chrome.look = chrome.look, lambda n: (later(), usual(n))[1]
+    reached, r = await does("click", "1")
+    chrome.look = usual
+    check("the time is checked again right before the click", not reached and "5 minutes" in r["text"], r)
+
+    await fresh()
+    opened = [(await does("open", url))[0] for _ in range(4)]
+    reached, r = await does("open", url)
+    check("4 tabs are opened, the 5th isn't", all(opened) and not reached and "4 new tabs" in r["text"], r)
+    await does("list")
+    reached, r = await does("click", "1", looks={"opens_tab": True})
+    check("...nor by a link that opens one", not reached and "4 new tabs" in r["text"], r)
+    await does("list")
+    reached, r = await does("click", "1", new_tab=True)
+    check("a page's own script can still open one more", reached and r["ok"], r)
+    await does("list")
+    reached, r = await does("click", "1")
+    check("...and then nothing more is done for this request", not reached and "4 new tabs" in r["text"], r)
+    await fresh()
+    await does("click", "1", new_tab=True)
+    check("a tab a click opened counts", zov._request.tabs == 1 and zov._request.steps == 1, vars(zov._request))
+    await does("click", "1", ok=False, code="error")
+    check("an action that failed counts too", zov._request.steps == 2, vars(zov._request))
+
+
 async def main():
     reports = []
     path = S.socket_path()
     zov = S.WebHandsServer(path, lambda text, ok: reports.append((text, ok)), terminal_commands=True,
-                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER)
+                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER, clock=CLOCK)
     await zov.start()
     check("the socket is the user's only", stat.S_IMODE(path.stat().st_mode) == 0o600)
 
@@ -612,6 +722,7 @@ async def main():
           "Browser allowed" in reports[-1][0] and "until you turn it off" in reports[-1][0], reports[-1])
 
     await confirm("open https://example.org/ and look")
+    chrome.unlimited = zov
     items = [thing(1, SECRET + "\x1b[2J", "text box"), thing(7, "Seven")]
     r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=1))
     check("list: items reach the terminal", r["ok"] and r["items"] == as_shown(items), r)
@@ -651,6 +762,8 @@ async def main():
     await ask_first(zov, chrome)
     await the_request(zov, chrome)
     await no_made_up(zov, chrome)
+    chrome.unlimited = None
+    await limits(zov, chrome)
     await confirm(f"open https://example.org/{SECRET} please")
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
@@ -732,6 +845,7 @@ async def main():
     again = S.WebHandsServer(path, lambda text, ok: reports.append((text, ok)), is_relay=lambda _pid: True)
     await again.start()
     check("the relay reconnects when Zov is back", await connected(again, 1))
+    again._request = S.checks.Request("x")
     again._listed = (again._browsers[0], {1: thing(1, "Next")})
     for words in (("list",), ("click", "1"), ("open", "https://example.org/"), ("end",), ("request", "anything")):
         r = await terminal(*words)

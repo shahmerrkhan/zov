@@ -116,8 +116,9 @@ async function peek({ n }) {
   const { seen, under, state } = await look(t, spot);
   const facts = await frameFacts(t, spot.frames);
   t.looked = { n, spot, state, when: Date.now() };
-  const { frame } = spot;
-  return { role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
+  const { frame, item } = spot;
+  const opensTab = await onElement(t, item.sessionId, item.objectId, 'opensTab');
+  return { opens_tab: opensTab, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
     full: seen.full, same: before?.n === n && before.state === state, under, frame: facts.index.get(frame.id), frames: facts.frames };
 }
 

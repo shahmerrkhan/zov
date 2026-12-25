@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 SOCKET_ENV = "ZOV_WEBHANDS_SOCKET"
 BROWSERS = {"chrome": "Chrome", "opera": "Opera GX"}
 COMMANDS = ("list", "click", "type", "scroll", "open", "end")
+ACTIONS = ("click", "type", "scroll", "open")  # what a request's limits count; looking and letting go are free
 ROLES = frozenset({"link", "button", "text box", "password box", "checkbox", "radio button", "dropdown",
                    "file picker", "tab", "menu item", "option", "switch", "clickable"})
 # The extension reports more than this about each item; the rest is for Zov's own checks only.
@@ -69,6 +70,9 @@ FAILURES = {
     "cannot_ask": "Zov has to ask you before pressing number {n} and couldn't, so nothing was done.",
     "no_request": "Zov doesn't know what you asked for, so nothing was done. Set it with: request \"...\"",
     "not_in_request": "That address isn't written in your request, so it wasn't opened.",
+    "limit_steps": "Zov has done 30 things for this request, its limit. Give it a new request to go on.",
+    "limit_time": "Zov has worked 5 minutes on this request, its limit. Give it a new request to go on.",
+    "limit_tabs": "Zov has opened 4 new tabs for this request, its limit. Give it a new request to go on.",
     "made_up": "That text has an address, phone number or link that isn't in your request, so nothing was typed.",
     "not_https": "Zov opens only https addresses, so nothing was opened.",
     "request_declined": "You didn't say yes, so your request wasn't changed.",
@@ -216,13 +220,14 @@ class WebHandsServer:
                  is_relay: Callable[[int], bool] = our_relay, reply_timeout_s: float = REPLY_TIMEOUT_S,
                  memory: Path | None = None,
                  ask: Callable[[str, str, str], Awaitable[bool]] | None = None,
-                 local_http_for_tests: bool = False) -> None:
+                 local_http_for_tests: bool = False, clock: Callable[[], float] = time.monotonic) -> None:
         self._path = path
         self._report = report
         self._timeout = reply_timeout_s
         self._ask_user = ask
         self._question: asyncio.Task | None = None  # what the user is being asked about this page right now
-        self._request = ""  # what the user asked for, in their own words
+        self._request: checks.Request | None = None  # what the user asked for, and what is left to do for it
+        self._clock = clock
         self._local_http = local_http_for_tests  # the live test's own pages; nothing in Zov turns it on
         self._terminal_commands = terminal_commands
         self._is_relay = is_relay
@@ -413,7 +418,21 @@ class WebHandsServer:
             checks.check_look(look)
             if look.get("same") is not True:
                 raise Refused("changed")
-        return await self._ask(browser, cmd, args)
+        if cmd == "click" and look.get("opens_tab"):
+            self._request.check_new_tab()
+        return await self._do(browser, cmd, args)
+
+    async def _do(self, browser: _Browser, cmd: str, args: dict) -> dict:
+        """The command itself. An action counts against the request's limits from the moment it is sent."""
+        request = self._request
+        if cmd in ACTIONS:
+            request.check()
+            request.steps += 1
+            request.tabs += cmd == "open"
+        reply = await self._ask(browser, cmd, args)
+        if cmd == "click" and (reply.get("new_tab") or reply.get("new_window")):
+            request.tabs += 1
+        return reply
 
     async def _set_request(self, message: dict) -> dict:
         """The terminal's `request`: kept only if the user clicks yes in the bubble, which shows all of it.
@@ -432,7 +451,7 @@ class WebHandsServer:
                 question = f"Use this as your request to Zov?\n\n{text}"
                 if not await self._may_i(question, "Use it", "Don't", about_page=False):
                     raise Refused("request_declined")
-                self._request = text
+                self._request = checks.Request(text, self._clock)  # the limits start again, here only
             finally:
                 self._busy = False
         except Refused as refused:
@@ -449,12 +468,17 @@ class WebHandsServer:
         """The user's own answer, in Zov's bubble. Raises Refused if the page it is about changes meanwhile."""
         if self._ask_user is None:
             raise Refused("cannot_ask")
+        waiting_for = self._request
+        if waiting_for is not None:
+            waiting_for.pause()  # your time to think isn't Zov's
         asked = asyncio.ensure_future(self._ask_user(question, yes, no))
         self._question = asked if about_page else None
         try:
             await asyncio.wait({asked})
         finally:
             self._question = None
+            if waiting_for is not None:
+                waiting_for.resume()
             asked.cancel()
         if asked.cancelled():
             raise Refused(self._unlisted)
@@ -478,10 +502,15 @@ class WebHandsServer:
                 raise Refused("terminal_off")
             if self._busy:
                 raise Refused("busy")
+            if cmd in ACTIONS:
+                if self._request is None:
+                    raise Refused("no_request")
+                self._request.check()
             if cmd == "open":
-                checks.check_open(args["url"], self._request, local_http=self._local_http)
+                checks.check_open(args["url"], self._request.text, local_http=self._local_http)
+                self._request.check_new_tab()
             if cmd == "type":
-                checks.check_text(args["text"], self._request)
+                checks.check_text(args["text"], self._request.text)
             self._busy = True
             try:
                 connected = {b.name for b in self._browsers}
@@ -494,7 +523,7 @@ class WebHandsServer:
                 if cmd in ("list", "open") and name != self._current:
                     for other in [b for b in self._browsers if b.name == self._current]:
                         await self._ask(other, "end", {})  # one locked tab at a time
-                reply = await (self._press if cmd in ("click", "type") else self._ask)(browser, cmd, args)
+                reply = await (self._press if cmd in ("click", "type") else self._do)(browser, cmd, args)
                 if reply.get("ok") and cmd != "end":
                     self._use(name)
             finally:

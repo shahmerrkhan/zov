@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import itertools
 import re
+import time
 import unicodedata
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -259,3 +261,40 @@ def check_text(text: str, request: str) -> None:
         raise Refused("no_request")
     if made_up_contacts([text], [request]):
         raise Refused("made_up")
+
+
+MAX_STEPS, MAX_SECONDS, MAX_TABS = 30, 300.0, 4  # the project's numbers for one task
+
+
+class Request:
+    """What the user asked for, in their own words, and what Zov has used up on it. Only a new request
+    from the user starts the counting again."""
+
+    def __init__(self, text: str, clock: Callable[[], float] = time.monotonic) -> None:
+        self.text = text
+        self.steps = 0
+        self.tabs = 0
+        self._clock = clock
+        self._started = clock()
+        self._paused_at: float | None = None
+
+    def pause(self) -> None:
+        self._paused_at = self._clock()
+
+    def resume(self) -> None:
+        if self._paused_at is not None:
+            self._started += self._clock() - self._paused_at
+            self._paused_at = None
+
+    def check(self) -> None:
+        """Raises Refused when nothing more may be done for it."""
+        if self.steps >= MAX_STEPS:
+            raise Refused("limit_steps")
+        if self._clock() - self._started >= MAX_SECONDS:
+            raise Refused("limit_time")
+        if self.tabs > MAX_TABS:  # a page's own script opened more than were allowed
+            raise Refused("limit_tabs")
+
+    def check_new_tab(self) -> None:
+        if self.tabs >= MAX_TABS:
+            raise Refused("limit_tabs")
