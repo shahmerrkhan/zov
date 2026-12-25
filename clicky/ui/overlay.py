@@ -862,6 +862,7 @@ class Overlay(QObject):
     clear_memory_requested = pyqtSignal()  # the input bar's "clear memory" button
     bubble_link_clicked = pyqtSignal(str)
     bubble_reply_clicked = pyqtSignal(str)  # a quick-reply button in the bubble
+    bubble_ask_answered = pyqtSignal(bool)  # the web hands' "may I?": a mouse click on yes or no
     bubble_unhide_toggled = pyqtSignal(bytes, bool)  # "Unhide" / "Hide again" on a hidden piece
 
     def __init__(self) -> None:
@@ -901,6 +902,7 @@ class Overlay(QObject):
         self._pill.close_requested.connect(self.dismiss)
         self._bubble.link_clicked.connect(self.bubble_link_clicked.emit)
         self._bubble.reply_clicked.connect(self.bubble_reply_clicked.emit)
+        self._bubble.ask_answered.connect(self.bubble_ask_answered.emit)
         self._bubble.unhide_toggled.connect(self.bubble_unhide_toggled.emit)
         self._area_selector.area_selected.connect(self._on_area_selected)
         self._area_selector.cancelled.connect(self._on_area_selection_cancelled)
@@ -1058,6 +1060,23 @@ class Overlay(QObject):
     def set_bubble_hidden(self, rows: list) -> None:
         """What the answer's picture had hidden for being unsure (an empty list removes it all)."""
         self._bubble.set_hidden(rows)
+
+    def show_ask(self, question: str, yes: str, no: str) -> None:
+        """The web hands' "may I?" in the bubble, on its own, brought back if the user had hidden it."""
+        self.set_bubble_mode(None)
+        self.set_bubble_math(False)
+        self.set_bubble_said("")
+        self.set_bubble_replies([])
+        self.set_bubble_hidden([])
+        self.update_bubble_footer("")
+        self.set_bubble_explanation("")
+        self.update_bubble_text(question)
+        self._bubble.set_ask((yes, no))
+        self.bring_back()
+        self.show_bubble()
+
+    def end_ask(self) -> None:
+        self._bubble.set_ask(None)
 
     def bubble_replies(self) -> list[str]:
         return self._bubble.reply_buttons()

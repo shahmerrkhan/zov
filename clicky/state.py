@@ -202,6 +202,7 @@ TYPED_STATUS = "Draft typed into your window."  # the spoken status line of a dr
 
 
 HANDS_RETRY_S = 1.0
+HANDS_ASK_S = 60.0  # a web-hands "may I?" nobody answers means no
 
 
 class CompanionState(Enum):
@@ -341,6 +342,7 @@ class CompanionStateMachine(QObject):
         self._state = CompanionState.IDLE
         self._hands_lines: list[str] = []  # web-hands results not shown yet
         self._hands_retry: asyncio.TimerHandle | None = None
+        self._ask: asyncio.Future | None = None  # a web-hands "may I?" waiting for a click
         self._current_task: asyncio.Task | None = None
 
         # --- voice ---
@@ -404,6 +406,7 @@ class CompanionStateMachine(QObject):
         overlay.speak_changed.connect(self.set_speak_on)
         overlay.bubble_link_clicked.connect(self._on_bubble_link_clicked)
         overlay.bubble_reply_clicked.connect(self._on_reply_clicked)
+        overlay.bubble_ask_answered.connect(self._on_ask_answered)
         overlay.bubble_unhide_toggled.connect(self._on_unhide_toggled)
         # Fingerprints of the unsure spots the user unhid (privacy/unsure.py). Memory only, gone when Zov ends.
         self._unhidden: set[bytes] = set()
@@ -478,18 +481,50 @@ class CompanionStateMachine(QObject):
         self._bubble_code("hands_ok" if ok else "hands_refused")
         self._show_hands_lines()
 
-    def _show_hands_lines(self) -> None:
-        if not self._hands_lines:
-            return
-        busy = (
+    async def ask_hands(self, question: str, yes: str, no: str) -> bool:
+        """The web hands' "may I?" in the bubble. True only when the user clicks `yes` with the mouse.
+
+        Nothing typed, spoken or sent by a program answers it. Esc, ×, a new question, 60 s, or the asker
+        giving up (the page changed: it cancels this) all mean no. While the bubble is in use, or a
+        desktop acting task runs (it could press buttons), nothing is shown and the answer is no."""
+        if self._bubble_busy() or self._act_task is not None:
+            return False
+        self._ask = asyncio.get_running_loop().create_future()
+        self._overlay.show_ask(question, yes, no)
+        try:
+            return await asyncio.wait_for(self._ask, HANDS_ASK_S)
+        except TimeoutError:
+            return False
+        finally:
+            self._ask = None
+            self._overlay.end_ask()
+
+    def _on_ask_answered(self, yes: bool) -> None:
+        if self._ask is not None and not self._ask.done():
+            self._ask.set_result(yes and self._act_task is None)
+
+    def _decline_ask(self) -> bool:
+        """No to a waiting "may I?". True if there was one."""
+        waiting = self._ask is not None
+        self._on_ask_answered(False)
+        return waiting
+
+    def _bubble_busy(self) -> bool:
+        """A question is being asked, answered or waited on, or a web-hands "may I?" is up."""
+        return (
             self._state not in (CompanionState.IDLE, CompanionState.RESPONDING)
             or self._waiting is not None
             or self._delivering is not None
             or (self._reminder is not None and self._reminder.finishing is None)
             or (self._current_task is not None and not self._current_task.done())
             or self._overlay.input_visible()
+            or self._ask is not None
         )
-        if busy:
+
+    def _show_hands_lines(self) -> None:
+        if not self._hands_lines:
+            return
+        if self._bubble_busy():
             if self._hands_retry is None:
                 self._hands_retry = asyncio.get_running_loop().call_later(HANDS_RETRY_S, self._retry_hands_lines)
             return
@@ -510,6 +545,7 @@ class CompanionStateMachine(QObject):
 
     def trigger_open_input(self) -> None:
         """Called when the hotkey fires or the tray icon is clicked."""
+        self._decline_ask()
         self._note_writing_target()  # before the input bar takes focus
         self._warm_up()
         self._start_early_check()
@@ -530,6 +566,7 @@ class CompanionStateMachine(QObject):
         """The talk key went down: stop whatever is running or speaking, and listen."""
         if not self._persisted.voice_on or self._voice_files.missing_for_listening():
             return
+        self._decline_ask()
         self._note_writing_target()
         self._warm_up()
         self._stop_voice_processes()  # kills Piper before Whisper can be needed
@@ -581,6 +618,8 @@ class CompanionStateMachine(QObject):
         open with what was typed and the full draft. While an answer is spoken,
         Esc is grabbed and handled by the grab instead.
         """
+        if self._decline_ask():
+            return
         privacy_capture.warm_cancel()  # Esc drops the early privacy check (its own tesseract only)
         if self._speech_grab is not None:
             return
@@ -695,6 +734,7 @@ class CompanionStateMachine(QObject):
         self._drop_tasks = True
 
     async def aclose(self) -> None:
+        self._decline_ask()
         await self._close_tasks()
         task = self._current_task
         if self._warm_task is not None and not self._warm_task.done():
@@ -747,6 +787,7 @@ class CompanionStateMachine(QObject):
 
     def _on_prompt_submitted(self, prompt: str, region: QRect | None, options: AskOptions | None = None) -> None:
         options = options or AskOptions()
+        self._decline_ask()
         privacy_capture.warm_finish()  # Enter: the early check ends the window it is on, then stops
         if self._reminder is not None:
             self._answer_reminder(prompt, region, options)
@@ -889,6 +930,7 @@ class CompanionStateMachine(QObject):
             self._on_prompt_submitted(*reminder.held)  # the held request: never lost
 
     def _on_overlay_dismissed(self) -> None:
+        self._decline_ask()
         held = None
         if self._reminder is not None:
             # The reminder was closed (Esc, ×): the same as "Wait". The held request still runs.
@@ -1870,6 +1912,8 @@ class CompanionStateMachine(QObject):
         """No question is being asked, answered, waited on or typed, and the input bar is closed."""
         if self._state != CompanionState.IDLE or self._waiting is not None or self._delivering is not None:
             return False
+        if self._ask is not None:
+            return False
         if self._reminder is not None and self._reminder.finishing is None:
             return False  # the reminder is waiting for the user's choice: the bubble is theirs
         if self._current_task is not None and not self._current_task.done():
@@ -2548,6 +2592,7 @@ class CompanionStateMachine(QObject):
         if self._act_task is not None:
             self._stop_acting("a new draft started")
             self._end_acting(self._act_task)
+        self._decline_ask()
         task = ActTask()
         task.expected = ExpectedWindow(target.window_id, target.pid, target.app_class, ())
         self._act_task = task

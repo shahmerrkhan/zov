@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import html
 import re
+import time
 
 from PyQt6.QtCore import QEasingCurve, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt6.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter, QPixmap
@@ -244,6 +245,34 @@ class _Still(QWidget):
         event.accept()
 
 
+class _AskButton(QPushButton):
+    """Answers Zov's "may I?" and only for a real mouse: the left button pressed and let go on it, after
+    the question has been up for a moment. A keyboard, another program's "press this button" or Zov's own
+    code calling click() does nothing."""
+
+    chosen = pyqtSignal()
+    WAIT_S = 0.7  # a click already on its way when the question appears never answers it
+
+    def __init__(self, text: str, parent: QWidget) -> None:
+        super().__init__(text, parent)
+        self._shown_at = time.monotonic()
+        self._down = False
+
+    def _real(self, event: QMouseEvent) -> bool:
+        return event.spontaneous() and event.button() == Qt.MouseButton.LeftButton
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        self._down = self._real(event) and time.monotonic() - self._shown_at >= self.WAIT_S
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        chosen = self._down and self._real(event) and self.rect().contains(event.position().toPoint())
+        self._down = False
+        super().mouseReleaseEvent(event)
+        if chosen:
+            self.chosen.emit()
+
+
 class ResponseBubble(QWidget):
     """Streaming answer bubble, fixed at the top centre of the screen ("command palette" look).
 
@@ -289,6 +318,7 @@ class ResponseBubble(QWidget):
     link_clicked = pyqtSignal(str)
     reply_clicked = pyqtSignal(str)  # a quick-reply button: its text is the user's answer
     unhide_toggled = pyqtSignal(bytes, bool)  # a hidden piece's fingerprint; True: unhide it from now on
+    ask_answered = pyqtSignal(bool)  # the web hands' "may I?": True only for a mouse click on yes
     rolled_up = pyqtSignal()  # a roll-up ended: the bubble is hidden now
 
     MODE_LABELS = {"vision": "Vision", "code": "Code", "writing": "Write"}
@@ -438,6 +468,15 @@ class ResponseBubble(QWidget):
         self._reply_labels: list[str] = []
         self._replies.hide()
         column.addWidget(self._replies)
+
+        # --- the web hands' "may I?": yes and no, apart from the quick replies (whose text can also be
+        # typed or spoken; these can't). They never take focus. ---------------------------------------
+        self._ask_row = QWidget(self._card)
+        self._ask_layout = QHBoxLayout(self._ask_row)
+        self._ask_layout.setContentsMargins(0, 0, 0, 0)
+        self._ask_layout.setSpacing(8)
+        self._ask_row.hide()
+        column.addWidget(self._ask_row)
 
         # --- what the answer's picture had hidden for being unsure (set_hidden): a "Hidden (N)" button that
         # opens one row per piece. The previews exist only in these widgets. Nothing takes focus. -------
@@ -851,6 +890,33 @@ class ResponseBubble(QWidget):
 
     def reply_buttons(self) -> list[str]:
         return list(self._reply_labels)
+
+    def set_ask(self, labels: tuple[str, str] | None) -> None:
+        """The (yes, no) buttons of a "may I?"; None removes them. New buttons each time, so an old
+        press never answers a new question."""
+        while self._ask_layout.count():
+            widget = self._ask_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for label, yes in zip(labels or (), (True, False), strict=False):
+            button = _AskButton(label, self._ask_row)
+            button.setObjectName("replyButton")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.chosen.connect(lambda yes=yes: self.ask_answered.emit(yes))
+            self._ask_layout.addWidget(button)
+        self._ask_layout.addStretch(1)
+        # Qt activates a window that is clicked in, unless it says it takes no focus. Off again after the
+        # question: text in an ordinary answer can be selected and copied.
+        self.winId()  # makes sure there is a window to say it for
+        self.windowHandle().setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, labels is not None)
+        self._ask_row.setVisible(labels is not None)
+        self._refit()
+
+    def ask_buttons(self) -> list[QPushButton]:
+        found = (self._ask_layout.itemAt(i).widget() for i in range(self._ask_layout.count()))
+        return [button for button in found if button is not None]
 
     def set_hidden(self, rows: list) -> None:
         """The pieces hidden only for being unsure: (fingerprint, why, preview image, unhidden now), largest
