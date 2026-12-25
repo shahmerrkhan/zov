@@ -91,6 +91,8 @@ async function ask(cmd, args = {}) {
 }
 const steps = {
   ask,
+  during: async (wait, cmd, args) => { const first = ask(cmd, args); await new Promise((done) => setTimeout(done, wait));
+    await ask('end'); return first; },
   reply: async (cmd, args = {}) => { await ask(cmd, args); return replies.find((r) => r.id === number); },
   page: async (...change) => { world.change(...change); },
   click: async () => { await onClicked.fire({ id: front }); await settle(); return log.badge; },
@@ -289,6 +291,10 @@ check("list locks the tab in front; other commands stay on it until the next lis
 r = start("a", ["ask", "open", {"url": "https://example.org/"}], ["ask", "list"])
 check("open works without a list first", r["results"][0] == "ok" and r["attached"] == [50], r)
 check("...and the next list stays on the page it opened", r["results"][1] == "ok" and r["attached"] == [50], r)
+for wait, attached in ((60, []), (220, [50])):  # while the page loads; while the tab is being taken
+    r = start("a", ["during", wait, "open", {"url": "https://example.org/"}], ["ask", "scroll", {"direction": "down"}])
+    check(f"let go {wait} ms into an open: the new tab isn't kept", r["results"] == ["no_list", "no_list"]
+          and r["attached"] == attached and not r["input"], r)
 r = start("a", ["ask", "open", {"url": "https://example.org/"}], ["front", 3], ["ask", "list"])
 check("...until you switch tabs: then list takes the one in front", r["attached"] == [50, 3], r)
 r = start("a", ["ask", "list"], ["ask", "end"], ["ask", "click", {"n": 1}], ["ask", "list"])

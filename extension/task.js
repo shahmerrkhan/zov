@@ -26,18 +26,27 @@ async function prepare(t, sessionId) {
   await send(t, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
 }
 
+// Counts every letting go, so that work begun before one can tell and stop.
+export let ends = 0;
+
 export async function end() {
+  ends += 1;
   const old = task;
   task = null;
   if (old && !old.dead) await chrome.debugger.detach({ tabId: old.tabId }).catch(() => {});
 }
 
 export async function lock(tab) {
+  const before = ends + 1; // its own letting go, on the next line
   await end();
   try {
     await chrome.debugger.attach({ tabId: tab.id }, '1.3');
   } catch {
     throw new Fail('cannot_debug');
+  }
+  if (ends !== before) { // let go meanwhile: it stays let go
+    await chrome.debugger.detach({ tabId: tab.id }).catch(() => {});
+    throw new Fail('no_list');
   }
   task = { tabId: tab.id, behind: null, main: null, windowId: tab.windowId, sessions: new Map(), items: new Map(), listed: 0, looked: null,
     dead: null, dialog: false, onDialog: null, fileAsked: false, opened: false, onOpened: null };
@@ -50,6 +59,7 @@ export async function lock(tab) {
     throw new Fail('cannot_debug');
   }
   await sleep(300); // boxes from other sites attach just after
+  if (ends !== before) throw new Fail('no_list');
 }
 
 export async function allowed() {

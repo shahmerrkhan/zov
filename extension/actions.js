@@ -1,7 +1,7 @@
 // What each command does. Every check comes before the input it guards.
 import { send, sleep, Fail } from './debugger.js';
 import { readFrames, inFrame, onElement, entries, frameFacts, hasCursor, origin, uncovered } from './frames.js';
-import { lock, end, current, allowed, front, task } from './task.js';
+import { lock, end, current, allowed, ends, front, task } from './task.js';
 
 // Locks onto the tab, and lets go again if the permission was turned off meanwhile.
 async function lockAllowed(tab) {
@@ -250,14 +250,17 @@ async function scroll({ direction }) {
 
 // A new tab behind the one the user is looking at, and that becomes the locked tab.
 async function open({ url }) {
+  const before = ends;
   await allowed();
   if (task?.dialog && !task.dead) throw new Fail('dialog');
   const { id: inFront, windowId } = await front();
   const tab = await chrome.tabs.create({ windowId, url, active: false });
   for (let i = 0; i < 100; i += 1) {
     await sleep(150);
-    if ((await chrome.tabs.get(tab.id)).status === 'complete') {
-      await allowed(); // you may have turned it off while the page loaded
+    const { status } = await chrome.tabs.get(tab.id);
+    await allowed(); // you may have turned it off while the page loaded
+    if (ends !== before) throw new Fail('no_list'); // Esc, or Zov went away: the new tab isn't taken
+    if (status === 'complete') {
       await lockAllowed(tab);
       task.behind = inFront;
       return {};
