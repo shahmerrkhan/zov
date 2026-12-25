@@ -12,6 +12,7 @@ import unicodedata
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from ..acting import words
@@ -141,11 +142,18 @@ def _holders(frames: list[dict], at: object) -> list[dict]:
 def check_page(look: dict) -> None:
     """Sign-in, password, payment and captcha pages are yours. Every frame of the page counts, read this
     moment: its title, its address and the fields it shows, on screen or not; then the item itself."""
-    frames = look.get("frames")
+    _check_frames(look.get("frames"), look.get("frame"))
+    texts = look.get("texts") if isinstance(look.get("texts"), dict) else {}
+    if words.blocked_page_hits(str(look.get("label") or ""), *(str(text or "") for text in texts.values())):
+        raise Refused("stop_item")
+
+
+def _check_frames(frames: object, at: object) -> None:
+    """`at`: the frame the item is in. Raises Refused on a page to stay out of, or one that can't be told."""
     if not isinstance(frames, list) or not all(isinstance(f, dict) for f in frames) \
             or not words.load(words.BLOCKED_PAGE_FILE):
         raise Refused("unchecked")
-    around = _holders(frames, look.get("frame"))
+    around = _holders(frames, at)
     if not around or around[-1] is not frames[0] or not all(f.get("read") is True for f in around):
         raise Refused("unchecked")
     hidden_hit = False
@@ -162,9 +170,6 @@ def check_page(look: dict) -> None:
             raise Refused("stop_page")
     if hidden_hit:
         raise Refused("stop_hidden")
-    texts = look.get("texts") if isinstance(look.get("texts"), dict) else {}
-    if words.blocked_page_hits(str(look.get("label") or ""), *(str(text or "") for text in texts.values())):
-        raise Refused("stop_item")
 
 
 def check_look(look: dict) -> None:
@@ -298,3 +303,47 @@ class Request:
     def check_new_tab(self) -> None:
         if self.tabs >= MAX_TABS:
             raise Refused("limit_tabs")
+
+
+class ModelItem(NamedTuple):
+    """One line of the list a model may see. `label` is text the privacy gate has cleared."""
+
+    n: int
+    role: str
+    label: str
+    filled: bool
+
+
+def for_model(reply: dict) -> list[ModelItem]:
+    """The only way a list reaches a model: from the browser's reply to `list`, with everything private left
+    out. A private page, or one Zov wouldn't act on, gives nothing; so does anything that can't be checked.
+    A private frame gives none of its items, and an item with a private text is dropped whole."""
+    from ..privacy import check, gate  # here, not above: far more than the terminal needs
+
+    frames, items = reply.get("frames"), reply.get("items")
+    try:
+        _check_frames(frames, 0)
+        if check.title_category(str(frames[0].get("title") or "")) or check.address_category(str(frames[0].get("url") or "")):
+            return []
+        private = {i for i, frame in enumerate(frames) if check.address_category(str(frame.get("url") or ""))
+                   or check.text_category(str(frame.get("title") or ""))}
+        shown = []
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or type(item.get("n")) is not int or not isinstance(item.get("texts"), dict):
+                continue
+            around = _holders(frames, item.get("frame"))
+            if not around or any(frame is frames[i] for frame in around for i in private):
+                continue
+            # The texts as they are, before anything is hidden in them. The label is cut short, so a number or
+            # address in it may be cut too: the longer texts are looked at as well.
+            raw = str(item.get("label") or "")
+            if check.text_category(raw, *(str(text or "") for text in item["texts"].values())):
+                continue
+            label = gate.label(gate.cleared(raw))
+            if label is None:
+                continue
+            role = item["role"] if item.get("role") in KNOWN else "clickable"
+            shown.append(ModelItem(item["n"], role, label, bool(item.get("filled"))))
+        return shown
+    except Refused:
+        return []

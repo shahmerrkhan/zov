@@ -848,6 +848,41 @@ async def away(zov, chrome):
     screen.close()
 
 
+def model_list():
+    """Commit 11: what a model may see of a list. Nothing sends it anywhere yet (step 7 does)."""
+    from clicky.privacy import gate
+    see = S.checks.for_model
+    main_page = dict(MAIN, title="Weekly notes")
+    ordinary = [thing(1, "Next"), thing(2, "Notes", "text box", filled=True), thing(3, "Row", "odd role")]
+    got = see({"items": ordinary, "frames": [main_page]})
+    check("an ordinary list: number, kind, name, filled", got == [(1, "button", "Next", False), (2, "text box", "Notes", True),
+                                                                  (3, "clickable", "Row", False)], got)
+    check("...its names are text the privacy gate cleared", all(type(i.label) is gate.ClearedText for i in got))
+    card = "4111 1111 1111 1111"
+    for what, item in {"a card number": thing(1, f"Card {card}"), "a private word": thing(1, "My password"),
+                       "a card number only in a longer text": thing(1, "Row", texts={"visible": "x " * 60 + card}),
+                       "a card number the short name cuts": dict(thing(1, "y" * 68 + f" {card}"), label=("y" * 68 + f" {card}")[:80])}.items():
+        got = see({"items": [item, thing(2, "Next")], "frames": [main_page]})
+        check(f"{what}: that item is dropped, the rest stays", [i.n for i in got] == [2], got)
+    for what, page in {"a private title": dict(main_page, title="Your bank account statement"), "no title": dict(main_page, title=""),
+                       "a private address": dict(main_page, url="https://example.org/medical-records"), "a government address": dict(main_page, url="https://www.irs.gov/x"),
+                       "a sign-in page": dict(main_page, title="Log in"), "a password box": dict(main_page, fields=[{"type": "password", "autocomplete": ""}]),
+                       "a page that couldn't be read": dict(main_page, read=False)}.items():
+        got = see({"items": ordinary, "frames": [page]})
+        check(f"{what}: nothing at all", got == [], got)
+    inner = {"url": "https://example.org/medical-records", "title": "", "fields": [], "read": True, "shown": True, "parent": 0}
+    deeper = dict(inner, url="https://example.org/fine", parent=1)
+    got = see({"items": [thing(1, "Next"), thing(2, "Row", frame=1), thing(3, "Row", frame=2)], "frames": [main_page, inner, deeper]})
+    check("a private frame gives none of its items, nor do frames inside it", [i.n for i in got] == [1], got)
+    for what, reply in {"empty": {}, "no frames": {"items": ordinary}, "frames that aren't": {"items": ordinary, "frames": "x"},
+                        "items that aren't": {"items": "x", "frames": [main_page]}, "an item without texts": {"items": [{"n": 1, "label": "x"}], "frames": [main_page]},
+                        "an item in no frame": {"items": [thing(1, "Next", frame=9)], "frames": [main_page]}}.items():
+        check(f"a reply that makes no sense ({what}): nothing", see(reply) == [], see(reply))
+    words_file, S.checks.words.SENSITIVE_FILE = S.checks.words.SENSITIVE_FILE, SCRATCH / "none"
+    check("the privacy word list is missing: nothing", see({"items": ordinary, "frames": [main_page]}) == [])
+    S.checks.words.SENSITIVE_FILE = words_file
+
+
 async def main():
     reports = []
     path = S.socket_path()
@@ -927,6 +962,7 @@ async def main():
     await limits(zov, chrome)
     await esc_stops(zov, chrome)
     await away(zov, chrome)
+    model_list()
     await confirm(f"open https://example.org/{SECRET} please")
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
