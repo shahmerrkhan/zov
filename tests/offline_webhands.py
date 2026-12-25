@@ -501,6 +501,9 @@ class Esc:
 ESC = Esc()
 
 
+AWAY = [False]
+
+
 class Clock:
     """Seconds that pass only when a test says so."""
     now = 0.0
@@ -793,11 +796,63 @@ async def answer_look_then(chrome, then):
     return await then()
 
 
+async def away(zov, chrome):
+    """Commit 10: with the user gone or the screen locked, Zov only looks."""
+    url = "https://example.org/x"
+    await confirm(f"open {url}")
+    AWAY[0] = True
+    r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[thing(1, "Next")], skipped=0))
+    check("away: list still works", r["ok"], r)
+    looked = chrome.looked
+    for words in (("click", "1"), ("type", "1", "x"), ("scroll", "down"), ("open", url), ("end",), ("request", "x")):
+        ASKER.says, ASKER.asked = True, []
+        r = await terminal(*words)
+        check(f"away: {words[0]} refused", not r["ok"] and "away" in r["text"] and chrome.looked == looked and not ASKER.asked, r)
+    AWAY[0] = False
+    ASKER.says = False
+    usual = chrome.look
+
+    def leaves(n):
+        AWAY[0] = True
+        return usual(n)
+    chrome.look = leaves
+    got = asyncio.ensure_future(chrome.answer(ok=True, role="button"))
+    r = await terminal("click", "1")
+    await asyncio.sleep(0.02)
+    reached = got.done()
+    chrome.look, AWAY[0] = usual, False
+    check("left between the look and the click: no click", not reached and not r["ok"] and "away" in r["text"], r)
+    if not reached:
+        await terminal("end")
+        await got
+    await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[thing(1, "Next")], skipped=0))
+    r, _ = await asyncio.gather(terminal("click", "1"), chrome.answer(ok=True, role="button"))
+    check("back again: it clicks", r["ok"], r)
+    zov_without = S.WebHandsServer(SCRATCH / "x.sock", lambda *_: None)
+    check("no way to tell: counts as away", zov_without._away() is True)
+
+    from clicky.input import idle
+    from Xlib import display
+    screen = display.Display()  # kept open: a test screen starts over each time its last program leaves
+    kept_idle, kept_lock, kept_login = idle.idle_seconds, idle.screen_locked, idle._login_session
+    for seconds, locked, expected in ((0.0, False, False), (59.9, False, False), (60.0, False, True), (None, False, True),
+                                      (0.0, True, True), (0.0, None, True)):
+        idle.idle_seconds, idle.screen_locked = lambda s=seconds: s, lambda v=locked: v
+        check(f"idle {seconds}, locked {locked}: away is {expected}", idle.is_away() is expected)
+    idle.idle_seconds, idle.screen_locked = kept_idle, kept_lock
+    for session, expected in (({"Active": True, "LockedHint": False}, False), ({"Active": True, "LockedHint": True}, True),
+                              ({"Active": False, "LockedHint": False}, True), (None, None), ({}, None)):
+        idle._login_session = lambda s=session: s
+        check(f"the login service says {session}: locked is {expected}", idle.screen_locked() is expected, idle.screen_locked())
+    idle._login_session = kept_login
+    screen.close()
+
+
 async def main():
     reports = []
     path = S.socket_path()
     zov = S.WebHandsServer(path, lambda text, ok: reports.append((text, ok)), terminal_commands=True,
-                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER, clock=CLOCK, esc=ESC)
+                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER, clock=CLOCK, esc=ESC, away=lambda: AWAY[0])
     await zov.start()
     check("the socket is the user's only", stat.S_IMODE(path.stat().st_mode) == 0o600)
 
@@ -871,6 +926,7 @@ async def main():
     chrome.unlimited = None
     await limits(zov, chrome)
     await esc_stops(zov, chrome)
+    await away(zov, chrome)
     await confirm(f"open https://example.org/{SECRET} please")
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
@@ -985,7 +1041,7 @@ async def main():
         made = APP._web_hands(type("M", (), {"report_hands": None, "ask_hands": "ask"})(), APP.DEVELOPER_FLAG in flag[1:])
         check(f"Zov takes terminal commands only with the developer flag ({expected})", made._terminal_commands is expected)
         check("...and gives it the bubble's question and the Esc key", made._ask_user == "ask"
-              and type(made._make_esc(lambda: None, 5.0)).__name__ == "EscGrab" and not made._local_http)
+              and type(made._make_esc(lambda: None, 5.0)).__name__ == "EscGrab" and made._away.__name__ == "is_away" and not made._local_http)
     makefile = (ROOT / "Makefile").read_text()
     check("only 'make dev' passes the flag", makefile.count("--terminal-commands") == 1
           and "--terminal-commands" not in (ROOT / "scripts/clicky-launch").read_text())

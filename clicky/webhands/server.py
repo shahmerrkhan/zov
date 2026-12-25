@@ -71,6 +71,7 @@ FAILURES = {
     "cannot_ask": "Zov has to ask you before pressing number {n} and couldn't, so nothing was done.",
     "no_request": "Zov doesn't know what you asked for, so nothing was done. Set it with: request \"...\"",
     "not_in_request": "That address isn't written in your request, so it wasn't opened.",
+    "away": "You're away or the screen is locked, so nothing was done. Zov acts only while you're there.",
     "stopped": "Stopped with Esc. Zov let go of the tab and dropped your request. The last step may already have happened: check the page.",
     "no_esc": "Zov couldn't take the Esc key (another program holds it), so nothing was done.",
     "limit_steps": "Zov has done 30 things for this request, its limit. Give it a new request to go on.",
@@ -219,19 +220,23 @@ class WebHandsServer:
     """`report(text, ok)` shows each command's result to the user (Zov's bubble).
     `ask(question, yes, no)` asks there first, and is True only when the user clicked yes.
     `esc(on_escape, seconds)` makes a hold on the Esc key (`writing/esc_guard.EscGrab`): it is held only
-    while Zov acts or asks. Without one, or when Esc can't be held, nothing is done."""
+    while Zov acts or asks. Without one, or when Esc can't be held, nothing is done.
+    `away()` says whether the user has left the computer or locked it (`input/idle.is_away`): then only
+    `list` runs. Without it the user counts as away."""
 
     def __init__(self, path: Path, report: Callable[[str, bool], None], *, terminal_commands: bool = False,
                  is_relay: Callable[[int], bool] = our_relay, reply_timeout_s: float = REPLY_TIMEOUT_S,
                  memory: Path | None = None,
                  ask: Callable[[str, str, str], Awaitable[bool]] | None = None,
                  esc: Callable[[Callable[[], None], float], object] | None = None,
+                 away: Callable[[], bool] | None = None,
                  local_http_for_tests: bool = False, clock: Callable[[], float] = time.monotonic) -> None:
         self._path = path
         self._report = report
         self._timeout = reply_timeout_s
         self._ask_user = ask
         self._make_esc = esc
+        self._away = away or (lambda: True)
         self._question: asyncio.Task | None = None  # what the user is being asked about this page right now
         self._request: checks.Request | None = None  # what the user asked for, and what is left to do for it
         self._clock = clock
@@ -433,6 +438,8 @@ class WebHandsServer:
         """The action itself. It counts against the request's limits from the moment it is sent."""
         request = self._request
         request.check()
+        if self._away():  # you may have left since the command started
+            raise Refused("away")
         request.steps += 1
         request.tabs += cmd == "open"
         reply = await self._ask(browser, cmd, args)
@@ -475,6 +482,8 @@ class WebHandsServer:
                 raise Refused("bad_command")
             if self._busy:
                 raise Refused("busy")
+            if self._away():
+                raise Refused("away")
             self._busy = True
             try:
                 question = f"Use this as your request to Zov?\n\n{text}"
@@ -532,6 +541,8 @@ class WebHandsServer:
                 raise Refused("terminal_off")
             if self._busy:
                 raise Refused("busy")
+            if cmd != "list" and self._away():
+                raise Refused("away")
             if cmd in ACTIONS:
                 if self._request is None:
                     raise Refused("no_request")

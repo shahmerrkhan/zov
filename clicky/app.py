@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 from .config import ENV_FILE, settings
 from .input.hotkey import GlobalHotkeyMonitor
+from .input.idle import is_away
 from .input.push_to_talk import PushToTalkMonitor
 from .single_instance import SingleInstance, older_clicky_process
 from .state import CompanionStateMachine
@@ -183,7 +184,8 @@ def _web_hands(state_machine: CompanionStateMachine, terminal_commands: bool) ->
         logger.warning("developer mode: web hands take commands from the terminal")
     return WebHandsServer(path, state_machine.report_hands, terminal_commands=terminal_commands,
                           memory=memory_path(), ask=state_machine.ask_hands,
-                          esc=lambda on_escape, seconds: EscGrab(on_escape, seconds, what="web hands"))
+                          esc=lambda on_escape, seconds: EscGrab(on_escape, seconds, what="web hands"),
+                          away=is_away)
 
 
 async def _start_web_hands(web_hands: WebHandsServer) -> None:

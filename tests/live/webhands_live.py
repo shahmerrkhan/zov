@@ -139,6 +139,7 @@ say('ready');
 </script>"""
 TURN = [""]     # what the page is told to change now
 QUESTIONS = []  # what Zov asked
+AWAY = [False]  # is the user away? Nobody touches the test desktop, so its own idle time says nothing
 ZOV = [None]    # the server now running
 ANSWER = [True, ""]  # what the user says, and what changes while they think
 
@@ -579,6 +580,19 @@ def esc_stops(run):
     again.release()
 
 
+def away(run):
+    """Commit 10: with the user away, Zov only looks."""
+    AWAY[0] = True
+    mark = len(LOG)
+    for words in (("click", "1"), ("scroll", "down"), ("open", run.url("away"))):
+        code, out = run.tell(*words)
+        run.check("away: nothing is done", code == 1 and "away" in out, out)
+    code, out = run.tell("list")
+    run.check("away: list still works", code == 0, out)
+    AWAY[0] = False
+    run.check("away: nothing reached a page", not [r for r in LOG[mark:] if r[1] in ("down", "click", "input", "ready")], LOG[mark:])
+
+
 def browser_restart(run, name, env, zov):
     """Allow once, close the browser, start it again on the same profile: still allowed, no click."""
     keep = Path(tempfile.mkdtemp(prefix="zov-webhands-kept-"))
@@ -627,6 +641,7 @@ def browser_run(name, desk, port):
     def serve(terminal_commands):
         server = S.WebHandsServer(Path(sock), lambda text, ok: REPORTS.append((text, ok)),
                                   terminal_commands=terminal_commands, ask=user_answers, esc=lambda stop, s: EscGrab(stop, s, what="web hands"),
+                                  away=lambda: AWAY[0],
                                   local_http_for_tests=True)
         asyncio.run_coroutine_threadsafe(server.start(), loop).result(5)
         ZOV[0] = server
@@ -672,6 +687,7 @@ def browser_run(name, desk, port):
         asks(run)
         requests(run)
         esc_stops(run)
+        away(run)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):
