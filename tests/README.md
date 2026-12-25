@@ -52,13 +52,15 @@ to `NEEDS_SCREEN` if it opens a window. `run_all.sh` refuses `xephyr_*` and `rea
 
 ## Live suite (by hand only)
 
-`tests/live/` holds the Xephyr test desktop (`xephyr_desk.py`) and the suites that use it. They start a
+`tests/live/` holds the Xephyr test desktop (`xephyr_desk.py`), the suites that use it, and a few provider
+probes that make real API calls with the keys in `.env`. The desktop suites start a
 second X desktop on `:7` inside a holder window that never takes focus, with scratch apps (scratch Firefox
 profile, xed, zenity, xfce4-terminal) in a temp HOME. Needs Xephyr, xfwm4 and those apps installed.
 `make test` never runs them.
 
 ```bash
 CLICKY_LIVE=1 tests/live/run_live.sh              # xephyr_own_pixels
+CLICKY_LIVE=1 .venv/bin/python tests/live/webhands_live.py  # the browser extension, in throwaway Chrome and Opera
 python tests/live/xephyr_desk.py --sweep          # list processes a crashed run left (--yes ends them)
 ```
 

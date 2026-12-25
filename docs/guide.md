@@ -24,7 +24,7 @@ This is the detailed guide. For a quick overview, install steps, running the tes
 Zov has three modes. Switch between them on the input bar or with **Alt+1 / Alt+2 / Alt+3**. It always starts in **Vision**, and the mode you pick isn't saved.
 
 - **Vision** (default): screenshot + question → Groq or Gemini (see [Fast model, strong model](#fast-model-strong-model-and-the-strong-button)). The **strong** button asks the strong model first, and **search** adds Tavily web search results. The answer streams into a bubble and can point at something on screen.
-- **Write**: messy thoughts → a ready-to-send message, shown in the bubble and typed into the right boxes of the window you were in.
+- **Write**: messy thoughts → a ready-to-send message, shown in the bubble. In a web browser it is typed into the right boxes of the page; from any other app it is copied, ready to paste.
 - **Code**: prompt → `claude -p` ([Claude Code](https://docs.anthropic.com/en/docs/claude-code)) in a workspace you choose. Its progress (text and tool calls) streams into the same bubble.
 
 No proxy or server is needed: Zov calls the Gemini API directly, and the Groq API too when `GROQ_API_KEY` is set. Without a `GEMINI_API_KEY` or `TAVILY_API_KEY` Zov still starts (Code mode works), and a tray notification says what's off until the key is set. That notice only looks at the Gemini key: with just a Groq key, questions and drafts are still answered.
@@ -63,7 +63,7 @@ There are no typed commands: what you type is sent exactly as typed (`/p` or `//
 
 ## Fast model, strong model, and the strong button
 
-Zov uses two providers, Gemini and Groq. With `GROQ_API_KEY` set (and `GROQ_FAST_MODEL` and `GROQ_MODEL` not empty), Groq is tried first where it can be. Some jobs are always Gemini's: pointing, choosing where to type, checking a button before pressing it, and small helpers such as the memory summary and the spoken summary of a long answer. Without a Gemini key those are skipped.
+Zov uses two providers, Gemini and Groq. With `GROQ_API_KEY` set (and `GROQ_FAST_MODEL` and `GROQ_MODEL` not empty), Groq is tried first where it can be. Some jobs are always Gemini's: pointing, choosing where to type, and small helpers such as the memory summary and the spoken summary of a long answer. Without a Gemini key those are skipped.
 
 **Questions without a screenshot**
 
@@ -108,31 +108,31 @@ Every screenshot is checked **on your machine** before it can be sent.
 
 ## Write mode
 
-Dump messy thoughts, typed or spoken, and get a ready-to-send message, shown in the bubble **and typed straight into the right boxes of the window you were in**, with no confirm step. If Zov can't tell which box is meant, it asks you to click it.
+Dump messy thoughts, typed or spoken, and get a ready-to-send message, shown in the bubble. When you were in a **web browser**, it is **typed straight into the right boxes of the page**, with no confirm step. From **any other app** (an editor, a chat app, a terminal) it is shown and copied to your clipboard, and Zov touches nothing there. If Zov can't tell which box is meant, it asks you to click it.
 
 - **Starting it**: the **Write** mode (click it or **Alt+3**), the **write** button in Vision (Alt+W, a one-off draft), or **"write mode"** at the start of a voice request (a one-off draft: you stay in Vision or Code). In Write mode, voice goes straight to drafting. **search** still searches first. There's no strong button in Write mode.
 - **Tone**: professional by default, short (about 2–5 sentences, or what a length button says), plain text. Zov then fits it to the app you're in (see **Where it types**). Say a different tone in the request ("make it casual") to override it.
 - **Model**: a draft written from words only goes to Groq first when it is set up, then Gemini, as above. With a screenshot, or without Groq: Gemini's fast model first (with low thinking, so the draft starts sooner), the fast model once more, then the strong model; with the **strong** button, the strong model first (15 s to start), then the fast model. Choosing where to type is always Gemini.
 - **The screen is read only when needed**: typed requests go to the model as words only. If it can't write without seeing the screen ("reply to this"), it asks, and only then is a screenshot taken, of the window you were in only, with Zov's own windows hidden. Voice requests that say "reply to this", "answer this email" and similar grab that window right away.
-- **Where it types**: the window that was active when you pressed Ctrl+Alt+Space or Fn+F5. Zov switches back to it; if it was closed, nothing is typed, and nothing is ever typed into Zov's own windows. First Zov takes a screenshot of that window (its own windows hidden) and lists that window's text boxes. The fast model (3 s; the same request is sent once more after 1.8 s with no answer), then the strong model (3 s), then one quick retry of the fast model (2 s) decides what goes in which box, in what order, and writes the final text for that app: in an email app a full email (To, Subject, then "Hey Sam," / the message / "Thanks," or "Best regards," and your name), in a text editor the message only, in a chat app a plain message. Terminals skip this.
+- **Where it types**: the web browser window that was active when you pressed Ctrl+Alt+Space or Fn+F5. Zov knows browsers from a fixed list (`clicky/writing/browsers.py`); web apps installed from Chrome count too; one that isn't on it counts as another app, so its drafts are shown and copied. Zov switches back to it; if it was closed, nothing is typed, and nothing is ever typed into Zov's own windows. First Zov takes a screenshot of that window (its own windows hidden) and lists that window's text boxes. The fast model (3 s; the same request is sent once more after 1.8 s with no answer), then the strong model (3 s), then one quick retry of the fast model (2 s) decides what goes in which box, in what order, and writes the final text for that app: in an email app a full email (To, Subject, then "Hey Sam," / the message / "Thanks," or "Best regards," and your name), in a chat a plain message, in a document the message only.
 - **Safety rules**: text already in a box is never removed unless your request clearly asks for it, in your own words. Text can be added before or after it. Email addresses, phone numbers and links must appear in your words, the draft or the window. Focus is confirmed in each box before typing (through accessibility first; otherwise one click inside that window, with the pointer put back). If anything fails, nothing more is typed: the bubble says why, shows the text and copies it to your clipboard.
 - **Not sure where**: the bubble asks you to click the box, then reply "done" (in the input box or with Fn+F5). With several pieces, each box you click gets the piece that fits it. Any other message ends the wait and runs as a new question. Esc or × ends it, and after 30 s it stops waiting.
 - **Your name** for sign-offs: `MY_NAME` in .env, else read from the screen, else the name you gave before, else Zov asks once (reply in the input box or by voice; it's remembered).
-- **How it types**, first that works: direct insert through accessibility (AT-SPI) → paste (your clipboard text is put back about a second later; if the clipboard holds an image or file, paste is skipped) → key by key (line breaks as Shift+Enter, so chat apps don't send early). If focus moves away while typing key by key, typing stops (at most one 24-character chunk may still land in the new window).
-- **Terminals**: line breaks become spaces and Enter is **never** pressed. The bubble explains that pressing Enter would run the text as a command.
+- **How it types**, first that works: direct insert through accessibility (AT-SPI) → paste (your clipboard text is put back about a second later; if the clipboard holds an image or file, paste is skipped) → key by key (line breaks as Shift+Enter, so chats don't send early). Every key goes only to the browser window it is for: if focus moves away, typing stops (at most one 24-character chunk may still land in the new window).
+- **Enter** is never pressed.
 - **Esc while typing** stops it, and the app you're typing into never sees that Esc (Zov holds Esc only while typing; the X server releases it even if Zov crashes). If Esc can't be held, nothing is typed. The bubble stays open, says how far it got and shows the rest. Esc while Zov checks where to type stops the check, and nothing is typed.
-- **Follow-ups** ("make it shorter", "also write the subject"): in the same window, a follow-up goes through the same where-to-type check, which is also told what Zov typed last time and into which boxes. Zov rewrites only the part it typed itself, and only when it finds that text in the box exactly once (in Chrome and Opera this needs the launcher flag below). Everything else in the box stays, such as a signature, a quoted reply, or your own lines around it. It can also fill boxes that are still empty. If Zov can't find its own text, nothing is typed and the new version is shown and copied to your clipboard. In a terminal, a follow-up isn't replaced in place; the new version is copied to your clipboard. Zov never deletes anything of yours.
+- **Follow-ups** ("make it shorter", "also write the subject"): in the same window, a follow-up goes through the same where-to-type check, which is also told what Zov typed last time and into which boxes. Zov rewrites only the part it typed itself, and only when it finds that text in the box exactly once (in Chrome and Opera this needs the launcher flag below). Everything else in the box stays, such as a signature, a quoted reply, or your own lines around it. It can also fill boxes that are still empty. If Zov can't find its own text, nothing is typed and the new version is shown and copied to your clipboard. From an app that isn't a browser, the new version is shown and copied. Zov never deletes anything of yours.
 - Whenever a draft isn't typed, or only partly, the part that wasn't typed is copied to your clipboard and the bubble says why.
 
 Chrome and Opera don't let accessibility insert text, so drafts are pasted there. Nothing has to be set up for that. Optionally, starting them with `--force-renderer-accessibility=form-controls` lets Zov also *read* their text boxes, which a follow-up rewrite ("make it shorter") needs.
 
 ### Getting to the right place
 
-Zov doesn't open apps, switch windows or press buttons on your desktop. Open the place you want to write in and click into the box first. If Zov can't tell where the draft goes, nothing is typed: the bubble shows the draft, copies it and says why. **You press Send yourself. Zov never does.**
+Zov doesn't open apps, switch windows or press buttons on your desktop. Open the page you want to write in and click into the box first. If Zov can't tell where the draft goes, nothing is typed: the bubble shows the draft, copies it and says why. **You press Send yourself. Zov never does.**
 
 ### Drafts in the background
 
-A Write request that takes long finishes in the background, so you get your hands back.
+A Write request from a browser window that takes long finishes in the background, so you get your hands back. (From any other app it stays in front and is shown and copied.)
 
 **When a request goes to the background**
 
@@ -164,7 +164,7 @@ If a background task is still unfinished when you send a new request, Zov says s
 
 ### Quick-reply buttons
 
-When Zov asks you something ("click the box you want", your name, a page only you can deal with), the bubble shows 2 to 4 short buttons. Gemini suggests them inside the reply Zov already has (no extra request); without suggestions they are a plain **Done** and **Not now**. Pressing one only sends that text as your answer. It never presses anything on the page and never takes focus. In the click-the-box wait, **Not now** hands the draft to the background.
+When Zov asks you something ("click the box you want", your name), the bubble shows 2 to 4 short buttons. Gemini suggests them inside the reply Zov already has (no extra request); without suggestions they are a plain **Done** and **Not now**. Pressing one only sends that text as your answer. It never presses anything on the page and never takes focus. In the click-the-box wait, **Not now** hands the draft to the background.
 
 ## Voice (hold to talk)
 
@@ -203,6 +203,13 @@ Requirements: the `bubblewrap` package, and [Claude Code](https://docs.anthropic
 `extension/` holds a Manifest V3 extension ("Zov hands") that lets Zov list, click, type, scroll and open pages in Google Chrome or Opera GX. Today only terminal commands drive it (`python -m clicky.webhands`); Vision, Write and Code don't use it. How to load it is in the [README](../README.md#browser-extension-for-development).
 
 - **Two locks.** The browser only obeys after you click the Zov icon or press **Ctrl+Shift+Y**, and that stays on until you click again or press Cancel on the browser's debugging bar. Zov only takes terminal commands when started with `make dev`.
+- **Your request.** `request "..."` shows your words in the bubble, and only your mouse click there stores them. `open` works only for an https address written in the request, and `type` only puts in an email address, phone number or link that is in it.
+- **It asks first.** Before a click that looks like send, post, pay, order, delete, merge or comment, the bubble asks "may I?" with the button and the site. Only a real mouse click on yes counts. Then Zov looks at the page again and presses only if nothing changed. No answer within 60 seconds is a no.
+- **Pages it stays out of.** On a sign-in, password, payment or captcha page it doesn't click or type. This is checked fresh before every action.
+- **Before every click** it looks at the spot: the item must still be there, on top and the same as when it was listed. A button with no name you could read or hear is never pressed, and a homemade one is pressed only if it plainly acts as a button (a pointing hand, a short name).
+- **Limits per request:** 30 actions, 5 minutes and 4 new tabs. Waiting for your answer doesn't count. Only a new request starts them again.
+- **Esc** while Zov is acting or asking stops it at once, forgets the request and lets go of the tab. If Zov can't hold Esc, it doesn't click, type, scroll or open anything.
+- **Away:** after 60 seconds without keyboard or mouse, or with the screen locked, only `list` runs.
 - **One locked tab.** `list` and `open` lock onto a tab and number what's on it; `click N` and `type N` use those numbers.
 - **Limits.** `type` only adds after the text already in a box. It never presses Enter and never types in a password box. Dropdown lists and file pickers aren't used.
 - **How it connects.** The browser starts a small relay (`clicky/webhands/host.py`, run by `/usr/bin/python3`) that talks to Zov over a private socket in `$XDG_RUNTIME_DIR`.
@@ -313,7 +320,8 @@ Convert to screen pixels (clamped) → pointer animation
 | Typing chain, follow-up rewrite | `clicky/writing/typer.py`, `atspi_helper.py` |
 | Target window | `clicky/writing/target.py` |
 | Esc held while typing or speaking | `clicky/writing/esc_guard.py` |
-| Opening apps and pressing buttons, its limits | `clicky/acting/`, `clicky/acting/guard.py` |
+| Word lists, window reading, the keys Zov may send | `clicky/acting/` |
+| Which windows Write may type in | `clicky/writing/browsers.py` |
 | Background drafts | `clicky/tasks.py`, `clicky/taskstore.py` |
 | Draft progress | `clicky/progress.py` |
 | Usage estimates (daily Gemini, monthly Tavily) | `clicky/usage_store.py` |

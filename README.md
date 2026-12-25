@@ -14,7 +14,7 @@
 
 ---
 
-Press a key and ask about anything on your screen, or hold a key and just say it. The answer streams into a small bubble next to your cursor, and if Zov wants to show you something, it points at it. It can also write the message you're struggling with and type it into the right box for you, or hand a coding job to Claude Code.
+Press a key and ask about anything on your screen, or hold a key and just say it. The answer streams into a small bubble next to your cursor, and if Zov wants to show you something, it points at it. It can also write the message you're struggling with and type it into the right box in your browser, or hand a coding job to Claude Code.
 
 ## What it does
 
@@ -33,7 +33,7 @@ Zov has three modes. It always starts in **Vision**. Switch modes with **Alt+1 /
 
 ### Write: messy thoughts in, a finished message out
 
-- Dump what you mean, typed or spoken. Zov writes a ready-to-send message (through the same providers as Vision, screenshot included), shows it in the bubble and **types it into the window you were in**: email fields, chat boxes, documents.
+- Dump what you mean, typed or spoken. Zov writes a ready-to-send message (through the same providers as Vision, screenshot included), shows it in the bubble and, when you were in a web browser, **types it into the page**: email fields, chat boxes, forms. From any other app the draft is shown and copied, ready to paste.
 - Open the place first and click into the box: Zov doesn't open apps or press buttons on your desktop. **You press Send yourself. Zov never does.**
 - Follow-ups like "make it shorter" rewrite only the text Zov typed, never yours.
 - **Long drafts finish in the background**, so you can keep working. Zov puts the draft in once you pause.
@@ -59,10 +59,10 @@ Every screenshot is checked **on your machine** before it can be sent.
 
 ## Safe by design
 
-- Never presses Send, Post, Delete, Buy or anything like them, in any language. Never presses Enter, and never types a password.
-- **Esc** stops typing, speaking or opening things at once.
+- Write never presses Send, Post, Delete, Buy or anything like them, in any language. The browser extension asks you in the bubble first and presses only after your click on yes. Zov never presses Enter, and never types a password.
+- **Esc** stops typing, speaking or what the browser extension is doing at once.
 - The bubble and the listening pill never take focus, so the window you were in stays yours.
-- Opening pages and pressing buttons for a draft is limited to 8 steps, 60 seconds and 2 new windows or tabs per task. You can turn it off from the tray.
+- Write types only in web browser windows. In every other app, a terminal included, it shows and copies the draft and touches nothing.
 - Text already in a box is never removed unless you clearly ask for it.
 
 ## Requirements
@@ -109,7 +109,7 @@ cp .env.example .env     # then open .env and fill in your keys
 
 | Key | Where to get it | What you get |
 |---|---|---|
-| `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) | Everything: answers, pointing, typing drafts into windows, pressing buttons for a draft |
+| `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) | Everything: answers, pointing, typing drafts into web pages |
 | `GROQ_API_KEY` (optional) | [console.groq.com](https://console.groq.com/keys) | Questions and drafts go to Groq first, with Gemini as the backup |
 | `TAVILY_API_KEY` (optional) | [tavily.com](https://tavily.com) | Web search |
 
@@ -186,13 +186,20 @@ make dev                                              # terminal 1
 In that browser window press **Ctrl+Shift+Y** to allow Zov (the icon's badge shows **ON**). Then, in a third terminal:
 
 ```bash
+.venv/bin/python -m clicky.webhands request "open https://example.com and follow the link"
 .venv/bin/python -m clicky.webhands open https://example.com
 .venv/bin/python -m clicky.webhands list      # numbers the things on that page
 .venv/bin/python -m clicky.webhands click 1
 .venv/bin/python -m clicky.webhands end       # let go of the tab
 ```
 
-`.venv/bin/python -m clicky.webhands` on its own lists every command.
+Zov shows your request in its bubble, and only your mouse click on **Use it** there counts. After that it opens only
+addresses written in that request. `.venv/bin/python -m clicky.webhands` on its own lists every command.
+
+**What it won't do:** click or type on a sign-in, password, payment or captcha page; click send, pay, delete, merge or
+comment without asking you in the bubble first; type an address, phone number or link you didn't write; press Enter;
+go on after **Esc**, while you're away for a minute, or past 30 actions, 5 minutes or 4 new tabs for one request. The
+[guide](docs/guide.md#browser-extension) has the details.
 
 **Load it into your everyday browser** (this lets the commands act on pages where you're signed in, so only do it if you mean to):
 
@@ -223,7 +230,7 @@ change is fine:
 
 | Suite | Result today | Why |
 |---|---|---|
-| `offline_privacy_gate` | 463/465 | call sites that are still waiting for the maintainer's review |
+| `offline_privacy_gate` | 455/457 | call sites that are still waiting for the maintainer's review |
 | `offline_privacy_ocr` | 143/194 | the checks are out of date and waiting for a rewrite |
 
 Anything else failing, or a different count in these two, is worth a look. Some `SKIP` lines are normal
@@ -300,7 +307,7 @@ All settings live in `.env`. [`.env.example`](.env.example) explains each one.
 | `GROQ_FAST_MODEL`, `GROQ_MODEL` | Groq's fast and strong text models (defaults `openai/gpt-oss-20b`, `openai/gpt-oss-120b`) |
 | `GROQ_VISION_MODEL` | Groq's model for screenshots (default `qwen/qwen3.8-27b`; empty = Groq gets no screenshots) |
 | `TAVILY_API_KEY` | Web search |
-| `LINK_BROWSER_COMMAND` | Browser for links and for pages opened for a draft (default `opera-gx`; empty or not installed = system default) |
+| `LINK_BROWSER_COMMAND` | Browser for links you click in the bubble (default `opera-gx`; empty or not installed = system default) |
 | `MY_NAME` | Your name for email sign-offs |
 | `HOTKEY` | The input-bar hotkey |
 | `OCR_TIMEOUT_S`, `OCR_MEMORY_CAP_MB`, `OCR_THREADS` | Limits for the local screen privacy check |
