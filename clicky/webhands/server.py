@@ -1,7 +1,11 @@
 """Zov's end of the web hands: one local socket, used by the browser relays and the terminal.
 
 Zov only passes commands through; the extension holds the locked tab and the numbers. What goes to
-the bubble and the log is built here from fixed words and numbers, never from page text.
+the bubble and the log is built here from fixed words and numbers, never from page text. (The one
+exception is the bubble's "may I?", which names the button and the site. It is never logged.)
+
+What the user asked for lives here, never in a command: `request` is a terminal command of its own, is
+kept only after a mouse click in the bubble, and is not among the commands a model can give.
 
 One JSON object per line. A connection's first line says who it is: {"role": "browser",
 "browser": "chrome"} or {"role": "terminal"}.
@@ -44,6 +48,7 @@ LINE_LIMIT = 16 * 1024 * 1024  # a big page's list, with every text escaped
 RELAY_PROGRAM = str(Path(__file__).resolve().parent / "host.py")
 BROWSER_PROGRAMS = frozenset({"chrome", "opera"})  # the running program's file name
 MAX_TYPE_CHARS = 2000
+MAX_REQUEST_CHARS = 500  # all of it fits in the bubble, where the user says yes to it
 REPLY_TIMEOUT_S = 40.0
 
 # Why a command didn't happen. {n} is the number, {browser} the browser's name.
@@ -62,6 +67,10 @@ FAILURES = {
     "unchecked": "Zov couldn't check the page around number {n}, so nothing was done.",
     "declined": "You didn't say yes, so number {n} wasn't pressed. Everything is as it was.",
     "cannot_ask": "Zov has to ask you before pressing number {n} and couldn't, so nothing was done.",
+    "no_request": "Zov doesn't know what you asked for, so nothing was done. Set it with: request \"...\"",
+    "not_in_request": "That address isn't written in your request, so it wasn't opened.",
+    "not_https": "Zov opens only https addresses, so nothing was opened.",
+    "request_declined": "You didn't say yes, so your request wasn't changed.",
     "no_ask_words": "Zov's list of things to ask about can't be read, so it clicks nothing.",
     "look_only": "Number {n} isn't clearly a button, so Zov only looks at it. Nothing was clicked.",
     "changed": "Something about number {n} changed just before the click, so nothing was done. Run list again.",
@@ -205,12 +214,15 @@ class WebHandsServer:
     def __init__(self, path: Path, report: Callable[[str, bool], None], *, terminal_commands: bool = False,
                  is_relay: Callable[[int], bool] = our_relay, reply_timeout_s: float = REPLY_TIMEOUT_S,
                  memory: Path | None = None,
-                 ask: Callable[[str, str, str], Awaitable[bool]] | None = None) -> None:
+                 ask: Callable[[str, str, str], Awaitable[bool]] | None = None,
+                 local_http_for_tests: bool = False) -> None:
         self._path = path
         self._report = report
         self._timeout = reply_timeout_s
         self._ask_user = ask
-        self._question: asyncio.Task | None = None  # what the user is being asked right now
+        self._question: asyncio.Task | None = None  # what the user is being asked about this page right now
+        self._request = ""  # what the user asked for, in their own words
+        self._local_http = local_http_for_tests  # the live test's own pages; nothing in Zov turns it on
         self._terminal_commands = terminal_commands
         self._is_relay = is_relay
         self._tasks: set[asyncio.Task] = set()
@@ -303,7 +315,8 @@ class WebHandsServer:
                     return
                 await self._serve_browser(_Browser(hello["browser"], writer), reader)
             elif hello.get("role") == "terminal":
-                reply = await self._run(await _read(reader))
+                message = await _read(reader)
+                reply = await (self._set_request if message.get("cmd") == "request" else self._run)(message)
                 writer.write(json.dumps(reply).encode() + b"\n")
                 await writer.drain()
         except (OSError, ValueError, asyncio.IncompleteReadError):
@@ -401,11 +414,42 @@ class WebHandsServer:
                 raise Refused("changed")
         return await self._ask(browser, cmd, args)
 
-    async def _may_i(self, question: str, yes: str, no: str) -> bool:
-        """The user's own answer, in Zov's bubble. Raises Refused if the page changes meanwhile."""
+    async def _set_request(self, message: dict) -> dict:
+        """The terminal's `request`: kept only if the user clicks yes in the bubble, which shows all of it.
+        Zov can't tell who is typing in a terminal, but only you can click there."""
+        args = message.get("args")
+        text = args.get("text") if isinstance(args, dict) else None
+        try:
+            if not self._terminal_commands:
+                raise Refused("terminal_off")
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_REQUEST_CHARS or not text.isprintable():
+                raise Refused("bad_command")
+            if self._busy:
+                raise Refused("busy")
+            self._busy = True
+            try:
+                question = f"Use this as your request to Zov?\n\n{text}"
+                if not await self._may_i(question, "Use it", "Don't", about_page=False):
+                    raise Refused("request_declined")
+                self._request = text
+            finally:
+                self._busy = False
+        except Refused as refused:
+            logger.info("webhands: request %s", refused.code)
+            told = FAILURES[refused.code].format(n="", browser="The browser")
+        else:
+            logger.info("webhands: request ok")
+            told = "Got your request."
+        ok = told == "Got your request."
+        self._tell(told, ok)
+        return {"ok": ok, "text": told}
+
+    async def _may_i(self, question: str, yes: str, no: str, about_page: bool = True) -> bool:
+        """The user's own answer, in Zov's bubble. Raises Refused if the page it is about changes meanwhile."""
         if self._ask_user is None:
             raise Refused("cannot_ask")
-        self._question = asked = asyncio.ensure_future(self._ask_user(question, yes, no))
+        asked = asyncio.ensure_future(self._ask_user(question, yes, no))
+        self._question = asked if about_page else None
         try:
             await asyncio.wait({asked})
         finally:
@@ -418,6 +462,12 @@ class WebHandsServer:
             raise Refused("cannot_ask")
         return asked.result() is True
 
+    def _tell(self, text: str, ok: bool) -> None:
+        try:
+            self._report(text, ok)
+        except Exception as exc:  # noqa: BLE001 - a bubble problem must not lose the terminal's answer
+            logger.warning("webhands: the bubble report failed (%s)", type(exc).__name__)
+
     async def _run(self, message: dict) -> dict:
         started = time.monotonic()
         cmd, args, name = "?", {}, ""
@@ -427,6 +477,8 @@ class WebHandsServer:
                 raise Refused("terminal_off")
             if self._busy:
                 raise Refused("busy")
+            if cmd == "open":
+                checks.check_open(args["url"], self._request, local_http=self._local_http)
             self._busy = True
             try:
                 connected = {b.name for b in self._browsers}
@@ -452,10 +504,7 @@ class WebHandsServer:
         # Command, result code and time only: no page text, address or typed text.
         logger.info("webhands: %s %s in %.1f s", cmd,
                     "ok" if ok else code if code in FAILURES else "error", time.monotonic() - started)
-        try:
-            self._report(text, ok)
-        except Exception as exc:  # noqa: BLE001 - a bubble problem must not lose the terminal's answer
-            logger.warning("webhands: the bubble report failed (%s)", type(exc).__name__)
+        self._tell(text, ok)
         answer = {"ok": ok, "text": text}
         if ok and cmd == "list" and isinstance(reply.get("items"), list):
             answer["items"] = [{k: item[k] for k in SHOWN if k in item}

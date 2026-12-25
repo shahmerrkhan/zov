@@ -227,3 +227,24 @@ def question(look: dict) -> tuple[str, str, str] | None:
     where = f" on {_plain(site, 80)}" if site else ""
     yes, no = ("Send", "Don't send") if family == "send" else ("Do it", "Don't")
     return f"May I press \u201c{name}\u201d{also}{where}?", yes, no
+
+
+# Marks that wrap an address or end its sentence, but aren't part of it.
+_EDGES_START = "<([{\"'\u201c\u2018"
+_EDGES_END = ">)]}\"'\u201d\u2019.,;:!?"
+
+
+def check_open(url: str, request: str, local_http: bool = False) -> None:
+    """Zov opens only an https address that stands, letter for letter, in the user's own request."""
+    if not request:
+        raise Refused("no_request")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        raise Refused("not_https") from None
+    here = local_http and parts.scheme == "http" and host in ("127.0.0.1", "localhost")
+    if not host or not (parts.scheme == "https" or here) or any(unicodedata.category(c) == "Cf" for c in url):
+        raise Refused("not_https")
+    if url not in (part for word in request.split() for part in (word, word.lstrip(_EDGES_START).rstrip(_EDGES_END))):
+        raise Refused("not_in_request")

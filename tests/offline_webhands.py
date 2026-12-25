@@ -473,6 +473,82 @@ async def ask_first(zov, chrome):
     check("every entry but comment and merge comes from the old list", new - old == {"=comment", "merge"}, new - old)
 
 
+def kept(zov):
+    """The words of the request Zov holds, "" for none."""
+    return getattr(zov._request, "text", zov._request) or ""
+
+
+async def confirm(text):
+    """The user sets a request in the terminal and clicks yes in the bubble."""
+    ASKER.says = True
+    r = await terminal("request", *text.split(" "))
+    ASKER.says, ASKER.asked = False, []
+    return r
+
+
+async def the_request(zov, chrome):
+    """Commit 6: the request is the user's, and only its own https addresses are opened."""
+    async def opens(url, **more):
+        got = asyncio.ensure_future(chrome.answer(ok=True))
+        r = await asyncio.to_thread(CLI.ask, {"cmd": "open", "args": dict({"url": url}, **more)})
+        await asyncio.sleep(0.02)
+        reached = got.done()
+        if not reached:
+            await terminal("list")
+            await got
+        return reached, r
+
+    url = "https://example.org/a?b=1"
+    zov._request = None
+    reached, r = await opens(url)
+    check("open with no request: refused", not reached and "doesn't know what you asked" in r["text"], r)
+    reached, r = await opens(url, request=f"open {url}", text=f"open {url}")
+    check("a request sent along with the command is ignored", not reached and "doesn't know what you asked" in r["text"], r)
+    try:
+        S.check_command({"cmd": "request", "args": {"text": "x"}})
+        refused = False
+    except S.Refused:
+        refused = True
+    r = await zov._run({"cmd": "request", "args": {"text": f"open {url}"}})
+    check("request isn't one of the commands a model can give", refused and not r["ok"] and not kept(zov), r)
+
+    ASKER.says, ASKER.asked = False, []
+    r = await terminal("request", "open", url)
+    check("a request without a yes in the bubble isn't kept", not r["ok"] and not kept(zov) and "didn't say yes" in r["text"], r)
+    check("...and the bubble showed all of it", ASKER.asked == [(f"Use this as your request to Zov?\n\nopen {url}", "Use it", "Don't")], ASKER.asked)
+    for bad in ("", "   ", "a\nb", "x" * 501, 5, None):
+        ASKER.asked = []
+        ASKER.says = True
+        r = await zov._set_request({"cmd": "request", "args": {"text": bad}})
+        check(f"no request: {str(bad)[:8]!r}", not r["ok"] and not kept(zov) and not ASKER.asked, r)
+    r = await zov._set_request({"cmd": "request", "args": url})
+    check("...nor something that isn't one", not r["ok"] and not kept(zov), r)
+    zov._ask_user = None
+    r = await terminal("request", "open", url)
+    check("no way to ask: not kept", not r["ok"] and not kept(zov), r)
+    zov._ask_user = ASKER
+
+    async def page_changes():
+        chrome.send({"event": "changed"})
+        await asyncio.sleep(0.2)
+        return True
+    ASKER.says = page_changes
+    r = await terminal("request", f"open ({url}), then \u201chttps://example.org/q\u201d and http://example.org/plain now")
+    check("yes in the bubble: kept, whatever the page does meanwhile", r["ok"] and url in kept(zov), r)
+    ASKER.says = False
+    for good in (url, "https://example.org/q"):
+        reached, r = await opens(good)
+        check(f"an address written in the request is opened: {good}", reached and r["ok"], r)
+    for bad, why in {"https://example.org/a": "isn't written", "https://example.org/a?b=12": "isn't written", "https://EXAMPLE.org/a?b=1": "isn't written",
+                     "https://evil.example/": "isn't written", "http://example.org/plain": "only https", "https://": "didn't understand",
+                     "http://127.0.0.1:80/x": "only https"}.items():
+        reached, r = await opens(bad)
+        check(f"not opened: {bad}", not reached and why in r["text"], r)
+    r, _ = await asyncio.gather(terminal("end"), chrome.answer(ok=True))
+    check("end keeps the request", r["ok"] and bool(kept(zov)))
+    check("the request is never in the log", "example.org/q" not in LOG.getvalue() and "webhands: request ok" in LOG.getvalue())
+
+
 async def main():
     reports = []
     path = S.socket_path()
@@ -540,10 +616,13 @@ async def main():
     await asyncio.gather(terminal("click", "7"), chrome.answer(ok=True, role="button"))
     check("...and Zov looks once before a click", chrome.looked == before + 1)
 
+    await confirm("open https://example.org/ and look")
     await naming(zov, chrome, reports)
     await on_top(zov, chrome)
     await stop_pages(zov, chrome)
     await ask_first(zov, chrome)
+    await the_request(zov, chrome)
+    await confirm(f"open https://example.org/{SECRET} please")
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
     for bad in (["type", "1", "a\nb"], ["type", "1", "a\tb"], ["type", "1", "a\u2028b"], ["open", "file:///etc/passwd"],
@@ -625,7 +704,7 @@ async def main():
     await again.start()
     check("the relay reconnects when Zov is back", await connected(again, 1))
     again._listed = (again._browsers[0], {1: thing(1, "Next")})
-    for words in (("list",), ("click", "1"), ("open", "https://example.org/"), ("end",)):
+    for words in (("list",), ("click", "1"), ("open", "https://example.org/"), ("end",), ("request", "anything")):
         r = await terminal(*words)
         check(f"not in developer mode, the terminal is refused: {words[0]}",
               not r["ok"] and "developer mode" in r["text"] and reports[-1] == (r["text"], False), r)

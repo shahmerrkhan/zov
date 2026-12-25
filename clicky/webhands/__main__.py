@@ -16,7 +16,8 @@ in it, or press Ctrl+Shift+Y. Once is enough; it stays on until you click again.
   click N                click number N
   type N some text       add the text after what box N holds (never replaces, never Enter)
   scroll up|down         scroll about one screen
-  open https://...       open a page in a background tab and lock onto it
+  request some text      what you want done; asks you in Zov's bubble, and only a click there counts
+  open https://...       open a page your request names, in a background tab, and lock onto it
   end                    let go of the tab (you stay allowed)
   browser chrome|opera   open a throwaway browser with the extension loaded
   install / uninstall    let your everyday Chrome and Opera GX reach Zov"""
@@ -28,6 +29,9 @@ def parse(argv: list[str]) -> dict | None:
         return None
     cmd, rest = argv[0], argv[1:]
     args: dict = {}
+    if cmd == "request":
+        text = " ".join(rest)
+        return {"cmd": cmd, "args": {"text": text}} if text.strip() else None
     if cmd in ("list", "end") and not rest:
         pass
     elif cmd == "click" and len(rest) == 1 and rest[0].isdigit():

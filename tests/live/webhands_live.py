@@ -138,11 +138,14 @@ say('ready');
 </script>"""
 TURN = [""]     # what the page is told to change now
 QUESTIONS = []  # what Zov asked
+ZOV = [None]    # the server now running
 ANSWER = [True, ""]  # what the user says, and what changes while they think
 
 
 async def user_answers(question, _yes, _no):
     """Stands for the bubble, which has its own suite: this one is about what happens on the page."""
+    if question.startswith("Use this as your request"):
+        return True
     QUESTIONS.append(question)
     says, meanwhile = ANSWER
     if meanwhile:
@@ -201,11 +204,24 @@ class Run:
         self.env = dict(os.environ, **{S.SOCKET_ENV: sock})
         self.results = {}  # check -> [passed, total]
         self.flash = (0, 0)
+        self.until = 0.0
 
     def url(self, n):
         return f"http://127.0.0.1:{self.port}/p?{urlencode({'n': n})}"
 
     def say(self, *words):
+        """The user's command. Zov acts only on a request, so one is given first when it's needed: to open a
+        page, when there is none yet, or when this long test nears a request's limits."""
+        now = ZOV[0]._request
+        if words[0] == "open":
+            self.tell("request", f"open {words[1]}")
+        elif words[0] in ("click", "type", "scroll") and (not now or getattr(now, "steps", 0) > 20 or time.time() > self.until):
+            self.tell("request", "go on")
+        return self.tell(*words)
+
+    def tell(self, *words):
+        if words[0] == "request":
+            self.until = time.time() + 200
         done = subprocess.run([sys.executable, "-m", "clicky.webhands", *words], cwd=ROOT, env=self.env,
                               capture_output=True, text=True, timeout=120, check=False)
         return done.returncode, done.stdout.strip()
@@ -527,6 +543,17 @@ def asks(run):
     run.say("end")
 
 
+def requests(run):
+    """Fix 5: only addresses written in the user's request are opened."""
+    mark = len(LOG)
+    run.tell("request", f"open {run.url('asked-for')}")
+    code, out = run.tell("open", run.url("not-asked-for"))
+    run.check("open: an address not in the request is refused", code == 1 and "isn't written" in out, out)
+    run.check("...and never loaded", not seen("not-asked-for", "ready", since=mark, wait=1))
+    code, out = run.tell("open", run.url("asked-for"))
+    run.check("open: the one in the request is opened", code == 0 and seen("asked-for", "ready", since=mark, wait=10), out)
+
+
 def browser_restart(run, name, env, zov):
     """Allow once, close the browser, start it again on the same profile: still allowed, no click."""
     keep = Path(tempfile.mkdtemp(prefix="zov-webhands-kept-"))
@@ -574,8 +601,9 @@ def browser_run(name, desk, port):
     threading.Thread(target=loop.run_forever, daemon=True).start()
     def serve(terminal_commands):
         server = S.WebHandsServer(Path(sock), lambda text, ok: REPORTS.append((text, ok)),
-                                  terminal_commands=terminal_commands, ask=user_answers)
+                                  terminal_commands=terminal_commands, ask=user_answers, local_http_for_tests=True)
         asyncio.run_coroutine_threadsafe(server.start(), loop).result(5)
+        ZOV[0] = server
         return server
 
     def restart(server, terminal_commands):
@@ -616,6 +644,7 @@ def browser_run(name, desk, port):
         over(run)
         stops(run)
         asks(run)
+        requests(run)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):
