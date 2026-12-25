@@ -476,6 +476,31 @@ async def ask_first(zov, chrome):
     check("every entry but comment and merge comes from the old list", new - old == {"=comment", "merge"}, new - old)
 
 
+class Esc:
+    """Stands for the hold on the Esc key. `press()` is the user pressing it, from another thread as in real life."""
+
+    def __init__(self):
+        self.free, self.tried, self.held, self.on_escape = True, 0, 0, None
+
+    def __call__(self, on_escape, _seconds):
+        self.on_escape = on_escape
+        return self
+
+    def acquire(self):
+        self.tried += 1
+        self.held += self.free
+        return self.free
+
+    def release(self):
+        self.held -= 1
+
+    async def press(self):
+        await asyncio.to_thread(self.on_escape)
+
+
+ESC = Esc()
+
+
 class Clock:
     """Seconds that pass only when a test says so."""
     now = 0.0
@@ -687,11 +712,92 @@ async def limits(zov, chrome):
     check("an action that failed counts too", zov._request.steps == 2, vars(zov._request))
 
 
+async def esc_stops(zov, chrome):
+    """Commit 9: Esc is held only while Zov acts or asks, and ends everything."""
+    url = "https://example.org/x"
+
+    async def fresh(label="Next"):
+        await confirm(f"open {url}")
+        await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[thing(1, label)], skipped=0))
+        ESC.tried = 0
+
+    async def ended():
+        """The next thing the browser is told, which must be to let go."""
+        message = await asyncio.to_thread(chrome.read)
+        chrome.send({"id": message["id"], "ok": True})
+        return message["cmd"]
+
+    await fresh()
+    check("not held for looking", ESC.tried == 0 and ESC.held == 0)
+    during = []
+
+    async def clicked():
+        message = await chrome.next()
+        during.append(ESC.held)
+        chrome.send({"id": message["id"], "ok": True, "role": "button"})
+    r, _ = await asyncio.gather(terminal("click", "1"), clicked())
+    check("held during a click, and let go after it", r["ok"] and during == [1] and ESC.held == 0 and ESC.tried == 1, (r, during, ESC.held))
+
+    for how in ("taken by another program", "with no way to hold it"):
+        await fresh()
+        ESC.free = False
+        zov._make_esc = ESC if how.startswith("taken") else None
+        looked = chrome.looked
+        for words in (("click", "1"), ("scroll", "down"), ("open", url), ("request", "another", "thing")):
+            ESC.tried = 0
+            ASKER.says, ASKER.asked = True, []
+            r = await terminal(*words)
+            check(f"Esc {how}: no {words[0]}, tried once at most", not r["ok"] and "Esc key" in r["text"] and ESC.tried <= 1
+                  and chrome.looked == looked and not ASKER.asked, r)
+        ESC.free, ESC.held, zov._make_esc = True, 0, ESC
+        check("...the request is still the old one", url in kept(zov))
+
+    async def pressed_while_asked():
+        asked_with.append(ESC.held)
+        await ESC.press()
+        await asyncio.sleep(5)
+        return True
+    asked_with = []
+    await fresh("Send")
+    ASKER.says = pressed_while_asked
+    r, told = await asyncio.gather(terminal("click", "1"), answer_look_then(chrome, ended))
+    check("Esc while the question is up: no click, the tab is let go", not r["ok"] and "Stopped with Esc" in r["text"] and told == "end"
+          and asked_with == [1], (r, told))
+    check("...and the request is gone", kept(zov) == "" and ESC.held == 0)
+    for words in (("open", url), ("type", "1", "x"), ("click", "1"), ("scroll", "down")):
+        r = await terminal(*words)
+        check(f"after Esc: {words[0]} refused", not r["ok"] and "doesn't know what you asked" in r["text"], r)
+
+    await fresh()
+
+    async def pressed_while_clicking():
+        first = await chrome.next()
+        await ESC.press()
+        return first["cmd"], await ended()
+    r, told = await asyncio.gather(terminal("click", "1"), pressed_while_clicking())
+    check("Esc during a click: told honestly that it may have happened, tab let go, request gone",
+          not r["ok"] and "may already have happened" in r["text"] and told == ("click", "end") and kept(zov) == "", (r, told))
+
+    await fresh()
+    ASKER.says = pressed_while_asked
+    r, told = await asyncio.gather(terminal("request", "something", "new"), ended())
+    check("Esc while a request is being confirmed: not kept, and the old one is gone too",
+          not r["ok"] and "Stopped with Esc" in r["text"] and kept(zov) == "", (r, told))
+
+
+async def answer_look_then(chrome, then):
+    """Answers looks by itself and hands the first thing that isn't one to `then`."""
+    message = await asyncio.to_thread(chrome.read)
+    assert message["cmd"] == "peek"
+    chrome.send(dict(chrome.look(message["args"]["n"]), id=message["id"]))
+    return await then()
+
+
 async def main():
     reports = []
     path = S.socket_path()
     zov = S.WebHandsServer(path, lambda text, ok: reports.append((text, ok)), terminal_commands=True,
-                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER, clock=CLOCK)
+                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER, clock=CLOCK, esc=ESC)
     await zov.start()
     check("the socket is the user's only", stat.S_IMODE(path.stat().st_mode) == 0o600)
 
@@ -764,6 +870,7 @@ async def main():
     await no_made_up(zov, chrome)
     chrome.unlimited = None
     await limits(zov, chrome)
+    await esc_stops(zov, chrome)
     await confirm(f"open https://example.org/{SECRET} please")
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
@@ -875,8 +982,10 @@ async def main():
     check("the parent check reads the real process", not S.our_relay(os.getpid()) and not S.our_relay(2 ** 22 + 1))
 
     for flag, expected in ((["x"], False), (["x", "--terminal-commands"], True)):
-        made = APP._web_hands(type("M", (), {"report_hands": None, "ask_hands": None})(), APP.DEVELOPER_FLAG in flag[1:])
+        made = APP._web_hands(type("M", (), {"report_hands": None, "ask_hands": "ask"})(), APP.DEVELOPER_FLAG in flag[1:])
         check(f"Zov takes terminal commands only with the developer flag ({expected})", made._terminal_commands is expected)
+        check("...and gives it the bubble's question and the Esc key", made._ask_user == "ask"
+              and type(made._make_esc(lambda: None, 5.0)).__name__ == "EscGrab" and not made._local_http)
     makefile = (ROOT / "Makefile").read_text()
     check("only 'make dev' passes the flag", makefile.count("--terminal-commands") == 1
           and "--terminal-commands" not in (ROOT / "scripts/clicky-launch").read_text())

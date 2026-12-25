@@ -49,6 +49,7 @@ LINE_LIMIT = 16 * 1024 * 1024  # a big page's list, with every text escaped
 RELAY_PROGRAM = str(Path(__file__).resolve().parent / "host.py")
 BROWSER_PROGRAMS = frozenset({"chrome", "opera"})  # the running program's file name
 MAX_TYPE_CHARS = 2000
+ASK_LIMIT_S = 70.0  # longer than the bubble waits for an answer
 MAX_REQUEST_CHARS = 500  # all of it fits in the bubble, where the user says yes to it
 REPLY_TIMEOUT_S = 40.0
 
@@ -70,6 +71,8 @@ FAILURES = {
     "cannot_ask": "Zov has to ask you before pressing number {n} and couldn't, so nothing was done.",
     "no_request": "Zov doesn't know what you asked for, so nothing was done. Set it with: request \"...\"",
     "not_in_request": "That address isn't written in your request, so it wasn't opened.",
+    "stopped": "Stopped with Esc. Zov let go of the tab and dropped your request. The last step may already have happened: check the page.",
+    "no_esc": "Zov couldn't take the Esc key (another program holds it), so nothing was done.",
     "limit_steps": "Zov has done 30 things for this request, its limit. Give it a new request to go on.",
     "limit_time": "Zov has worked 5 minutes on this request, its limit. Give it a new request to go on.",
     "limit_tabs": "Zov has opened 4 new tabs for this request, its limit. Give it a new request to go on.",
@@ -214,17 +217,21 @@ class _Browser:
 
 class WebHandsServer:
     """`report(text, ok)` shows each command's result to the user (Zov's bubble).
-    `ask(question, yes, no)` asks there first, and is True only when the user clicked yes."""
+    `ask(question, yes, no)` asks there first, and is True only when the user clicked yes.
+    `esc(on_escape, seconds)` makes a hold on the Esc key (`writing/esc_guard.EscGrab`): it is held only
+    while Zov acts or asks. Without one, or when Esc can't be held, nothing is done."""
 
     def __init__(self, path: Path, report: Callable[[str, bool], None], *, terminal_commands: bool = False,
                  is_relay: Callable[[int], bool] = our_relay, reply_timeout_s: float = REPLY_TIMEOUT_S,
                  memory: Path | None = None,
                  ask: Callable[[str, str, str], Awaitable[bool]] | None = None,
+                 esc: Callable[[Callable[[], None], float], object] | None = None,
                  local_http_for_tests: bool = False, clock: Callable[[], float] = time.monotonic) -> None:
         self._path = path
         self._report = report
         self._timeout = reply_timeout_s
         self._ask_user = ask
+        self._make_esc = esc
         self._question: asyncio.Task | None = None  # what the user is being asked about this page right now
         self._request: checks.Request | None = None  # what the user asked for, and what is left to do for it
         self._clock = clock
@@ -423,16 +430,38 @@ class WebHandsServer:
         return await self._do(browser, cmd, args)
 
     async def _do(self, browser: _Browser, cmd: str, args: dict) -> dict:
-        """The command itself. An action counts against the request's limits from the moment it is sent."""
+        """The action itself. It counts against the request's limits from the moment it is sent."""
         request = self._request
-        if cmd in ACTIONS:
-            request.check()
-            request.steps += 1
-            request.tabs += cmd == "open"
+        request.check()
+        request.steps += 1
+        request.tabs += cmd == "open"
         reply = await self._ask(browser, cmd, args)
         if cmd == "click" and (reply.get("new_tab") or reply.get("new_window")):
             request.tabs += 1
         return reply
+
+    async def _until_esc(self, work: Callable[[], Awaitable], seconds: float):
+        """Do it while holding Esc. Esc drops the request, ends the work and lets go of the tab."""
+        loop = asyncio.get_running_loop()
+        pressed = asyncio.Event()
+        hold = self._make_esc(lambda: loop.call_soon_threadsafe(pressed.set), seconds) if self._make_esc else None
+        if hold is None or not await asyncio.to_thread(hold.acquire):
+            raise Refused("no_esc")  # tried once: no fighting over the key
+        doing, stop = asyncio.ensure_future(work()), asyncio.ensure_future(pressed.wait())
+        try:
+            await asyncio.wait({doing, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if pressed.is_set():
+                self._request = None  # first: nothing can go on after this, whatever happens below
+                doing.cancel()
+                await asyncio.wait({doing})
+                for browser in list(self._browsers):
+                    await self._ask(browser, "end", {})
+                raise Refused("stopped")
+            return doing.result()
+        finally:
+            stop.cancel()
+            doing.cancel()
+            await asyncio.to_thread(hold.release)
 
     async def _set_request(self, message: dict) -> dict:
         """The terminal's `request`: kept only if the user clicks yes in the bubble, which shows all of it.
@@ -449,7 +478,8 @@ class WebHandsServer:
             self._busy = True
             try:
                 question = f"Use this as your request to Zov?\n\n{text}"
-                if not await self._may_i(question, "Use it", "Don't", about_page=False):
+                if not await self._until_esc(
+                        lambda: self._may_i(question, "Use it", "Don't", about_page=False), ASK_LIMIT_S):
                     raise Refused("request_declined")
                 self._request = checks.Request(text, self._clock)  # the limits start again, here only
             finally:
@@ -523,7 +553,11 @@ class WebHandsServer:
                 if cmd in ("list", "open") and name != self._current:
                     for other in [b for b in self._browsers if b.name == self._current]:
                         await self._ask(other, "end", {})  # one locked tab at a time
-                reply = await (self._press if cmd in ("click", "type") else self._do)(browser, cmd, args)
+                if cmd in ACTIONS:
+                    step = self._press if cmd in ("click", "type") else self._do
+                    reply = await self._until_esc(lambda: step(browser, cmd, args), 4 * self._timeout + ASK_LIMIT_S)
+                else:
+                    reply = await self._ask(browser, cmd, args)
                 if reply.get("ok") and cmd != "end":
                     self._use(name)
             finally:

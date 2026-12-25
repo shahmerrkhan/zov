@@ -24,6 +24,7 @@ from .ui.panel import ControlPanel
 from .ui.tray import TrayController
 from .webhands.server import WebHandsServer, memory_path
 from .webhands.server import socket_path as web_hands_socket
+from .writing.esc_guard import EscGrab
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +182,8 @@ def _web_hands(state_machine: CompanionStateMachine, terminal_commands: bool) ->
     if terminal_commands:
         logger.warning("developer mode: web hands take commands from the terminal")
     return WebHandsServer(path, state_machine.report_hands, terminal_commands=terminal_commands,
-                          memory=memory_path(), ask=state_machine.ask_hands)
+                          memory=memory_path(), ask=state_machine.ask_hands,
+                          esc=lambda on_escape, seconds: EscGrab(on_escape, seconds, what="web hands"))
 
 
 async def _start_web_hands(web_hands: WebHandsServer) -> None:

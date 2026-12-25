@@ -24,6 +24,7 @@ import xephyr_desk as X
 
 from clicky.webhands import server as S
 from clicky.webhands import setup as SETUP
+from clicky.writing.esc_guard import EscGrab
 
 LOG = []      # (page, event, element, value, trusted)
 REPORTS = []  # what Zov's bubble was given
@@ -148,6 +149,10 @@ async def user_answers(question, _yes, _no):
         return True
     QUESTIONS.append(question)
     says, meanwhile = ANSWER
+    if meanwhile == "esc":  # the real key, on the test desktop only
+        await asyncio.to_thread(subprocess.run, ["xdotool", "key", "Escape"], env=dict(os.environ, DISPLAY=":7"), check=False)
+        await asyncio.sleep(3)
+        return True
     if meanwhile:
         mark, TURN[0] = len(LOG), meanwhile
         for _ in range(60):
@@ -554,6 +559,26 @@ def requests(run):
     run.check("open: the one in the request is opened", code == 0 and seen("asked-for", "ready", since=mark, wait=10), out)
 
 
+def esc_stops(run):
+    """Commit 9: the real Esc key, while Zov asks."""
+    mark = len(LOG)
+    run.say("open", f"http://127.0.0.1:{run.port}/ask")
+    seen("ask", "ready", since=mark, wait=10)
+    _, numbers, _ = run.listed()
+    mark = len(LOG)
+    ANSWER[:] = (True, "esc")
+    code, out = run.tell("click", str(numbers.get("Send", 999)))
+    ANSWER[:] = (True, "")
+    run.check("Esc: stopped, nothing clicked", code == 1 and "Stopped with Esc" in out
+              and not seen("ask", "down", since=mark, wait=0.5), out)
+    for words in (("click", "1"), ("open", f"http://127.0.0.1:{run.port}/ask")):
+        code, out = run.tell(*words)
+        run.check("Esc: the request is gone", code == 1 and "doesn't know what you asked" in out, out)
+    again = EscGrab(lambda: None, 5.0)
+    run.check("Esc: the key is free again", again.acquire())
+    again.release()
+
+
 def browser_restart(run, name, env, zov):
     """Allow once, close the browser, start it again on the same profile: still allowed, no click."""
     keep = Path(tempfile.mkdtemp(prefix="zov-webhands-kept-"))
@@ -601,7 +626,8 @@ def browser_run(name, desk, port):
     threading.Thread(target=loop.run_forever, daemon=True).start()
     def serve(terminal_commands):
         server = S.WebHandsServer(Path(sock), lambda text, ok: REPORTS.append((text, ok)),
-                                  terminal_commands=terminal_commands, ask=user_answers, local_http_for_tests=True)
+                                  terminal_commands=terminal_commands, ask=user_answers, esc=lambda stop, s: EscGrab(stop, s, what="web hands"),
+                                  local_http_for_tests=True)
         asyncio.run_coroutine_threadsafe(server.start(), loop).result(5)
         ZOV[0] = server
         return server
@@ -645,6 +671,7 @@ def browser_run(name, desk, port):
         stops(run)
         asks(run)
         requests(run)
+        esc_stops(run)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):
@@ -729,13 +756,17 @@ def main(names):
     web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     failed = 0
+    usual = os.environ.get("DISPLAY")
     with X.Desk(log=lambda m: None) as desk:
         for name in names:
             try:
+                os.environ["DISPLAY"] = ":7"  # Zov holds the Esc key of this desktop, never of the user's
                 failed += browser_run(name, desk, web.server_port)
             except Exception as exc:  # noqa: BLE001 - report it and still try the other browser
                 failed += 1
                 print(f"FAIL [{name}] crashed: {type(exc).__name__}: {str(exc)[:200]}")
+            finally:
+                os.environ["DISPLAY"] = usual or ""
     web.shutdown()
     print(f"failures: {failed}")
     return 1 if failed else 0
