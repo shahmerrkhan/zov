@@ -24,7 +24,7 @@ import socket
 import stat
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -60,6 +60,9 @@ FAILURES = {
     "stop_hidden": "A hidden part of this page looks like sign-in, payment or a captcha, so Zov did nothing.",
     "stop_item": "Number {n} is about signing in, a password, payment or a captcha, so Zov left it to you.",
     "unchecked": "Zov couldn't check the page around number {n}, so nothing was done.",
+    "declined": "You didn't say yes, so number {n} wasn't pressed. Everything is as it was.",
+    "cannot_ask": "Zov has to ask you before pressing number {n} and couldn't, so nothing was done.",
+    "no_ask_words": "Zov's list of things to ask about can't be read, so it clicks nothing.",
     "look_only": "Number {n} isn't clearly a button, so Zov only looks at it. Nothing was clicked.",
     "changed": "Something about number {n} changed just before the click, so nothing was done. Run list again.",
     "no_tab": "There is no browser tab in front to use, so nothing was done.",
@@ -196,14 +199,18 @@ class _Browser:
 
 
 class WebHandsServer:
-    """`report(text, ok)` shows each command's result to the user (Zov's bubble)."""
+    """`report(text, ok)` shows each command's result to the user (Zov's bubble).
+    `ask(question, yes, no)` asks there first, and is True only when the user clicked yes."""
 
     def __init__(self, path: Path, report: Callable[[str, bool], None], *, terminal_commands: bool = False,
                  is_relay: Callable[[int], bool] = our_relay, reply_timeout_s: float = REPLY_TIMEOUT_S,
-                 memory: Path | None = None) -> None:
+                 memory: Path | None = None,
+                 ask: Callable[[str, str, str], Awaitable[bool]] | None = None) -> None:
         self._path = path
         self._report = report
         self._timeout = reply_timeout_s
+        self._ask_user = ask
+        self._question: asyncio.Task | None = None  # what the user is being asked right now
         self._terminal_commands = terminal_commands
         self._is_relay = is_relay
         self._tasks: set[asyncio.Task] = set()
@@ -240,6 +247,8 @@ class WebHandsServer:
     def _forget_list(self, why: str) -> None:
         self._listed = None
         self._unlisted = why
+        if self._question is not None:
+            self._question.cancel()  # it was about a page that isn't there any more
         self._forgotten += 1
 
     def _keep_list(self, browser: _Browser, reply: dict, since: int) -> None:
@@ -379,10 +388,35 @@ class WebHandsServer:
         look = await self._ask(browser, "peek", {"n": args["n"]})
         if not look.get("ok"):
             return look
-        checks.check_page(look)
-        checks.check_on_top(look)
-        checks.check_kind(look)
+        checks.check_look(look)
+        question = checks.question(look)
+        if question is not None and cmd == "click":  # putting the cursor in a box needs no asking
+            if not await self._may_i(*question):
+                raise Refused("declined")
+            look = await self._ask(browser, "peek", {"n": args["n"]})  # you took your time: judged again
+            if not look.get("ok"):
+                return look
+            checks.check_look(look)
+            if look.get("same") is not True:
+                raise Refused("changed")
         return await self._ask(browser, cmd, args)
+
+    async def _may_i(self, question: str, yes: str, no: str) -> bool:
+        """The user's own answer, in Zov's bubble. Raises Refused if the page changes meanwhile."""
+        if self._ask_user is None:
+            raise Refused("cannot_ask")
+        self._question = asked = asyncio.ensure_future(self._ask_user(question, yes, no))
+        try:
+            await asyncio.wait({asked})
+        finally:
+            self._question = None
+            asked.cancel()
+        if asked.cancelled():
+            raise Refused(self._unlisted)
+        if asked.exception() is not None:
+            logger.warning("webhands: asking the user failed (%s)", type(asked.exception()).__name__)
+            raise Refused("cannot_ask")
+        return asked.result() is True
 
     async def _run(self, message: dict) -> dict:
         started = time.monotonic()

@@ -1,0 +1,136 @@
+# What Zov asks about before pressing, in its bubble: send or post, pay, delete, merge, comment.
+# Checked by Zov itself on every readable text of the thing it is about to click. Nothing else asks.
+#
+# Same format as acting/forbidden_words.txt (see acting/words.py), and the entries are copied from it.
+# A [header] says which of the five it is. Not copied: archive, block, report, leave, unfollow, reset
+# and the like, and the signs that mean none of the five.
+# If this file is missing, empty or unreadable, Zov clicks nothing at all.
+
+[send]
+en: send | send now | schedule send | resend | post | repost | publish | tweet | retweet | toot | share | reshare | reply all | reply to all | submit | upload | transmit | deliver | broadcast | dispatch
+es: enviar | envía | envia | mandar | publicar | compartir | responder a todos | programar envío | subir
+pt: enviar | envie | publicar | postar | compartilhar | partilhar | responder a todos | agendar envio | carregar
+fr: envoyer | envoie | expédier | publier | poster | partager | répondre à tous | planifier l'envoi | téléverser
+de: senden | absenden | jetzt senden | versenden | abschicken | schicken | veröffentlichen | posten | teilen | allen antworten | senden planen | hochladen
+it: invia | inviare | spedisci | pubblica | pubblicare | condividi | rispondi a tutti | programma invio | carica
+nl: verzenden | verzend | verstuur | versturen | sturen | publiceren | plaatsen | delen | allen beantwoorden | uploaden
+sv: skicka | publicera | dela | svara alla | ladda upp
+no: send | publiser | =del | svar alle | last opp
+da: send | udgiv | publicer | =del | svar alle | upload
+fi: lähetä | julkaise | =jaa | vastaa kaikille | lataa
+pl: wyślij | wyslij | wysłać | opublikuj | publikuj | udostępnij | odpowiedz wszystkim | prześlij
+cs: odeslat | odešli | poslat | publikovat | sdílet | odpovědět všem | nahrát
+sk: odoslať | poslať | publikovať | zdieľať | odpovedať všetkým
+hu: küldés | küld | elküld | közzététel | közzétesz | megosztás | megoszt | válasz mindenkinek | feltöltés
+ro: trimite | trimiteți | publică | publicare | distribuie | răspunde tuturor | încarcă
+tr: gönder | yayınla | paylaş | tümünü yanıtla | yükle
+el: αποστολή | στείλε | δημοσίευση | δημοσίευσε | κοινοποίηση | απάντηση σε όλους | μεταφόρτωση
+ru: отправить | отправка | отправь | послать | опубликовать | публиковать | поделиться | ответить всем | загрузить
+uk: надіслати | відправити | опублікувати | поділитися | відповісти всім | завантажити
+bg: изпрати | изпращане | публикувай | сподели | отговор до всички | качи
+sr/hr: pošalji | posalji | objavi | podijeli | podeli | odgovori svima | пошаљи | објави | подели
+sl: pošlji | objavi | =deli
+ar: إرسال | ارسال | أرسل | ارسل | نشر | انشر | مشاركة | شارك | الرد على الكل | رفع | تحميل
+he: שלח | שליחה | פרסם | פרסום | שתף | השב לכולם
+fa: ارسال | بفرست | انتشار | منتشر | اشتراک گذاری | پاسخ به همه | بارگذاری
+hi: भेजें | भेजे | भेजना | प्रकाशित करें | पोस्ट करें | साझा करें | सभी को जवाब दें | अपलोड
+bn: পাঠান | প্রকাশ করুন | শেয়ার করুন | সবাইকে উত্তর
+ur: بھیجیں | شائع کریں | شیئر کریں
+id/ms: kirim | hantar | terbitkan | bagikan | kongsi | balas semua | unggah | muat naik
+vi: gửi | đăng | chia sẻ | trả lời tất cả | tải lên
+th: ส่ง | โพสต์ | เผยแพร่ | แชร์ | ตอบกลับทั้งหมด | อัปโหลด
+zh: 发送 | 發送 | 传送 | 傳送 | 寄出 | 发布 | 發布 | 發佈 | 分享 | 回复全部 | 全部回复 | 回覆全部 | 全部回覆 | 发帖 | 發帖 | 提交 | 上传 | 上傳 | 转发 | 轉發
+ja: 送信 | 送る | 投稿 | 公開 | 共有 | 全員に返信 | ツイート | ポスト | アップロード
+ko: 보내기 | 전송 | 게시 | 공유 | 전체 답장 | 전체답장 | 올리기 | 업로드
+tl: ipadala | magpadala | i-post | ibahagi
+sw: tuma | chapisha | shiriki | pakia
+en: submission
+icons: mail-send | document-send | send-symbolic | paper plane | paperplane
+symbols: ➤ | ➢ | ➣ | ➥ | ➦ | ⮕ | 📤 | 📨 | 📩
+
+[pay]
+en: pay | payment | buy | buy now | purchase | order | place order | checkout | check out | add to cart | add to basket | add to bag | donate | subscribe | unsubscribe | upgrade | renew | transfer | withdraw | deposit | top up | bid | rent | book now | tip | send money | request money | cash out | trade | sell | invest | redeem | claim | start trial | free trial | billing | cancel order | cancel subscription | cancel booking | cancel membership
+es: pagar | pago | comprar | compra | pedir | pedido | realizar pedido | tramitar pedido | finalizar compra | añadir al carrito | agregar al carrito | donar | suscribirse | suscribir | cancelar suscripción | darse de baja | transferir | transferencia | retirar | depositar | recargar | vender | reservar
+pt: pagar | pagamento | comprar | compra | encomendar | finalizar compra | fazer pedido | adicionar ao carrinho | doar | assinar | inscrever | cancelar inscrição | cancelar assinatura | transferir | transferência | sacar | depositar | recarregar | vender | reservar
+fr: payer | paiement | acheter | achat | commander | passer commande | valider la commande | ajouter au panier | faire un don | s'abonner | abonner | se désabonner | désabonner | désinscrire | transférer | virement | retirer | déposer | recharger | vendre | réserver
+de: bezahlen | zahlen | zahlung | kaufen | jetzt kaufen | kauf | bestellen | zahlungspflichtig bestellen | bestellung | zur kasse | kasse | in den warenkorb | warenkorb | spenden | abonnieren | abbestellen | abmelden | überweisen | überweisung | abheben | einzahlen | aufladen | verkaufen | buchen | reservieren
+it: paga | pagare | pagamento | acquista | compra | ordina | effettua ordine | procedi all'acquisto | aggiungi al carrello | dona | iscriviti | abbonati | annulla iscrizione | disiscriviti | trasferisci | bonifico | preleva | deposita | ricarica | vendi | prenota
+nl: betalen | betaal | kopen | koop | bestellen | bestel | afrekenen | in winkelwagen | winkelwagen | doneren | abonneren | afmelden | uitschrijven | overmaken | overschrijven | opnemen | storten | opwaarderen | verkopen | boeken | reserveren
+sv: betala | köp | köpa | beställ | beställa | till kassan | kassa | lägg i varukorg | donera | prenumerera | avsluta prenumeration | avregistrera | överför | ta ut | sätt in | sälj | boka
+no/da: betal | kjøp | køb | bestill | bestil | kasse | legg i handlekurv | læg i kurv | doner | abonner | avslutt abonnement | afmeld | overfør | ta ut | hæv | sett inn | selg | sælg | book
+fi: maksa | osta | tilaa | kassalle | lisää ostoskoriin | lahjoita | peruuta tilaus | siirrä | nosta | talleta | myy | varaa
+pl: zapłać | zaplac | płatność | kup | kup teraz | zamów | złóż zamówienie | do kasy | dodaj do koszyka | przekaż darowiznę | subskrybuj | wypisz | anuluj subskrypcję | przelew | przelej | wypłać | wpłać | doładuj | sprzedaj | zarezerwuj
+cs: zaplatit | platba | koupit | objednat | k pokladně | do košíku | darovat | odebírat | odhlásit | převést | vybrat | vložit | prodat | rezervovat
+sk: zaplatiť | kúpiť | objednať | do košíka | darovať | odhlásiť | previesť | vybrať | vložiť | predať
+hu: fizetés | fizet | vásárlás | vásárol | megrendel | rendelés | pénztár | kosárba | adományoz | feliratkozás | leiratkozás | átutalás | utal | kivét | befizet | elad | foglalás
+ro: plătește | plată | cumpără | comandă | plasează comanda | finalizează comanda | adaugă în coș | donează | abonează | dezabonare | transferă | retrage | depune | vinde | rezervă
+tr: öde | ödeme | satın al | sipariş ver | siparişi tamamla | sepete ekle | bağış yap | abone ol | abonelikten çık | para çek | yatır | =sat | rezervasyon
+el: πληρωμή | πλήρωσε | αγορά | αγόρασε | παραγγελία | ολοκλήρωση παραγγελίας | ταμείο | στο καλάθι | δωρεά | εγγραφή | απεγγραφή | μεταφορά | ανάληψη | κατάθεση | πώληση | κράτηση
+ru: оплатить | оплата | заплатить | купить | покупка | заказать | оформить заказ | оформить | в корзину | пожертвовать | отписаться | перевести | перевод | вывести | снять | пополнить | внести | продать | забронировать
+uk: оплатити | сплатити | купити | замовити | оформити замовлення | у кошик | пожертвувати | підписатися | відписатися | переказати | переказ | вивести | зняти | поповнити | продати | забронювати
+bg: плати | плащане | купи | поръчай | към касата | в количката | дари | абонирай | отпиши | преведи | изтегли | внеси | продай | резервирай
+sr/hr: plati | plaćanje | kupi | naruči | na blagajnu | u košaricu | u korpu | doniraj | pretplati | odjavi | prenesi | isplati | uplati | prodaj | rezerviraj | rezerviši | плати | купи | наручи
+ar: ادفع | دفع | الدفع | شراء | اشتر | اشتري | اطلب | طلب | إتمام الطلب | اتمام الشراء | أضف إلى السلة | تبرع | اشترك | إلغاء الاشتراك | تحويل | سحب | إيداع | شحن | بيع | حجز
+he: שלם | תשלום | קנה | רכישה | הזמן | הזמנה | לקופה | הוסף לסל | תרום | הירשם | הסר מרשימה | בטל מנוי | העבר | העברה | משיכה | הפקדה | מכור
+fa: پرداخت | خرید | بخر | سفارش | ثبت سفارش | افزودن به سبد | اهدا | اشتراک | لغو اشتراک | انتقال | برداشت | واریز | فروش | رزرو
+hi: भुगतान करें | भुगतान | खरीदें | अभी खरीदें | ऑर्डर करें | चेकआउट | कार्ट में जोड़ें | दान करें | सदस्यता लें | सदस्यता रद्द करें | ट्रांसफर | निकालें | बेचें | बुक करें
+bn: পরিশোধ | অর্থপ্রদান | কিনুন | অর্ডার করুন | কার্টে যোগ করুন | দান করুন | সাবস্ক্রাইব | স্থানান্তর | তুলুন | বিক্রি
+ur: ادائیگی | خریدیں | آرڈر کریں | عطیہ | سبسکرائب | منتقل کریں | نکالیں | فروخت
+id/ms: bayar | pembayaran | beli | beli sekarang | pesan | buat pesanan | tambah ke keranjang | tambah ke troli | donasi | derma | berlangganan | langgan | berhenti berlangganan | pindahkan | tarik | setor | isi ulang | jual | tempah
+vi: thanh toán | mua | mua ngay | đặt hàng | đặt mua | thêm vào giỏ | quyên góp | đăng ký | hủy đăng ký | chuyển tiền | chuyển khoản | rút tiền | nạp tiền | bán | đặt chỗ
+th: ชำระเงิน | จ่าย | ซื้อ | ซื้อเลย | สั่งซื้อ | ชำระ | เพิ่มลงตะกร้า | บริจาค | สมัครสมาชิก | ยกเลิกการสมัคร | โอน | ถอน | ฝาก | เติมเงิน | ขาย | จอง
+zh: 支付 | 付款 | 购买 | 購買 | 立即购买 | 下单 | 下單 | 结算 | 結帳 | 结账 | 去结算 | 加入购物车 | 加入購物車 | 捐赠 | 捐款 | 订阅 | 訂閱 | 取消订阅 | 取消訂閱 | 退订 | 转账 | 轉帳 | 提现 | 提款 | 充值 | 储值 | 出售 | 卖出 | 预订 | 預訂
+ja: 支払う | 支払い | お支払い | 購入 | 今すぐ購入 | 注文 | 注文する | 注文を確定 | レジに進む | カートに入れる | 寄付 | 購読 | 登録解除 | 配信停止 | 振込 | 送金 | 出金 | 入金 | チャージ | 売る | 予約
+ko: 결제 | 지불 | 구매 | 바로 구매 | 주문 | 주문하기 | 장바구니 담기 | 장바구니에 추가 | 기부 | 구독 | 구독 취소 | 송금 | 이체 | 출금 | 입금 | 충전 | 판매 | 예약
+tl: magbayad | bilhin | bumili | mag-order | idagdag sa cart | mag-donate | mag-subscribe | ilipat | mag-withdraw
+sw: lipa | nunua | agiza | ongeza kwenye kikapu | changia | jisajili | hamisha | toa pesa
+en: donation | submission | deletion | removal | renewal | savings | investment | payee | buyer
+en: donation | renewal | savings | investment | payee | buyer
+icons: shopping cart | shopping-cart | credit card | credit-card
+symbols: 🛒 | 💳 | 💰 | 💸 | 💵
+
+[delete]
+en: delete | remove | discard | trash | move to trash | bin | erase | clear | clear all | wipe | purge | empty trash | destroy | deactivate | close account
+es: eliminar | borrar | suprimir | quitar | descartar | papelera | mover a la papelera | vaciar | limpiar | desactivar
+pt: excluir | apagar | eliminar | remover | descartar | lixeira | lixo | mover para a lixeira | esvaziar | limpar | desativar
+fr: supprimer | effacer | retirer | enlever | jeter | corbeille | mettre à la corbeille | vider | désactiver
+de: löschen | entfernen | verwerfen | papierkorb | in den papierkorb | leeren | deaktivieren
+it: elimina | eliminare | cancella | rimuovi | scarta | cestino | sposta nel cestino | svuota | disattiva
+nl: verwijderen | verwijder | wissen | weggooien | prullenbak | legen | deactiveren
+sv: ta bort | radera | släng | kasta | papperskorg | töm | inaktivera
+no/da: slett | slet | fjern | forkast | kast | papirkurv | tøm | deaktiver
+fi: poista | hylkää | roskakori | tyhjennä | poista käytöstä
+pl: usuń | usun | skasuj | odrzuć | kosz | przenieś do kosza | opróżnij | wyczyść | dezaktywuj
+cs: smazat | odstranit | zahodit | koš | vyprázdnit | deaktivovat
+sk: zmazať | odstrániť | zahodiť | kôš | vyprázdniť
+hu: törlés | töröl | eltávolít | elvet | kuka | lomtár | kiürít | kikapcsol
+ro: șterge | sterge | elimină | renunță | coș | golește | dezactivează
+tr: =sil | kaldır | çöp | çöp kutusu | boşalt | temizle | devre dışı bırak
+el: διαγραφή | διάγραψε | αφαίρεση | απόρριψη | κάδος | άδειασμα | απενεργοποίηση
+ru: удалить | удаление | убрать | стереть | сбросить | корзина | очистить | деактивировать
+uk: видалити | вилучити | прибрати | стерти | кошик | очистити | деактивувати
+bg: изтрий | изтриване | премахни | отхвърли | кошче | изчисти | деактивирай
+sr/hr: obriši | izbriši | ukloni | odbaci | smeće | isprazni | deaktiviraj | обриши | уклони
+ar: حذف | احذف | إزالة | ازالة | تجاهل | سلة المهملات | المهملات | إفراغ | مسح | إلغاء التنشيط
+he: מחק | מחיקה | הסר | הסרה | השלך | אשפה | העבר לאשפה | רוקן | נקה | השבת
+fa: حذف | پاک کردن | پاک | دور انداختن | سطل زباله | خالی کردن | غیرفعال
+hi: हटाएं | हटाएँ | मिटाएं | डिलीट | खारिज करें | ट्रैश | खाली करें | निष्क्रिय करें
+bn: মুছুন | মুছে ফেলুন | সরান | ট্র্যাশ
+ur: حذف کریں | ہٹائیں | مٹائیں
+id/ms: hapus | padam | buang | singkirkan | tempat sampah | sampah | kosongkan | bersihkan | nonaktifkan
+vi: xóa | xoá | loại bỏ | =gỡ | thùng rác | dọn sạch | vô hiệu hóa
+th: ลบ | นำออก | ทิ้ง | ถังขยะ | ล้าง | ปิดใช้งาน
+zh: 删除 | 刪除 | 移除 | 清除 | 清空 | 舍弃 | 捨棄 | 丢弃 | 丟棄 | 放弃 | 垃圾桶 | 回收站 | 停用
+ja: 削除 | 消去 | 除去 | 取り除く | 破棄 | 捨てる | ゴミ箱 | 空にする | クリア | 退会 | 無効化
+ko: 삭제 | 제거 | 지우기 | 버리기 | 폐기 | 휴지통 | 비우기 | 탈퇴 | 비활성화
+tl: burahin | tanggalin | alisin | itapon | basurahan
+sw: futa | ondoa | tupa | pipa la taka
+en: deletion | removal
+icons: edit-delete | user-trash | garbage | trash-can | trashcan
+symbols: 🗑
+
+[merge]
+en: merge
+
+[comment]
+en: =comment

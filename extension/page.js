@@ -248,6 +248,38 @@ export function pageAgent(element, operation, x, y) {
     return [...everything(document)].filter((el) => el.localName === 'iframe' || el.localName === 'frame');
   }
 
+  if (operation === 'address') return location.href;
+
+  // The words around an item and what the boxes there hold, to notice a button that now stands for
+  // something else. The nearest row, list item, article, form or dialog holding more than the item
+  // itself (or else the nearest box of the page that does), and the form or dialog around that.
+  // Compared inside the extension only, never sent to Zov.
+  if (operation === 'around') {
+    const WINDOWS = 'form,dialog,[role=form],[role=dialog],[role=alertdialog]';
+    const HOLDERS = `tr,li,article,[role=row],[role=listitem],[role=article],${WINDOWS}`;
+    const content = (box) => {
+      const held = [clean(words(box, true))];
+      for (const el of everything(box)) {
+        if (el.shadowRoot) held.push(clean(el.shadowRoot.textContent));
+        if (el.matches(BOXES) || editable(el)) held.push(value(el), Boolean(el.checked));
+      }
+      return JSON.stringify(held);
+    };
+    const mine = clean(words(element, true)).length;
+    const more = (box) => clean(words(box, true)).length > mine
+      || [...everything(box)].some((el) => el !== element && (el.matches(BOXES) || editable(el)));
+    let holder = null, plain = null;
+    for (let node = outer(element); node && !holder; node = outer(node)) {
+      if (!more(node)) continue;
+      plain ??= node;
+      if (node.matches(HOLDERS)) holder = node;
+    }
+    const near = holder || plain;
+    let around = near;
+    while (around && !around.matches(WINDOWS)) around = outer(around);
+    return JSON.stringify([near ? content(near) : '', around && around !== near ? content(around) : '']);
+  }
+
   // Does the page show this frame box at all?
   if (operation === 'drawn') {
     const r = element.getBoundingClientRect();

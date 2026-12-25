@@ -6,7 +6,10 @@ Page text is looked at and thrown away: nothing in this file logs it, stores it 
 from __future__ import annotations
 
 import itertools
+import re
 import unicodedata
+from functools import lru_cache
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from ..acting import words
@@ -160,3 +163,67 @@ def check_page(look: dict) -> None:
     texts = look.get("texts") if isinstance(look.get("texts"), dict) else {}
     if words.blocked_page_hits(str(look.get("label") or ""), *(str(text or "") for text in texts.values())):
         raise Refused("stop_item")
+
+
+def check_look(look: dict) -> None:
+    """Everything a fresh look must pass before a click, whatever the item says."""
+    check_page(look)
+    check_on_top(look)
+    check_kind(look)
+
+
+# What Zov asks about first, each with its own part of ask_words.txt.
+ASK_FILE = Path(__file__).with_name("ask_words.txt")
+FAMILIES = ("send", "pay", "delete", "merge", "comment")
+TEXT_CUT = 500  # characters: the extension cuts a text here, so one this long wasn't read to its end
+
+
+@lru_cache(maxsize=4)
+def load_asks(path: Path) -> dict[str, list[words.Entry]]:
+    """The entries of each of the five. Empty when the file or any one of the five is missing."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    parts: dict[str, list[str]] = {}
+    current = ""
+    for line in lines:
+        header = re.match(r"\s*\[(\w+)\]\s*$", line)
+        if header:
+            current = header.group(1)
+        elif current:
+            parts.setdefault(current, []).append(line)
+    found = {name: words.parse(parts.get(name, []), short_rules=True) for name in FAMILIES}
+    return found if all(found.values()) else {}
+
+
+def _plain(text: str, limit: int) -> str:
+    """Page text for the bubble: one line, nothing invisible, not long."""
+    text = " ".join("".join(c if c.isprintable() and unicodedata.category(c) != "Cf" else " " for c in text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+def question(look: dict) -> tuple[str, str, str] | None:
+    """What to ask before clicking this (the question, yes, no), or None when it needs no asking.
+    Every text counts, also the ones that aren't its name. Raises Refused when the list can't be read."""
+    asks = load_asks(ASK_FILE)
+    if not asks:
+        raise Refused("no_ask_words")
+    every = [str(text) for text in (look.get("texts") or {}).values() if text]
+    said = [*names(look), str(look.get("label") or ""), *every]
+    found = next(((family, text) for family in FAMILIES for text in said if words.hits([text], asks[family])), None)
+    if found is None:
+        cut = next((text for text in said if len(text) >= TEXT_CUT), None)
+        if cut is None:
+            return None
+        found = ("", cut)
+    family, matched = found
+    name = _plain((names(look) or [matched])[0], 60)
+    also = "" if _plain(matched, 60) == name else f" ({_plain(matched, 60)})"
+    try:
+        site = urlsplit(look["frames"][0]["url"]).hostname or ""
+    except (ValueError, TypeError, KeyError, IndexError):
+        site = ""
+    where = f" on {_plain(site, 80)}" if site else ""
+    yes, no = ("Send", "Don't send") if family == "send" else ("Do it", "Don't")
+    return f"May I press \u201c{name}\u201d{also}{where}?", yes, no

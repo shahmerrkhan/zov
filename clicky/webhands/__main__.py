@@ -52,7 +52,7 @@ def ask(message: dict) -> dict:
     if path is None:
         return {"ok": False, "text": "There is no XDG_RUNTIME_DIR, so Zov has no socket to listen on."}
     with socket.socket(socket.AF_UNIX) as zov:
-        zov.settimeout(server.REPLY_TIMEOUT_S * 2)
+        zov.settimeout(server.REPLY_TIMEOUT_S * 4 + 60)  # Zov may look twice and ask you in between
         try:
             zov.connect(str(path))
             zov.sendall(b'{"role": "terminal"}\n' + json.dumps(message).encode() + b"\n")

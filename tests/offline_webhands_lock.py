@@ -196,10 +196,20 @@ if (S) {
   put('send', E('input', { type: 'submit', value: 'Send it' }, [], { value: 'Send it' }));
   put('icon', E('button', {}, [E('svg', {}, [E('title', {}, ['Delete'])]), E('img', { alt: 'bin' }),
     E('i', { title: 'trash-can' })]));
+  const row = put('row', E('div', { role: 'row' }, ['Row of Ann']));
+  put('rowsend', E('button', {}, ['Go'])).rect = rect(40);
+  row.add(byId.rowsend);
+  const dialog = put('dialog', E('div', { role: 'dialog' }, ['To a friend']));
+  for (const kid of [put('message', E('textarea', { 'aria-label': 'Message' }, [], { value: `${S}-message` })),
+    put('list', E('ul', {}, [E('li', {}, [])]))]) dialog.add(kid);
+  put('dialogsend', E('button', {}, ['Go on'])).rect = rect(41);
+  byId.list.childNodes[0].add(byId.dialogsend);
+  for (const box of [byId.row, byId.dialog, byId.list]) box.rect = null;
   put('frame', E('iframe', { src: 'https://other.example/pay' }, [], { frameId: 'never-connected' }));
 }
-export const run = (code) => new Function('document', 'getComputedStyle', 'innerWidth', 'innerHeight', code)(
-  document, (el) => ({ cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
+const location = { href: 'https://example.org/' };
+export const run = (code) => new Function('location', 'document', 'getComputedStyle', 'innerWidth', 'innerHeight', code)(
+  location, document, (el) => ({ cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
   1000, 1000);
 export function mouse({ type, x, y }) {
   if (type === 'mousePressed') active = document.elementFromPoint(x, y);
@@ -209,6 +219,9 @@ export function insert(text) { if (active) active.value += text; }
 export function change(what, id, value) {
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
+  if (what === 'address') location.href = value;
+  if (what === 'value') byId[id].value = value;
+  if (what === 'text') byId[id].childNodes[0].textContent = value;
   if (what === 'hide') byId[id].style.display = 'none';
   if (what === 'coverNow') body.add(E('div', { role: 'button' }, ['Cover'])).rect = byId[id].rect;
   if (what === 'cover') {
@@ -389,6 +402,29 @@ check("a look is good for one click only", got["twice"]["results"][1:] == ["ok",
       and got["twice"]["input"].count("mousePressed") == 1, got["twice"]["results"][1:])
 check("the mouse is moved before the look, never between the look and the press",
       got["once"]["input"] == ["mouseMoved", "mousePressed", "mouseReleased"], got["once"]["input"])
+
+# Fix 4: what is around the button is compared inside the extension, from one look to the next and at the press.
+go, on = ({"n": n[label]} for label in ("Go", "Go on"))
+changes = {"the row's text": (go, ["text", "row", "Row of Bob"]), "the dialog's text": (on, ["text", "dialog", "To someone else"]),
+           "what the dialog's message box holds": (on, ["value", "message", "other words"]),
+           "the address, without a page load": (go, ["address", "", "https://example.org/other"]),
+           "nothing": (go, None), "a box somewhere else on the page": (go, ["value", "message", "other words"])}
+runs = {}
+for what, (which, change) in changes.items():
+    step = [["page", *change]] if change else []
+    runs[f"look: {what}"] = [["reply", "peek", which], *step, ["reply", "peek", which]]
+    runs[f"click: {what}"] = [["reply", "peek", which], *step, ["ask", "click", which]]
+got = together(runs)
+for what, (_, change) in changes.items():
+    same = what in ("nothing", "a box somewhere else on the page")
+    first, second = got[f"look: {what}"]["results"][1], got[f"look: {what}"]["results"][-1]
+    check(f"changed between two looks: {what}: told {'the same' if same else 'not the same'}",
+          first.get("same") is False and second.get("same") is same, (first.get("code"), second.get("code"), second.get("same")))
+    r = got[f"click: {what}"]
+    check(f"changed before the press: {what}: {'clicked' if same else 'no click'}",
+          (r["results"][-1], pressed(r)) == (("ok", True) if same else ("changed", False)), r["results"][-1])
+check("the words around it and what the boxes hold never leave the extension",
+      not any(w in json.dumps(got) for w in (SECRET, "Row of", "To a friend")), "")
 
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"{sum(RESULTS)}/{len(RESULTS)} passed")

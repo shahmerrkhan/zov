@@ -86,24 +86,29 @@ async function mouse(t, events) {
   t.onDialog = null;
 }
 
-// What is at the spot right now. `state` is everything Zov judges, to notice when any of it changes.
+// What is at the spot right now. `state` is everything Zov judges, the addresses, and the words and
+// boxes around the item, to notice when any of it changes. It stays here.
 async function look(t, { item, x, y, local, frames, frame }) {
-  let seen, under;
+  let seen, under, around, addresses;
   try {
     seen = await onElement(t, item.sessionId, item.objectId, 'describe');
     under = await onElement(t, item.sessionId, item.objectId, 'under', local.x, local.y);
+    around = await onElement(t, item.sessionId, item.objectId, 'around');
+    addresses = [await inFrame(t, frames.get(t.main), 'address'), await inFrame(t, frame, 'address')];
   } catch {
     throw new Fail('gone');
   }
   const at = await origin(t, frames, frame);
   const still = Math.abs(at.x + local.x - x) < 1 && Math.abs(at.y + local.y - y) < 1; // its frame didn't move
   under.uncovered = still && await uncovered(t, frames, frame, x, y);
-  return { seen, under, state: JSON.stringify([seen.connected, seen.role, seen.label, wording(seen), under]) };
+  return { seen, under, state: JSON.stringify([seen.connected, seen.role, seen.label, wording(seen), under,
+    around, addresses]) };
 }
 
 // Moves the mouse to number n, lets hover effects happen, then says what is there now. No click.
 async function peek({ n }) {
   const t = await current();
+  const before = t.looked;
   t.looked = null;
   const spot = await locate(t, n);
   await mouse(t, [{ type: 'mouseMoved', x: spot.x, y: spot.y }]);
@@ -113,7 +118,7 @@ async function peek({ n }) {
   t.looked = { n, spot, state, when: Date.now() };
   const { frame } = spot;
   return { role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
-    full: seen.full, under, frame: facts.index.get(frame.id), frames: facts.frames };
+    full: seen.full, same: before?.n === n && before.state === state, under, frame: facts.index.get(frame.id), frames: facts.frames };
 }
 
 // The spot Zov has just looked at and judged, and only while nothing there has changed since.

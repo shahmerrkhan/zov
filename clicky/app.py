@@ -181,7 +181,7 @@ def _web_hands(state_machine: CompanionStateMachine, terminal_commands: bool) ->
     if terminal_commands:
         logger.warning("developer mode: web hands take commands from the terminal")
     return WebHandsServer(path, state_machine.report_hands, terminal_commands=terminal_commands,
-                          memory=memory_path())
+                          memory=memory_path(), ask=state_machine.ask_hands)
 
 
 async def _start_web_hands(web_hands: WebHandsServer) -> None:

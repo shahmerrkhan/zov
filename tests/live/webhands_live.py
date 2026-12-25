@@ -122,6 +122,39 @@ STOP_EXTRA = {"card": "<input autocomplete=cc-number aria-label=Number>", "passw
               "captcha": "<iframe src='%(other)s/recaptcha/box' style='width:200px;height:60px'></iframe>",
               "hidden": "<iframe src='%(other)s/checkout' style='display:none'></iframe>"}
 LATER = threading.Event()
+# Buttons Zov asks about, and what can change while it waits for the answer.
+ASK = """<!doctype html><title>Ask</title><body style="margin:0;font:16px sans-serif">
+<table><tr><td id=who>Row of Ann</td><td><button id=remove>Delete</button></td></tr></table>
+<div role=dialog style="border:1px solid;padding:6px"><input id=to aria-label=To value=ann> <textarea id=message aria-label=Message>hello</textarea>
+<button id=sendit>Send</button></div>
+<div id=homemade onclick="1" style="cursor:pointer;display:inline-block;border:1px solid;padding:8px">Delete box</div>
+<button id=ok>OK</button><p id=far>far away</p><script>
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'ask',e,d:d||'',v:v??'',t:t??''}));
+addEventListener('mousedown',e=>say('down',e.target.id),true);
+const turn={row:()=>who.textContent='Row of Bob',message:()=>message.value='other words',to:()=>to.value='bob',
+address:()=>history.pushState({},'','/ask?other'),far:()=>far.textContent='changed'};let did='';
+setInterval(async()=>{const now=await(await fetch('/turn')).text();if(now&&now!=did){did=now;turn[now]();say('turned',now)}},100);
+say('ready');
+</script>"""
+TURN = [""]     # what the page is told to change now
+QUESTIONS = []  # what Zov asked
+ANSWER = [True, ""]  # what the user says, and what changes while they think
+
+
+async def user_answers(question, _yes, _no):
+    """Stands for the bubble, which has its own suite: this one is about what happens on the page."""
+    QUESTIONS.append(question)
+    says, meanwhile = ANSWER
+    if meanwhile:
+        mark, TURN[0] = len(LOG), meanwhile
+        for _ in range(60):
+            if [r for r in LOG[mark:] if r[:3] == ("ask", "turned", meanwhile)]:
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.2)
+    return says
+
+
 FORTY = "a homemade button of forty characters ab"
 CARD = """<!doctype html><title>Card frame</title><input autocomplete=cc-number aria-label=Card>"""
 
@@ -139,6 +172,10 @@ class Pages(http.server.BaseHTTPRequestHandler):
         body = b""
         if url.path == "/log":
             LOG.append((query["p"], query["e"], query["d"], query["v"], query["t"]))
+        elif url.path == "/turn":
+            body = TURN[0].encode()
+        elif url.path == "/ask":
+            body = ASK.encode()
         elif url.path == "/later":
             body = b"1" if LATER.is_set() else b"0"
         elif url.path in ("/recaptcha/box", "/checkout"):
@@ -465,6 +502,31 @@ def stops(run):
     run.say("end")
 
 
+def asks(run):
+    """Fixes 3 and 4: asked first, clicked only on yes, and only if nothing around the button changed."""
+    for label, ident, says, meanwhile, why in (
+            ("Send", "sendit", True, "", None), ("Send", "sendit", False, "", "didn't say yes"), ("Delete", "remove", True, "", None),
+            ("Delete", "remove", True, "far", None), ("Delete", "remove", True, "row", "changed"), ("Send", "sendit", True, "message", "changed"),
+            ("Send", "sendit", True, "to", "changed"), ("Send", "sendit", True, "address", "page changed"),
+            ("Delete box", "homemade", False, "", "didn't say yes"), ("Delete box", "homemade", True, "", None), ("OK", "ok", False, "", None)):
+        TURN[0], ANSWER[:] = "", (says, meanwhile)
+        mark = len(LOG)
+        run.say("open", f"http://127.0.0.1:{run.port}/ask")
+        seen("ask", "ready", since=mark, wait=10)
+        _, numbers, _ = run.listed()
+        mark = len(LOG)
+        QUESTIONS.clear()
+        code, out = run.say("click", str(numbers.get(label, 999)))
+        name = f"asks: {label}, {'yes' if says else 'no'}{', meanwhile: ' + meanwhile if meanwhile else ''}"
+        run.check(f"{name}: {'not asked' if label == 'OK' else 'asked once'}", len(QUESTIONS) == (label != "OK"), QUESTIONS)
+        if why is None:
+            run.check(f"{name}: clicked", code == 0 and seen("ask", "down", ident, mark), out)
+        else:
+            run.check(f"{name}: not clicked", code == 1 and why in out and not seen("ask", "down", since=mark, wait=0.5), out)
+    TURN[0], ANSWER[:] = "", (True, "")
+    run.say("end")
+
+
 def browser_restart(run, name, env, zov):
     """Allow once, close the browser, start it again on the same profile: still allowed, no click."""
     keep = Path(tempfile.mkdtemp(prefix="zov-webhands-kept-"))
@@ -512,7 +574,7 @@ def browser_run(name, desk, port):
     threading.Thread(target=loop.run_forever, daemon=True).start()
     def serve(terminal_commands):
         server = S.WebHandsServer(Path(sock), lambda text, ok: REPORTS.append((text, ok)),
-                                  terminal_commands=terminal_commands)
+                                  terminal_commands=terminal_commands, ask=user_answers)
         asyncio.run_coroutine_threadsafe(server.start(), loop).result(5)
         return server
 
@@ -553,6 +615,7 @@ def browser_run(name, desk, port):
         facts(run, zov, loop)
         over(run)
         stops(run)
+        asks(run)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):

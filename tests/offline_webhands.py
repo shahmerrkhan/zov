@@ -67,9 +67,12 @@ class FakeBrowser:
     def look(self, n):
         """A look at number n: the item on top, as it was listed."""
         cursor = "pointer" if self.items.get(n, {}).get("role") == "clickable" else "default"
-        usual = dict(self.items.get(n, {}), ok=True, frames=[MAIN],
+        special = self.looks.get(n, {})
+        if isinstance(special, list):  # one for each look in turn, the last one repeats
+            special = special.pop(0) if len(special) > 1 else special[0]
+        usual = dict(self.items.get(n, {}), ok=True, same=True, frames=[MAIN],
                      under={"inside": True, "uncovered": True, "chain": [part(item=True, cursor=cursor)]})
-        return dict(usual, **self.looks.get(n, {}))
+        return dict(usual, **special)
 
     async def next(self):
         """The next command for the page itself: looks are answered on the way."""
@@ -123,6 +126,20 @@ def as_shown(items):
     return [{k: i[k] for k in ("n", "role", "label", "filled")} for i in items]
 
 
+class Asker:
+    """Stands for the bubble's question. `says`: an answer, or a function returning one (it may wait)."""
+
+    def __init__(self):
+        self.asked, self.says = [], False
+
+    async def __call__(self, question, yes, no):
+        self.asked.append((question, yes, no))
+        return await self.says() if callable(self.says) else self.says
+
+
+ASKER = Asker()
+
+
 async def terminal(*words):
     message = CLI.parse(list(words))
     assert message is not None, words
@@ -158,11 +175,13 @@ async def naming(zov, chrome, reports):
     named = {kind: thing(1, texts={kind: "Next"}) for kind in ("label", "visible", "title", "value", "alt", "inner")}
     named |= {"a symbol": thing(1, "\u2713"), "a word in another script": thing(1, "\u6b21"),
               "a bare submit input": thing(1, input="submit"), "a text box without a name": thing(1, role="text box")}
+    ASKER.says = True  # the bare submit input is asked about first (commit 5)
     for what, item in named.items():
         await listing(item)
         r, _ = await asyncio.gather(terminal("click", "1"), chrome.answer(ok=True, role="button"))
         check(f"named, pressed: {what}", r["ok"], r)
 
+    ASKER.says = False
     await listing(thing(1, "Next"))
     r = await refused("click", "2")
     check("a number that isn't in the list is refused by Zov", "no number 2" in r["text"], r)
@@ -229,7 +248,7 @@ async def on_top(zov, chrome):
     for what, look in fine.items():
         done, r = await attempt(button, look, "click", "1")
         check(f"on top: {what}: clicked", done and r["ok"], r)
-    done, r = await attempt(thing(1, "Upload", "button"), spot(part(tag="input", own=True), part(tag="label", item=True)), "click", "1")
+    done, r = await attempt(thing(1, "Choose", "button"), spot(part(tag="input", own=True), part(tag="label", item=True)), "click", "1")
     check("on top: the box behind a label that is the item: clicked", done, r)
     bad = {"a cover": spot(part(role="button"), part(tag="body")), "nothing": spot(), "another frame's cover": spot(it, uncovered=False),
            "a link": spot(part(tag="a", href=True), it), "another button": spot(part(tag="button"), it),
@@ -355,11 +374,110 @@ async def stop_pages(zov, chrome):
     check("...and scrolled", r["ok"], r)
 
 
+async def ask_first(zov, chrome):
+    """Commit 5: send, pay, delete, merge and comment are asked about first, and only "yes" clicks."""
+    async def attempt(item, looks=None, cmd="click", says=False):
+        """(clicked or typed?, the answer, what was asked)"""
+        await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[item], skipped=0))
+        chrome.looks, chrome.looked = ({1: looks} if looks else {}), 0
+        ASKER.asked, ASKER.says = [], says
+        words = (cmd, "1", "x") if cmd == "type" else (cmd, "1")
+        got = asyncio.ensure_future(chrome.answer(ok=True, role=item["role"]))
+        r = await terminal(*words)
+        await asyncio.sleep(0.02)
+        reached = got.done() and got.result()["cmd"] == cmd
+        chrome.looks = {}
+        if not got.done():
+            await terminal("scroll", "down")
+            await got
+        return reached, r, list(ASKER.asked)
+
+    asks = {"send": ["Send", "Post", "Submit", "Publish", "Share", "Upload", "Reply all", "Enviar", "\u53d1\u9001", "\u27a4", "paper plane"],
+            "pay": ["Pay", "Buy now", "Place order", "Add to cart", "Subscribe", "Kaufen", "\U0001f6d2"],
+            "delete": ["Delete", "Remove", "Discard", "Close account", "Empty trash", "L\u00f6schen", "\U0001f5d1\ufe0f"],
+            "merge": ["Merge", "Merge pull request"], "comment": ["Comment"]}
+    for family, labels in asks.items():
+        for label in labels:
+            reached, r, asked = await attempt(thing(1, label))
+            check(f"{family}: {label!r} asks first, and no answer of yes means no click",
+                  not reached and len(asked) == 1 and "didn't say yes" in r["text"], (r, asked))
+            check("...with the right buttons", asked and asked[0][1:] == (("Send", "Don't send") if family == "send" else ("Do it", "Don't")), asked)
+    for label in ("OK", "Continue", "Accept", "Yes", "Save", "Log out", "Next", "12 comments", "Archive", "Unfollow", "Block",
+                  "Reset", "\u2713", "\u2764", "Signature", "Payroll"):
+        reached, r, asked = await attempt(thing(1, label))
+        check(f"{label!r} is just clicked", reached and r["ok"] and not asked, (r, asked))
+    for kind in ("label", "visible", "title", "value", "alt", "name", "description", "inner"):
+        reached, r, asked = await attempt(thing(1, texts={"visible": "OK", kind: "Delete"}))
+        check(f"a word in its {kind} counts", not reached and len(asked) == 1, asked)
+    reached, r, asked = await attempt(thing(1, input="submit"))
+    check("a bare submit input asks", not reached and asked and "submit" in asked[0][0], asked)
+    reached, r, asked = await attempt(thing(1, "word " * 100))
+    check("a text too long to have been read to its end asks", not reached and len(asked) == 1, asked)
+    hand = {"under": {"inside": True, "uncovered": True, "chain": [part(item=True, cursor="pointer")]}}
+    reached, r, asked = await attempt(thing(1, "Delete", "clickable"), looks=hand)
+    check("a homemade Delete box asks, and no means no click", not reached and len(asked) == 1, asked)
+    reached, r, asked = await attempt(thing(1, "Delete", "clickable"), looks=hand, says=True)
+    check("...and yes clicks", reached, r)
+
+    reached, r, asked = await attempt(thing(1, "Send"), says=True)
+    check("yes: clicked, after a second look", reached and r["ok"] and chrome.looked == 2, (r, chrome.looked))
+    check("the question names the button and the site", asked == [("May I press \u201cSend\u201d on example.org?", "Send", "Don't send")], asked)
+    reached, r, asked = await attempt(thing(1, "OK", texts={"description": "Delete  the\u202e\n account " + "x" * 90}))
+    check("the word that made it ask is shown too, cleaned and short", asked and "\u201cOK\u201d (Delete the account x" in asked[0][0]
+          and asked[0][0].isprintable() and len(asked[0][0]) < 200, asked)
+    for says in (1, "yes", None):
+        reached, r, asked = await attempt(thing(1, "Send"), says=says)
+        check(f"only a plain yes counts, not {says!r}", not reached, r)
+    reached, r, asked = await attempt(thing(1, "Send", "text box"), cmd="type")
+    check("typing in a box called Send asks nothing", reached and not asked, (r, asked))
+
+    # Fix 4: after yes everything must be as it was, and the page is judged again.
+    for what, second, why in (("the button's row, its boxes or the address changed", {"same": False}, "changed just before"),
+                              ("no word on whether anything changed", {"same": None}, "changed just before"),
+                              ("it became a payment page", {"frames": [dict(MAIN, title="Checkout")]}, "This part is yours"),
+                              ("something slid over it", {"under": {"uncovered": True, "chain": [part(role="button")]}}, "covered"),
+                              ("it went away", {"ok": False, "code": "gone"}, "no longer there")):
+        reached, r, asked = await attempt(thing(1, "Send"), looks=[{}, second], says=True)
+        check(f"yes, but meanwhile {what}: no click", not reached and len(asked) == 1 and why in r["text"], r)
+
+    async def page_changes():
+        chrome.send({"event": "changed"})
+        await asyncio.sleep(5)
+        return True
+    reached, r, asked = await attempt(thing(1, "Send"), says=page_changes)
+    check("the page changes while the question is up: the question ends, no click", not reached and "page changed" in r["text"], r)
+
+    async def breaks():
+        raise RuntimeError(SECRET)
+    reached, r, asked = await attempt(thing(1, "Send"), says=breaks)
+    check("a question that can't be shown: no click", not reached and "couldn't" in r["text"], r)
+    zov._ask_user = None
+    reached, r, asked = await attempt(thing(1, "Send"), says=True)
+    check("no way to ask: no click", not reached and "couldn't" in r["text"], r)
+    zov._ask_user = ASKER
+
+    kept = S.checks.ASK_FILE
+    whole = kept.read_text(encoding="utf-8")
+    broken = {"missing": None, "empty": b"", "only comments": b"# x\n[send]\n", "unreadable": b"[send]\nen: \xff\xfe send\n",
+              "without its delete part": whole.replace("[delete]", "[other]").encode()}
+    for what, content in broken.items():
+        S.checks.ASK_FILE = SCRATCH / f"asks {what}"
+        if content is not None:
+            S.checks.ASK_FILE.write_bytes(content)
+        for item, cmd in ((thing(1, "Next"), "click"), (thing(1, "Notes", "text box"), "type")):
+            reached, r, asked = await attempt(item, cmd=cmd, says=True)
+            check(f"the ask-first list is {what}: no {cmd}", not reached and "clicks nothing" in r["text"], r)
+    S.checks.ASK_FILE = kept
+    old = {e.raw for e in S.checks.words.load(S.checks.words.FORBIDDEN_FILE)}
+    new = {e.raw for entries in S.checks.load_asks(kept).values() for e in entries}
+    check("every entry but comment and merge comes from the old list", new - old == {"=comment", "merge"}, new - old)
+
+
 async def main():
     reports = []
     path = S.socket_path()
     zov = S.WebHandsServer(path, lambda text, ok: reports.append((text, ok)), terminal_commands=True,
-                           is_relay=lambda _pid: True, reply_timeout_s=3)
+                           is_relay=lambda _pid: True, reply_timeout_s=3, ask=ASKER)
     await zov.start()
     check("the socket is the user's only", stat.S_IMODE(path.stat().st_mode) == 0o600)
 
@@ -425,6 +543,7 @@ async def main():
     await naming(zov, chrome, reports)
     await on_top(zov, chrome)
     await stop_pages(zov, chrome)
+    await ask_first(zov, chrome)
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
     for bad in (["type", "1", "a\nb"], ["type", "1", "a\tb"], ["type", "1", "a\u2028b"], ["open", "file:///etc/passwd"],
@@ -534,7 +653,7 @@ async def main():
     check("the parent check reads the real process", not S.our_relay(os.getpid()) and not S.our_relay(2 ** 22 + 1))
 
     for flag, expected in ((["x"], False), (["x", "--terminal-commands"], True)):
-        made = APP._web_hands(type("M", (), {"report_hands": None})(), APP.DEVELOPER_FLAG in flag[1:])
+        made = APP._web_hands(type("M", (), {"report_hands": None, "ask_hands": None})(), APP.DEVELOPER_FLAG in flag[1:])
         check(f"Zov takes terminal commands only with the developer flag ({expected})", made._terminal_commands is expected)
     makefile = (ROOT / "Makefile").read_text()
     check("only 'make dev' passes the flag", makefile.count("--terminal-commands") == 1
