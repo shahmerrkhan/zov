@@ -320,6 +320,123 @@ export function pageAgent(element, operation, x, y) {
     }
   }
 
+  // Walks what the page draws under a node, in order, and never what a box holds. `see` gets each piece of
+  // text, is told where a line ends (`apart` says which elements start one), and each element drawn.
+  function drawnWalk(from, see) {
+    const sized = (rects) => [...rects].some((r) => r.width > 0 && r.height > 0);
+    const walk = (node, parent, typing) => {
+      if (node.nodeType === 3) {
+        if (typing || getComputedStyle(parent).visibility !== 'visible') return;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        if (sized(range.getClientRects())) see.piece(node.textContent);
+        return;
+      }
+      if (node.nodeType !== 1 || see.skip?.(node)) return;
+      const style = getComputedStyle(node);
+      // An element with no box of its own (display: contents) can still show what is inside it.
+      if (style.display !== 'contents' && !node.checkVisibility({ opacityProperty: true })) return;
+      const apart = node.localName === 'br' || see.apart(node, style);
+      if (apart) see.flush();
+      const visible = style.visibility === 'visible';
+      if (visible && !typing) {
+        for (const text of drawnBy(node)) see.piece(text);
+        see.element?.(node);
+      }
+      if (node.matches('input,textarea,select')) {
+        if (!visible || !sized(node.getClientRects())) return;
+        if (node.localName === 'select') {
+          const choices = node.multiple || node.size > 1 ? node.options : node.selectedOptions;
+          if (see.choices) for (const choice of choices) see.piece(` ${choice.textContent} `);
+        } else if (node.localName === 'input' && ['button', 'submit', 'reset'].includes(node.type)) {
+          see.piece(` ${node.value} `);
+        } else {
+          see.textBox?.(node);
+          if (!node.value) see.piece(` ${node.getAttribute('placeholder') || ''} `);
+        }
+      } else {
+        const written = typing || node.isContentEditable || node.matches(claims('textbox', 'searchbox'))
+          || see.written?.(node);
+        const children = see.children?.(node) || [...(shadowOf(node)?.childNodes || []), ...node.childNodes];
+        for (const child of children) walk(child, node, written);
+      }
+      if (apart) see.flush();
+    };
+    walk(from, null, Boolean(see.inside));
+    see.flush();
+  }
+
+  // Popups. A marked dialog is one. So is any box the page lifts above itself, unless it is marked a menu,
+  // toolbar or navigation. Never the page's own html or body.
+  const MENUS = '[role=menu],[role=menubar],[role=toolbar],[role=navigation],nav';
+  const DIALOGS = 'dialog,[role=dialog],[role=alertdialog],[aria-modal=true],[popover]';
+  const marked = (el) => !el.matches(MENUS) && el.matches(DIALOGS);
+  const lifted = (el) => {
+    const style = getComputedStyle(el);
+    if (['fixed', 'sticky', 'absolute'].includes(style.position)) return true;
+    if (!(Number(style.zIndex) > 0)) return false;
+    return style.position === 'relative' || Boolean(outer(el) && /(flex|grid)$/.test(getComputedStyle(outer(el)).display));
+  };
+
+  // What a popup says: each line it draws, each piece of one (buttons drawn side by side leave no space
+  // between their words), and the names of its pictures and icons. `size` counts the drawn lines only.
+  function popupWords(box, skip) {
+    const lines = new Set(), frames = [];
+    let run = '', size = 0, kept = 0, cut = false;
+    const keep = (text) => {
+      const line = clean(text);
+      if (!line || lines.has(line)) return;
+      if (kept > 20000) { cut = true; return; } // more than is handed on: not all of it gets judged
+      lines.add(line);
+      kept += line.length;
+    };
+    drawnWalk(box, {
+      skip,
+      // What you write or choose stays yours, also when the box asked about sits inside such a thing.
+      inside: typed(box) || Boolean(outer(box) && nearest(outer(box), claims('combobox'))),
+      written: (node) => node.matches(claims('combobox')),
+      // As drawn: a component shows its own parts, and each slot in them what it was given.
+      children: (node) => {
+        if (shadowOf(node)) return [...shadowOf(node).childNodes];
+        const given = node.localName === 'slot' ? node.assignedNodes() : [];
+        return given.length ? given : [...node.childNodes];
+      },
+      piece: (text) => { run += text; keep(text); },
+      flush: () => { size += clean(run).length; keep(run); run = ''; },
+      apart: (node, style) => style.display !== 'inline' && style.display !== 'contents'
+        || node.matches('a,button,[role=button],[role=link]'),
+      element: (node) => {
+        for (const name of ['aria-label', 'title', 'alt']) keep(node.getAttribute(name));
+        if (node.localName === 'svg') keep(node.querySelector('title')?.textContent);
+        if (node.localName === 'iframe' || node.localName === 'frame') frames.push(node);
+      },
+    });
+    return { lines: [...lines], size, cut, frames };
+  }
+
+  // The boxes around an item that may be popups, inner to outer: the marked and the lifted ones.
+  if (operation === 'popupBoxes') {
+    const found = [];
+    for (let node = element; node; node = outer(node)) {
+      if (['html', 'body'].includes(node.localName)) continue;
+      if (marked(node) || (!node.matches(MENUS) && lifted(node))) found.push(node);
+    }
+    return found;
+  }
+
+  if (operation === 'marked') return marked(element);
+
+  if (operation === 'popupRead') {
+    const box = element || document.documentElement; // no element: the whole frame
+    const { lines, size, cut, frames } = popupWords(box);
+    // A box around a menu, with no words of its own outside it, is that menu.
+    const menuOnly = !marked(box) && !frames.length && [...everything(box)].some((el) => el.matches(MENUS))
+      && !popupWords(box, (node) => node.matches(MENUS)).lines.some((line) => /[\p{L}\p{N}]/u.test(line));
+    return { lines, size, cut, menuOnly };
+  }
+
+  if (operation === 'popupFrames') return popupWords(element || document.documentElement).frames;
+
   if (operation === 'collect') {
     const found = [];
     const taken = new Set();
@@ -370,45 +487,14 @@ export function pageAgent(element, operation, x, y) {
   if (operation === 'passwordRule') {
     const found = { word: false, box: false };
     const says = (text) => /(?<!\p{L})passwords?(?!\p{L})/u.test(fold(text));
-    const sized = (rects) => [...rects].some((r) => r.width > 0 && r.height > 0);
     let run = ''; // what the page draws in one line, so a word split over several elements still counts
-    const piece = (text) => { found.word ||= says(text); run += text; };
-    const flush = () => { found.word ||= says(run); run = ''; };
-    const walk = (node, parent, typing) => {
-      if (node.nodeType === 3) {
-        if (typing || getComputedStyle(parent).visibility !== 'visible') return;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        if (sized(range.getClientRects())) piece(node.textContent);
-        return;
-      }
-      if (node.nodeType !== 1) return;
-      const style = getComputedStyle(node);
-      // An element with no box of its own (display: contents) can still show what is inside it.
-      if (style.display !== 'contents' && !node.checkVisibility({ opacityProperty: true })) return;
-      const apart = node.localName === 'br' || !/^(inline|contents|ruby)/.test(style.display);
-      if (apart) flush();
-      const visible = style.visibility === 'visible';
-      if (visible && !typing) for (const text of drawnBy(node)) piece(text);
-      if (node.matches('input,textarea,select')) {
-        if (!visible || !sized(node.getClientRects())) return;
-        if (node.localName === 'select') {
-          const choices = node.multiple || node.size > 1 ? node.options : node.selectedOptions;
-          for (const choice of choices) piece(` ${choice.textContent} `);
-        } else if (node.localName === 'input' && ['button', 'submit', 'reset'].includes(node.type)) {
-          piece(` ${node.value} `);
-        } else {
-          if (node.localName === 'input' && node.type === 'text' && !masked(node)) found.box = true;
-          if (!node.value) piece(` ${node.getAttribute('placeholder') || ''} `);
-        }
-      } else {
-        const written = typing || node.isContentEditable || node.matches(claims('textbox', 'searchbox'));
-        for (const child of [...(shadowOf(node)?.childNodes || []), ...node.childNodes]) walk(child, node, written);
-      }
-      if (apart) flush();
-    };
-    walk(document.documentElement, null, false);
-    flush();
+    drawnWalk(document.documentElement, {
+      piece: (text) => { found.word ||= says(text); run += text; },
+      flush: () => { found.word ||= says(run); run = ''; },
+      apart: (node, style) => !/^(inline|contents|ruby)/.test(style.display),
+      choices: true,
+      textBox: (node) => { if (node.localName === 'input' && node.type === 'text' && !masked(node)) found.box = true; },
+    });
     return found;
   }
 

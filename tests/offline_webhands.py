@@ -71,7 +71,7 @@ class FakeBrowser:
         special = self.looks.get(n, {})
         if isinstance(special, list):  # one for each look in turn, the last one repeats
             special = special.pop(0) if len(special) > 1 else special[0]
-        usual = dict(self.items.get(n, {}), ok=True, same=True, frames=[MAIN],
+        usual = dict(self.items.get(n, {}), ok=True, same=True, frames=[MAIN], popup=None,
                      under={"inside": True, "uncovered": True, "chain": [part(item=True, cursor=cursor)]})
         return dict(usual, **special)
 
@@ -465,6 +465,28 @@ async def ask_first(zov, chrome):
     check("a homemade Delete box asks, and no means no click", not reached and len(asked) == 1, asked)
     reached, r, asked = await attempt(thing(1, "Delete", "clickable"), looks=hand, says=True)
     check("...and yes clicks", reached, r)
+
+    def popup(*lines, long=False):
+        return {"popup": {"text": list(lines), "long": long, "missing": 0}}
+    for line in ("Delete this?", "Send the message now?", "De\u00adlete this?", "D\u0435lete this?", "Merge"):
+        reached, r, asked = await attempt(thing(1, "OK"), looks=popup("Are you sure?", line, "OK"))
+        check(f"\"OK\" in a popup that says {line!r} asks first, with Do it",
+              not reached and len(asked) == 1 and asked[0][1:] == ("Do it", "Don't") and "\u201cOK\u201d (" in asked[0][0], (r, asked))
+    reached, r, asked = await attempt(thing(1, "OK"), looks=popup("Delete this?", "OK"), says=True)
+    check("...and yes clicks", reached and r["ok"], r)
+    reached, r, asked = await attempt(thing(1, "OK"), looks=popup("Saved.", "OK"))
+    check("\"OK\" under \"Saved.\" is just clicked", reached and not asked, (r, asked))
+    reached, r, asked = await attempt(thing(1, "OK"), looks=popup("Saved.", long=True))
+    check("a popup too long to check asks", not reached and len(asked) == 1 and "too long" in asked[0][0], asked)
+    for what, sent in (("isn't there", "x"), ("makes no sense", {"popup": "x"}), ("has no length", {"popup": {"text": []}})):
+        if sent == "x":
+            old, chrome.look = chrome.look, lambda n, look=chrome.look: {k: v for k, v in look(n).items() if k != "popup"}
+        reached, r, asked = await attempt(thing(1, "OK"), looks=None if sent == "x" else sent, says=True)
+        if sent == "x":
+            chrome.look = old
+        check(f"word on the popup {what}: no click", not reached and not asked and "couldn't check" in r["text"], r)
+    reached, r, asked = await attempt(thing(1, "Notes", "text box"), looks=popup("Delete this?"), cmd="type")
+    check("typing in a box in such a popup asks nothing", reached and not asked, (r, asked))
 
     reached, r, asked = await attempt(thing(1, "Send"), says=True)
     check("yes: clicked, after a second look", reached and r["ok"] and chrome.looked == 2, (r, chrome.looked))

@@ -1,6 +1,6 @@
 // What each command does. Every check comes before the input it guards.
 import { send, sleep, Fail } from './debugger.js';
-import { readFrames, unseal, inFrame, onElement, entries, frameFacts, hasCursor, origin, uncovered } from './frames.js';
+import { readFrames, unseal, inFrame, onElement, entries, frameFacts, hasCursor, origin, uncovered, popupOf } from './frames.js';
 import { lock, end, current, allowed, ends, front, task } from './task.js';
 
 // Locks onto the tab, and lets go again if the permission was turned off meanwhile.
@@ -88,23 +88,27 @@ async function mouse(t, events) {
   t.onDialog = null;
 }
 
+// A window a page opened without tabs or address bar: all of it is a popup.
+const popupWindow = async (t) => (await chrome.windows.get((await chrome.tabs.get(t.tabId)).windowId)).type === 'popup';
+
 // What is at the spot right now. `state` is everything Zov judges, the addresses, and the words and
 // boxes around the item, to notice when any of it changes. It stays here.
 async function look(t, { item, x, y, local, frames, frame }) {
-  let seen, under, around, addresses;
+  let seen, under, around, addresses, popup;
   try {
     seen = await onElement(t, item.sessionId, item.objectId, 'describe');
     under = await onElement(t, item.sessionId, item.objectId, 'under', local.x, local.y);
     around = await onElement(t, item.sessionId, item.objectId, 'around');
     addresses = [await inFrame(t, frames.get(t.main), 'address'), await inFrame(t, frame, 'address')];
+    popup = await popupOf(t, frames, item, frame, await popupWindow(t));
   } catch {
     throw new Fail('gone');
   }
   const at = await origin(t, frames, frame);
   const still = Math.abs(at.x + local.x - x) < 1 && Math.abs(at.y + local.y - y) < 1; // its frame didn't move
   under.uncovered = still && await uncovered(t, frames, frame, x, y);
-  return { seen, under, state: JSON.stringify([seen.connected, seen.role, seen.label, wording(seen), under,
-    around, addresses]) };
+  return { seen, under, popup, state: JSON.stringify([seen.connected, seen.role, seen.label, wording(seen), under,
+    around, addresses, popup]) };
 }
 
 // Moves the mouse to number n, lets hover effects happen, then says what is there now. No click.
@@ -118,13 +122,13 @@ async function peek({ n, stop }) {
   await mouse(t, [{ type: 'mouseMoved', x: spot.x, y: spot.y }]);
   await sleep(150);
   await unseal(t, spot.frames); // the mouse may have made the page draw something new
-  const { seen, under, state } = await look(t, spot);
+  const { seen, under, popup, state } = await look(t, spot);
   const facts = await frameFacts(t, spot.frames, stop);
   t.looked = { n, spot, state, dark: darkIds(spot.frames), when: Date.now() };
   const { frame, item } = spot;
   const opensTab = await onElement(t, item.sessionId, item.objectId, 'opensTab');
   return { opens_tab: opensTab, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
-    full: seen.full, unread: seen.unread, same: before?.n === n && before.state === state, under, frame: facts.index.get(frame.id), frames: facts.frames };
+    full: seen.full, unread: seen.unread, same: before?.n === n && before.state === state, under, popup, frame: facts.index.get(frame.id), frames: facts.frames };
 }
 
 // The spot Zov has just looked at and judged, and only while nothing there has changed since.

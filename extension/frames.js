@@ -32,7 +32,7 @@ export async function world(task, frame) {
 }
 
 export async function inFrame(task, frame, operation, x = null) {
-  const asObject = operation === 'collect' || operation === 'frameBoxes';
+  const asObject = ['collect', 'frameBoxes', 'popupFrames'].includes(operation);
   const reply = await send(task, 'Runtime.evaluate', { contextId: await world(task, frame),
     expression: `${AGENT}(null, ${JSON.stringify(operation)}, ${JSON.stringify(x)})`, returnByValue: !asObject,
     objectGroup: 'zov' }, frame.sessionId);
@@ -152,6 +152,71 @@ export async function onElement(task, sessionId, objectId, operation, x, y) {
     arguments: [{ value: operation }, { value: x ?? null }, { value: y ?? null }] }, sessionId);
   if (reply.exceptionDetails) throw new Fail('error');
   return reply.result.value;
+}
+
+// Like `onElement`, for an answer that is elements: gives the array held in the page.
+async function held(task, sessionId, objectId, operation) {
+  const reply = await send(task, 'Runtime.callFunctionOn', { objectId, returnByValue: false, objectGroup: 'zov',
+    functionDeclaration: `function (operation) { return ${AGENT}(this, operation); }`,
+    arguments: [{ value: operation }] }, sessionId);
+  if (reply.exceptionDetails) throw new Fail('error');
+  return entries(task, sessionId, reply.result.objectId);
+}
+
+// Past these many characters a marked popup is too long to have been judged, and an unmarked lifted box is
+// the page's layout, not a popup.
+const MARKED_MAX = 4000, LIFTED_MAX = 1000;
+
+// Everything said in a box, the frames shown inside it included. `box` null: the whole frame.
+async function readBox(task, frames, start, box) {
+  const ask = (frame, objectId) => (objectId ? onElement(task, frame.sessionId, objectId, 'popupRead')
+    : inFrame(task, frame, 'popupRead'));
+  const inside = async (frame, objectId) => (objectId ? held(task, frame.sessionId, objectId, 'popupFrames')
+    : entries(task, frame.sessionId, await inFrame(task, frame, 'popupFrames')));
+  const all = { lines: [], size: 0, cut: false, missing: 0 };
+  const read = async (frame, objectId) => {
+    const got = await ask(frame, objectId);
+    all.lines.push(...got.lines);
+    all.size += got.size;
+    all.cut ||= got.cut;
+    for (const element of await inside(frame, objectId)) {
+      const { node } = await send(task, 'DOM.describeNode', { objectId: element }, frame.sessionId);
+      const child = frames.get(node.frameId);
+      if (child) await read(child, null);
+      else all.missing += 1;
+    }
+    return got;
+  };
+  const first = await read(start, box);
+  return { ...all, menuOnly: first.menuOnly && !all.missing };
+}
+
+// The popup an item sits in, and what it says; null when it sits in none. A popup window is one whole.
+export async function popupOf(task, frames, item, frame, popupWindow) {
+  const said = ({ lines, size, cut, missing }, max) => ({ text: lines, long: cut || size > max, missing });
+  if (popupWindow) return said(await readBox(task, frames, frames.get(task.main), null), MARKED_MAX);
+  const boxes = []; // inner to outer, on through the frames around, up to a second marked one
+  let here = frame, objectId = item.objectId, marks = 0;
+  for (;;) {
+    for (const box of await held(task, here.sessionId, objectId, 'popupBoxes')) {
+      const marked = await onElement(task, here.sessionId, box, 'marked');
+      marks += marked;
+      if (marks > 1) break;
+      boxes.push({ frame: here, objectId: box, marked });
+    }
+    if (marks > 1 || (!here.parentId && here.sessionId === '')) break;
+    const { parent, backendNodeId } = await owner(task, frames, here);
+    const { object } = await send(task, 'DOM.resolveNode',
+      { backendNodeId, executionContextId: await world(task, parent), objectGroup: 'zov' }, parent.sessionId);
+    [here, objectId] = [parent, object.objectId];
+  }
+  // The widest unmarked box that isn't the page's layout, down to the marked one, which always counts.
+  for (const box of boxes.reverse()) {
+    const got = await readBox(task, frames, box.frame, box.objectId);
+    if (box.marked) return said(got, MARKED_MAX);
+    if (!got.menuOnly && got.size <= LIFTED_MAX) return said(got, LIFTED_MAX);
+  }
+  return null;
 }
 
 async function owner(task, frames, frame) {

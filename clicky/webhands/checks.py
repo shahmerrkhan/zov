@@ -267,18 +267,36 @@ def _plain(text: str, limit: int) -> str:
 
 def question(look: dict) -> tuple[str, str, str] | None:
     """What to ask before clicking this (the question, yes, no), or None when it needs no asking.
-    Every text counts, also the ones that aren't its name. Raises Refused when the list can't be read."""
+    Every text counts, also the ones that aren't its name, and then what the popup around it says.
+    Raises Refused when the list can't be read, or the look doesn't say what popup there is."""
     asks = load_asks(ASK_FILE)
     if not asks:
         raise Refused("no_ask_words")
+    popup = look.get("popup", False)  # None: it sits in no popup
+    if popup is not None and not (isinstance(popup, dict) and isinstance(popup.get("text"), list)
+                                  and isinstance(popup.get("long"), bool)):
+        raise Refused("unchecked")
     every = [str(text) for text in (look.get("texts") or {}).values() if text]
     said = [*names(look), str(look.get("label") or ""), *every]
-    found = next(((family, text) for family in FAMILIES for text in said if words.hits(as_read(text), asks[family])), None)
+    around = [str(line) for line in popup["text"]] if popup else []
+
+    def first(texts: list[str]) -> tuple[str, str] | None:
+        return next(((family, text) for family in FAMILIES for text in texts
+                     if words.hits(as_read(text), asks[family])), None)
+
+    found = first(said)
     if found is None:
-        cut = next((text for text in said if len(text) >= TEXT_CUT or _look_alike(text)), None)
-        if cut is None and look.get("unread") is not True:
-            return None
-        found = ("", cut or str(look.get("label") or "") or "a button")
+        in_popup = first(around)
+        if in_popup:  # it isn't the button that says it: never "Send" as the yes
+            found = ("", in_popup[1])
+        else:
+            cut = next((text for text in said if len(text) >= TEXT_CUT or _look_alike(text)), None)
+            cut = cut or next((line for line in around if _look_alike(line)), None)
+            if cut is None and popup and popup["long"]:
+                cut = "a popup too long to check"
+            if cut is None and look.get("unread") is not True:
+                return None
+            found = ("", cut or str(look.get("label") or "") or "a button")
     family, matched = found
     name = _plain((names(look) or [matched])[0], 60)
     also = "" if _plain(matched, 60) == name else f" ({_plain(matched, 60)})"

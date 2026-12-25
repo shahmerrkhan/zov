@@ -40,7 +40,7 @@ const save = (d) => fs.writeFileSync(store, JSON.stringify(d));
 const event = () => { const all = []; return { addListener: (f) => all.push(f), removeListener() {},
   fire: (...a) => Promise.all(all.map((f) => f(...a))) }; };
 const log = { attached: [], input: [], told: [], badge: '' };
-let front = 1, port = null, replies = [];
+let front = 1, port = null, replies = [], windowType = 'normal';
 const onClicked = event(), onDetach = event(), onRemoved = event();
 const closed = new Set();
 globalThis.chrome = {
@@ -55,9 +55,9 @@ globalThis.chrome = {
     return port; } },
   tabs: { onRemoved, onCreated: event(), onActivated: event(),
     query: async () => [{ id: front, windowId: 7 }],
-    get: async (id) => { if (closed.has(id)) throw new Error('gone'); return { id, status: 'complete' }; },
+    get: async (id) => { if (closed.has(id)) throw new Error('gone'); return { id, windowId: 7, status: 'complete' }; },
     create: async () => ({ id: 50 }), update: async () => {} },
-  windows: { getAll: async () => [], update: async () => {} },
+  windows: { getAll: async () => [], update: async () => {}, get: async () => ({ type: windowType }) },
   debugger: { onEvent: event(), onDetach,
     attach: async ({ tabId }) => { log.attached.push(tabId); }, detach: async () => {},
     sendCommand: async (_t, method, params) => {
@@ -75,7 +75,8 @@ globalThis.chrome = {
       if (method === 'Runtime.callFunctionOn') {
         const agent = world.run(`return (${params.functionDeclaration})`);
         const given = (params.arguments || []).map((a) => ('objectId' in a ? held[a.objectId] : a.value));
-        return { result: { value: agent.apply(held[params.objectId], given) } };
+        const value = agent.apply(held[params.objectId], given);
+        return { result: params.returnByValue === false ? hold(value) : { value } };
       }
       if (method === 'Runtime.getProperties') {
         return { result: held[params.objectId].map((o, i) => ({ name: String(i), value: hold(o) })) };
@@ -113,6 +114,7 @@ const steps = {
   address: async (frameId) => { await chrome.debugger.onEvent.fire({ tabId: front }, 'Page.navigatedWithinDocument',
     { frameId, url: 'https://example.org/other' }); },
   front: async (id) => { front = id; },
+  window: async (type) => { windowType = type; },
   zovGone: async () => { await port.onDisconnect.fire(); await new Promise((done) => setTimeout(done, 3300)); },
 };
 await import(process.env.EXTENSION + '/background.js');
@@ -294,6 +296,57 @@ function rule(which) {
   };
   cases[which]();
 }
+// Popup pages: one "OK" button and, around it, the box the case is about.
+function popup(which) {
+  body.childNodes.length = 0;
+  body.style = {};
+  on(body);
+  const div = (attrs, kids, style = {}) => E('div', attrs, kids, { style });
+  const ok = () => E('button', {}, ['OK']);
+  const ask = () => div({}, ['Delete this?']);
+  const inline = { display: 'inline' };
+  const fixed = { position: 'fixed' };
+  const box = (attrs, style = {}) => div(attrs, [ask(), ok()], style);
+  const menu = (attrs, tag = 'div') => E(tag, attrs, [E('button', {}, ['Delete']), ok()], { style: fixed });
+  let top;
+  const cases = {
+    dialog: () => box({ role: 'dialog' }), alert: () => box({ role: 'alertdialog' }), modal: () => box({ 'aria-modal': 'true' }),
+    tag: () => E('dialog', {}, [ask(), ok()]), popover: () => box({ popover: '' }),
+    fixed: () => box({}, fixed), sticky: () => box({}, { position: 'sticky' }), absolute: () => box({}, { position: 'absolute' }),
+    raised: () => box({}, { position: 'relative', zIndex: '5' }),
+    flexed: () => div({}, [box({}, { zIndex: '2' })], { display: 'flex' }),
+    row: () => div({}, [ask(), div({}, [ok()], { position: 'relative', zIndex: '1' })], fixed),
+    sealed: () => { const host = div({}, []); seal(host, [on(box({}, fixed))]); return host; },
+    around: () => { const host = div({}, []); const card = div({}, [ask(), host], fixed); seal(host, [on(ok())]); return card; },
+    plain: () => box({}), relative: () => box({}, { position: 'relative' }), flat: () => box({}, { zIndex: '5' }),
+    menu: () => menu({ role: 'menu' }), menubar: () => menu({ role: 'menubar' }), toolbar: () => menu({ role: 'toolbar' }),
+    navigation: () => menu({ role: 'navigation' }), nav: () => menu({}, 'nav'), popmenu: () => menu({ role: 'menu', popover: '' }),
+    wrapped: () => div({}, [menu({ role: 'menu' })], fixed),
+    message: () => div({}, [ask(), menu({ role: 'menu' })], fixed),
+    navdialog: () => E('nav', {}, [box({ role: 'dialog' })]),
+    slotted: () => { const host = E('x-dialog', {}, [ask(), ok()]), slot = E('slot', {}, [], { style: inline });
+      slot.assignedNodes = () => host.childNodes; seal(host, [on(E('dialog', {}, [slot]))]); return host; },
+    wrapper: () => div({}, [ask(), div({ role: 'dialog' }, [ok()])], fixed),
+    choice: () => div({}, [E('div', { role: 'combobox' }, [`${S}-chosen`]), ok()], fixed),
+    editor: () => E('div', { role: 'textbox' }, [div({}, [`${S}-written`, ok()], fixed)]),
+    cut: () => E('dialog', {}, [E('img', { alt: 'a '.repeat(10001) }, []), ask(), ok()]),
+    big: () => div({}, [div({}, ['Delete this? ' + 'words '.repeat(200)]), ok()], fixed),
+    biground: () => div({}, [div({}, ['Share ' + 'words '.repeat(200)]), box({}, fixed)], fixed),
+    huge: () => div({ role: 'dialog' }, [div({}, ['words '.repeat(800)]), ok()]),
+    long: () => div({ role: 'dialog' }, [div({}, ['words '.repeat(300)]), ok()]),
+    body: () => { body.style = fixed; return box({}); },
+    glued: () => div({}, [E('button', {}, ['Delete'], { style: { display: 'inline-block' } }),
+      E('button', {}, ['OK'], { style: { display: 'inline-block' } })], fixed),
+    split: () => div({}, [div({}, [E('span', {}, ['De'], { style: inline }), E('b', {}, ['lete'], { style: inline })]), ok()], fixed),
+    icon: () => div({}, [E('i', { 'aria-label': 'Delete file' }, []), ok()], fixed),
+    written: () => div({}, [E('input', {}, [], { value: `${S} typed` }), E('textarea', {}, [`${S}-default`], { value: `${S}-area` }),
+      E('select', {}, [E('option', {}, [`${S}-option`])], { value: `${S}-option` }),
+      E('div', { contenteditable: '' }, [`${S}-draft `, E('a', { title: `${S}-title` }, [`${S}-link`])]),
+      E('div', { role: 'textbox' }, [`${S}-custom`]), ok()], fixed),
+  };
+  top = cases[which]();
+  body.add(on(top));
+}
 export const snapshot = () => {
   if (unreadable) throw new Error('no snapshot');
   return { strings: ['main', 'closed'], documents: [{ frameId: 0, nodes: {
@@ -357,6 +410,8 @@ export function change(what, id, value, type) {
       E('a', { href: '/login' }, ['Log in'])]));
   }
   if (what === 'rule') rule(id);
+  if (what === 'popup') popup(id);
+  if (what === 'popupText') body.childNodes[0].childNodes[0].childNodes[0].textContent = id;
   if (what === 'unreadable') unreadable = true;
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
@@ -690,8 +745,64 @@ for what, (_, change) in changes.items():
     r = got[f"click: {what}"]
     check(f"changed before the press: {what}: {'clicked' if same else 'no click'}",
           (r["results"][-1], pressed(r)) == (("ok", True) if same else ("changed", False)), r["results"][-1])
-check("the words around it and what the boxes hold never leave the extension",
-      not any(w in json.dumps(got) for w in (SECRET, "Row of", "To a friend")), "")
+check("what the boxes hold never leaves the extension, nor the words around a button outside a popup",
+      not any(w in json.dumps(got) for w in (SECRET, "Row of")), "")
+
+# Popups: what the extension says is around the button. What the words mean is Zov's to judge (offline_webhands).
+def around(which, window="normal"):
+    """The popup reported for the OK button of a popup page."""
+    steps = [["window", window], ["page", "popup", which], ["reply", "list"]]
+    listed = start("c", *steps, secret=SECRET)["results"][-1]
+    at = next((i["n"] for i in listed.get("items", []) if i["label"] == "OK"), 0)
+    reply = start("c", *steps, ["reply", "peek", {"n": at}], secret=SECRET)["results"][-1]
+    return reply.get("popup", reply)
+
+
+ASKS = ("dialog", "alert", "modal", "tag", "popover", "fixed", "sticky", "absolute", "raised", "flexed", "row", "sealed",
+        "around", "message", "navdialog",
+        "slotted", "wrapper")
+NONE = ("plain", "relative", "flat", "menu", "menubar", "toolbar", "navigation", "nav", "popmenu", "wrapped", "big", "body")
+with ThreadPoolExecutor(4) as pool:
+    pages = {which: pool.submit(around, which) for which in (*ASKS, *NONE, "biground", "huge", "long", "glued", "split",
+                                                             "icon", "written", "choice", "editor", "cut")}
+    pages["window"] = pool.submit(around, "plain", "popup")
+    found = {which: page.result() for which, page in pages.items()}
+
+
+def said(which):
+    return (found[which] or {}).get("text", [])
+
+
+for which in (*ASKS, "window"):
+    check(f"popup: {which}: its words are reported", "Delete this?" in said(which) and found[which]["long"] is False,
+          found[which])
+for which in NONE:
+    check(f"popup: {which}: none", found[which] is None, found[which])
+check("popup: a small one inside page layout: only the small one", "Delete this?" in said("biground")
+      and not any(line.startswith("Share") for line in said("biground")), found["biground"])
+check("popup: a marked one over 4,000 characters says it is too long", (found["huge"] or {}).get("long") is True,
+      str(found["huge"])[:100])
+check("...and one under that does not", (found["long"] or {}).get("long") is False, str(found["long"])[:100])
+check("popup: buttons drawn side by side keep their own words", {"OK", "Delete"} <= set(said("glued")), found["glued"])
+check("popup: a word split over elements is one word", "Delete" in said("split"), found["split"])
+check("popup: an icon's name counts", "Delete file" in said("icon"), found["icon"])
+check("popup: a chosen value and words written around it stay out", said("choice") == ["OK"] and SECRET not in json.dumps(
+    [found["choice"], found["editor"]]), [found["choice"], found["editor"]])
+check("popup: more than is handed on counts as too long", (found["cut"] or {}).get("long") is True, str(found["cut"])[-200:])
+check("popup: nothing you write or choose is in it", said("written") == ["OK"] and SECRET not in json.dumps(found),
+      found["written"])
+
+asked = {"n": 1}
+changed = [["page", "popup", "fixed"], ["reply", "list"], ["reply", "peek", asked]]
+r = start("c", *changed, ["ask", "click", asked], secret=SECRET)
+check("popup: unchanged: clicked", r["results"][-1] == "ok" and pressed(r), r["results"][-1])
+for which in ("fixed", "dialog"):
+    r = start("c", ["page", "popup", which], ["reply", "list"], ["reply", "peek", asked], ["page", "popup", which],
+              ["page", "popupText", "Delete everything?"], ["ask", "click", asked], secret=SECRET)
+    check(f"popup: {which}: its words change before the click: nothing pressed",
+          r["results"][-1] != "ok" and not pressed(r), r["results"][-1])
+check("a browser's confirm box is never answered",
+      not any("handleJavaScriptDialog" in f.read_text() for f in (ROOT / "extension").glob("*.js")), "")
 
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"{sum(RESULTS)}/{len(RESULTS)} passed")

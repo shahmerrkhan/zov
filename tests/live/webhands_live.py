@@ -173,7 +173,7 @@ async def user_answers(question, _yes, _no):
     if meanwhile:
         mark, TURN[0] = len(LOG), meanwhile
         for _ in range(60):
-            if [r for r in LOG[mark:] if r[:3] == ("ask", "turned", meanwhile)]:
+            if [r for r in LOG[mark:] if r[1:3] == ("turned", meanwhile)]:
                 break
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.2)
@@ -210,6 +210,34 @@ if(k=='later'){at.innerHTML='<button id=grow>Grow</button>';
   grow.onclick=()=>part(document.body,'<button id=late>Late button</button>');}
 say('ready',k);
 </script>"""
+# Popups. One "OK" button per page, `k` says what is around it.
+POPUP = """<!doctype html><title>Popup</title><body style="margin:0;font:16px sans-serif"><div id=at></div><script>
+const k='%(k)s', say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'popup',e,d:d||'',v:v??'',t:t??''}));
+const msg='<p id=msg>Delete this?</p>', ok='<button id=ok>OK</button>', box=(css,html)=>'<div style="'+css+'">'+html+'</div>';
+const fixed='position:fixed;top:40px;left:20px;border:1px solid;padding:12px;background:white';
+const frame=(q)=>'<iframe src="http://localhost:%(port)d/popup?k='+q+'" style="height:160px;width:400px"></iframe>';
+const menu=(tag,role)=>'<'+tag+(role?' role='+role:'')+' style="'+fixed+'"><button>Delete</button> '+ok+'</'+tag+'>';
+const pages={marked:'<div role=dialog>'+msg+ok+'</div>', native:'<dialog open>'+msg+ok+'</dialog>', fixed:box(fixed,msg+ok),
+  layered:box('position:absolute;inset:0',box('margin:40px',msg+box('position:relative;z-index:1',ok))),
+  frame:box(fixed,msg+frame('bare')), inframe:frame('fixed'), bare:ok, plain:msg+ok, saved:box(fixed,'<p>Saved.</p>'+ok),
+  wrapper:box(fixed,msg+'<div role=dialog>'+ok+'</div>'), menu:menu('div','menu'), toolbar:menu('div','toolbar'), nav:menu('nav',''), navrole:menu('div','navigation'),
+  wrapped:box(fixed,'<div role=menu><button>Delete</button> '+ok+'</div>'), bodyfixed:msg+ok,
+  popped:msg+ok,
+  big:box(fixed+';width:600px','<p>Delete old files. '+'words '.repeat(200)+'</p>'+ok),
+  opener:'<button id=win onclick="window.open(\\'/popup?k=popped\\',\\'w\\',\\'popup,width=420,height=320\\')">Open window</button>'};
+if(k=='closed'){const host=at.appendChild(document.createElement('x-part'));const root=host.attachShadow({mode:'closed'});
+  root.innerHTML=box(fixed,msg+ok);root.addEventListener('mousedown',e=>say('down',e.target.id));}
+else if(k=='slotted'){at.innerHTML='<x-part id=host>'+msg+ok+'</x-part>';
+  host.attachShadow({mode:'closed'}).innerHTML='<dialog open><slot></slot></dialog>';}
+else at.innerHTML=pages[k];
+if(k=='bodyfixed')document.body.style.position='fixed';
+addEventListener('mousedown',e=>say('down',e.target.id),true);
+let did='';
+if(k=='marked')setInterval(async()=>{const now=await(await fetch('/turn')).text();
+  if(now&&now!=did){did=now;msg_el=document.getElementById('msg');msg_el.textContent='Delete everything?';say('turned',now)}},100);
+if(k=='popped'){setInterval(async()=>{if(await(await fetch('/turn')).text()=='close')window.close()},200);}
+say('ready',k);
+</script>"""
 FORTY = "a homemade button of forty characters ab"
 CARD = """<!doctype html><title>Card frame</title><input autocomplete=cc-number aria-label=Card>"""
 
@@ -240,6 +268,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
             body = (STOP % {"kind": kind, "title": "Checkout" if kind == "title" else "Stop",
                             "extra": STOP_EXTRA.get(kind, "") % {"other": query["other"]},
                             "below": "<input autocomplete=cc-csc aria-label=Digits>" if kind == "below" else ""}).encode()
+        elif url.path == "/popup":
+            body = (POPUP % {"k": query["k"], "port": self.server.server_port}).encode()
         elif url.path == "/sealed":
             body = (SEALED % {"k": query["k"], "port": self.server.server_port}).encode()
         elif url.path in ("/p", "/frame", "/facts", "/card", "/over", "/sly"):
@@ -669,6 +699,60 @@ def asks(run):
     run.say("end")
 
 
+def popups(run, browser, env):
+    """The popup around a button is read before it is pressed."""
+    def page(k):
+        mark = len(LOG)
+        run.say("open", f"http://127.0.0.1:{run.port}/popup?k={k}")
+        seen("popup", "ready", k, mark, wait=10)
+        time.sleep(1.0)
+        _, numbers, out = run.listed()
+        return numbers, out
+
+    def press(k, numbers, asked, out, label="OK", says=False, meanwhile=""):
+        TURN[0], ANSWER[:], mark = "", (says, meanwhile), len(LOG)
+        QUESTIONS.clear()
+        code, said = run.say("click", str(numbers.get(label, 999)))
+        down = bool(seen("popup", "down", since=mark, wait=2.0 if says or not asked else 0.5))
+        run.check(f"popup: {k}: {'asked' if asked else 'not asked'}", len(QUESTIONS) == asked, (QUESTIONS, said, out))
+        clicked = says or not asked
+        clicked = clicked and not meanwhile
+        run.check(f"popup: {k}: {'clicked' if clicked else 'not clicked'}", down is clicked and (code == 0) is clicked, said)
+
+    for k in ("marked", "native", "fixed", "layered", "closed", "frame", "inframe", "slotted", "wrapper"):
+        numbers, out = page(k)
+        press(k, numbers, True, out)
+        run.check(f"popup: {k}: the question shows the popup's words", QUESTIONS and "Delete this?" in QUESTIONS[0], QUESTIONS)
+    numbers, out = page("fixed")
+    press("fixed", numbers, True, out, says=True)
+    numbers, out = page("marked")
+    press("marked", numbers, True, out, says=True, meanwhile="words")
+    for k in ("plain", "saved", "menu", "toolbar", "nav", "navrole", "wrapped", "bodyfixed", "big"):
+        numbers, out = page(k)
+        press(k, numbers, False, out)
+
+    def windows():
+        return set(subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(browser.process.pid)], env=env,
+                                  capture_output=True, text=True, timeout=10, check=False).stdout.split())
+
+    numbers, out = page("opener")  # a window of its own, without tabs or address bar: all of it is the popup
+    before, mark = windows(), len(LOG)
+    run.say("click", str(numbers.get("Open window", 999)))
+    opened = seen("popup", "ready", "popped", mark, wait=10)
+    time.sleep(1.0)
+    for window in windows() - before:  # as you would: click into the new window
+        for step in ("windowactivate", "windowfocus"):
+            subprocess.run(["xdotool", step, "--sync", window], env=env, capture_output=True, timeout=10, check=False)
+    time.sleep(1.0)
+    _, numbers, out = run.listed()
+    run.check("popup: window: opened and listed", opened and "OK" in numbers, (opened, windows() - before, out))
+    press("window", numbers, True, out)
+    run.say("end")
+    ANSWER[:], TURN[0] = (True, ""), "close"  # the window closes itself
+    time.sleep(1.0)
+    TURN[0] = ""
+
+
 def requests(run):
     """Fix 5: only addresses written in the user's request are opened."""
     mark = len(LOG)
@@ -818,6 +902,7 @@ def browser_run(name, desk, port):
             run.check("visible: open in a background tab", code == 0 and seen(f"seen-{name}-{i}", "ready", since=mark), out)
         run.check("open never brought its tab to the front",
                   not [r for r in LOG if r[1] == "seen" and r[0] == mine and r[3] == "hidden"], LOG[-5:])
+        popups(run, browser, env)  # after that check: its window covers the tab for a moment
 
         hidden = f"hidden-{name}"
         user = f"user-{name}"
