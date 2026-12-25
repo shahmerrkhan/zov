@@ -7,7 +7,6 @@ import asyncio, json, re, sys
 sys.argv = [sys.argv[0], sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else __import__("tempfile").mkdtemp(prefix="clicky-tests-state.")]
 from harness_bg import *  # noqa: F401,F403 - the state machine with fakes (sm, ns, check, LOG, setup, ask, ...)
 from harness_bg import ns, sm, F, LOG, check, setup, ask, spin, until, finish, NOTES, EASY, field, T, NS, MARK
-from clicky.acting import options as O
 from clicky.writing import fill as FL
 from clicky.writing import typer as TYP
 
@@ -25,11 +24,11 @@ def go(text=f"typed {SECRET}", box=1, **more):
                            steps=[{"box": box, "do": "type", "what": "message", "main": True, "text": text}], **more))
 BOX = field("0:1", "editor", multi=True, focused=True, y=60)
 DRAFT, REQ = f"Lunch moved {SECRET}.", f"note that lunch moved {SECRET}"
-def run(gem, target=CHROME, boxes=(BOX,), limits=None, acting=None, with_buttons=False, ft=0.3, stt=0.2, rt=0.15, second=0.15):
+def run(gem, target=CHROME, boxes=(BOX,), limits=None, ft=0.3, stt=0.2, rt=0.15, second=0.15):
     LOG.clear()
     return arun(F.check_plan(DRAFT, __import__("gate_fakes").words(REQ), target, gem, "fast", "strong", limits or Limits(), capture,
                                     fields_of(boxes), ft, stt, retry_timeout_s=rt, second_request_s=second,
-                                    text_only_timeout_s=0.2, acting=acting, with_buttons=with_buttons))
+                                    text_only_timeout_s=0.2))
 REQ_LINE = re.compile(r"^where-to-type: request (\d+) \(([^()]+), thinking (\w+)\) sent at (\d+\.\d) s: "
                       r"(won|lost \(cancelled\)|timed out|busy|rate-limited|error|unreadable|not used) "
                       r"after (\d+\.\d) s, (\d+) characters, reason (\w+)$")
@@ -117,33 +116,6 @@ check("reason: the request line carries the code", [g[7] for g in requests()] ==
 r = run(Gem(fast=[unsure(reason=f"because {SECRET}")]))
 check("reason: an invalid reason is logged as none, never as its text",
       [g[7] for g in requests()] == ["none"] and leaks() == [] and r.status == F.UNSURE, request_lines())
-
-# ============ line 2 + fix 9a: the buttons
-def acting(n):
-    async def buttons_of(pid): return [O.Button(f"0:{i}", "push button", f"Button {SECRET} {i}", "", "", 10, 10 * i, 50, 20) for i in range(n)]
-    return O.ActingContext([], buttons_of)
-NO_FOCUS_FULL = [field("0:1", "search", y=20, text="find me")]  # no focus, nothing empty: buttons are needed
-def button_lines(): return [x for x in LOG if "where-to-type: buttons" in x]
-run(Gem(fast=[go()]), boxes=NO_FOCUS_FULL, acting=acting(5))
-check("buttons: listed, with the reason, the count and 'cap 60 reached: no'",
-      button_lines() == ["where-to-type: buttons listed (no box to write in): 5 buttons listed, cap 60 reached: no"], button_lines())
-run(Gem(fast=[go()]), boxes=NO_FOCUS_FULL, acting=acting(60))
-check("buttons: 60 buttons -> 'cap 60 reached: yes'",
-      button_lines() == ["where-to-type: buttons listed (no box to write in): 60 buttons listed, cap 60 reached: yes"], button_lines())
-run(Gem(fast=[go()]), boxes=NO_FOCUS_FULL, acting=acting(75))
-check("buttons: more than 60 from the list are cut to 60 and the cap is reported",
-      button_lines() == ["where-to-type: buttons listed (no box to write in): 60 buttons listed, cap 60 reached: yes"], button_lines())
-run(Gem(fast=[go()]), boxes=[BOX], acting=acting(5), with_buttons=True)
-check("buttons: the re-ask says 'asked again with the buttons'",
-      button_lines() == ["where-to-type: buttons listed (asked again with the buttons): 5 buttons listed, cap 60 reached: no"], button_lines())
-run(Gem(fast=[go()]), boxes=[BOX], acting=acting(5))
-check("buttons: not listed when a box has focus", button_lines() == ["where-to-type: buttons not listed (a box has focus)"], button_lines())
-run(Gem(fast=[go()]), boxes=[field("0:1", "editor", multi=True, y=60)], acting=acting(5))
-check("buttons: not listed when an empty multi-line box exists",
-      button_lines() == ["where-to-type: buttons not listed (an empty multi-line box exists)"], button_lines())
-run(Gem(fast=[go()]), boxes=NO_FOCUS_FULL, acting=None)
-check("buttons: not listed with acting off", button_lines() == ["where-to-type: buttons not listed (acting off)"], button_lines())
-check("buttons: no button name and no draft text in the log", leaks() == [], leaks())
 
 # ============ line 3 + fix 9c: the typed box
 WIN = NOTES

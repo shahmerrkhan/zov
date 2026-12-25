@@ -181,13 +181,6 @@ task.cancel()
 spin(0.1)
 check("the asker gives up (the page changed): the question goes", task.cancelled() and shown() == [] and sm._ask is None)
 
-task = up(begin())
-sm._act_task = object()
-press(0)
-check("a desktop acting task started meanwhile: even yes means no", answer(task) is False)
-task = asyncio.ensure_future(sm.ask_hands(SAY, "Send", "Don't send"), loop=loop)
-check("while a desktop acting task runs: no at once, nothing shown", answer(task) is False and shown() == [])
-sm._act_task = None
 setup()
 ov.show_input()
 app.processEvents()

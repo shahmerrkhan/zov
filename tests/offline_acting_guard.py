@@ -1,4 +1,4 @@
-"""Acting, step 1: the guard core — forbidden words, key gate, typing rules, task bookkeeping.
+"""The guard: forbidden words, key gate, typing rules.
 
 Fakes only: fake accessibility, fake xdotool. Nothing is clicked, typed or opened on the
 real desktop. No network."""
@@ -65,18 +65,6 @@ check("blocked-page words: sign-in, password, captcha, payment titles",
 check("normal page titles are not blocked",
       not any(W.blocked_page_hits(t) for t in ["Compose Mail - me@gmail.com - Gmail", "Inbox (3) - Gmail",
                                                "Untitled document - Google Docs", "Instagram", "WhatsApp"]))
-
-# ---------- buttons
-check("a button without a name is refused", G.button_refusal("", [], True) is not None)
-check("the list wins even when Gemini says safe", "forbidden" in (G.button_refusal("Send", [], True) or ""))
-check("the list also checks the description / tooltip / attributes",
-      G.button_refusal("➜", ["Send message (Ctrl+Enter)"], True) is not None)
-check("the list also checks Gemini's note of what the button does",
-      G.button_refusal("Go", ["sends the message"], True) is not None)
-check("no verdict from Gemini → refused", G.button_refusal("Reply", ["opens the reply box"], None) is not None)
-check("verdict not exactly true → refused ('yes' string, 1, False)",
-      all(G.button_refusal("Reply", [], v) for v in ("yes", 1, False, "true")))
-check("a named, safe, unlisted button may be pressed", G.button_refusal("Reply", ["opens the reply box"], True) is None)
 
 # ---------- keys
 check("the typing code's keys are allowed",
@@ -164,50 +152,6 @@ typed = []
 async def fake_type(target, text, cancel, where): typed.append(text); return TY.TypeResult(True, "x", text, len(text))
 out = asyncio.run(FL.run_steps(WIN, [step], fake_type, asyncio.Event(), activate, move))
 check("run_steps never types into a password box", typed == [] and "password" in out.why, out.why)
-
-# ---------- the task
-t = [100.0]
-task = G.ActTask(clock=lambda: t[0])
-check("a new task: step 0, nothing used", task.step == 0 and task.steps_used == 0 and not task.stopped)
-tag = task.tag()
-check("an answer for the current step is used once", task.accept_answer(tag) and not task.accept_answer(tag))
-check("an answer for another step or task is dropped",
-      not task.accept_answer((task.id, 5)) and not task.accept_answer(("other", 0)))
-task.next_step()
-check("the next step accepts its own answer", task.accept_answer(task.tag()))
-check("acting switched off: nothing is allowed", task.authorize(G.OPEN_LINK, switch_on=False) is not None)
-check("a kind that isn't on the list is never allowed", task.authorize("press enter", True) is not None
-      and task.authorize("type keys", True) is not None and task.steps_used == 0)
-check("a screenshot-guided click is a listed kind (its own checks run in the actor)", G.CLICK_POINT in G.ALLOWED_KINDS)
-check("an allowed action counts as a step", task.authorize(G.SWITCH_WINDOW, True) is None and task.steps_used == 1)
-check("opening: at most 2 new windows or tabs",
-      task.authorize(G.OPEN_LINK, True) is None and task.authorize(G.START_APP, True) is None
-      and "more than 2" in (task.authorize(G.OPEN_LINK, True) or ""))
-t2 = [0.0]; lim = G.ActTask(clock=lambda: t2[0])
-for _ in range(8): assert lim.authorize(G.PRESS_BUTTON, True) is None
-check("step limit: the 9th action is refused", "8 steps" in (lim.authorize(G.PRESS_BUTTON, True) or ""))
-t3 = [0.0]; slow = G.ActTask(clock=lambda: t3[0])
-t3[0] = 30.0; slow.pause(); t3[0] = 200.0; slow.resume(); t3[0] = 225.0
-check("waiting for the user doesn't count toward the 60 s", slow.authorize(G.PRESS_BUTTON, True) is None, slow.elapsed())
-t3[0] = 231.0
-check("time limit: after 60 s of acting, refused", "60 s" in (slow.authorize(G.PRESS_BUTTON, True) or ""), slow.elapsed())
-esc = G.ActTask()
-esc.stop("Esc")
-check("after Esc: no action and no answer is ever accepted",
-      esc.authorize(G.OPEN_LINK, True) == "Esc" and not esc.accept_answer(esc.tag()))
-esc.stop("later reason")
-check("the first stop reason stays", esc.stop_reason == "Esc")
-win = G.ExpectedWindow(77, 4242, "Opera", ("gmail",))
-same = WritingTarget(77, 4242, "Opera", "Compose Mail - Gmail", 0, 0, 1, 1)
-check("expected window: same window, same app, title still has the marker", G.window_problem(win, same) is None)
-check("window gone → problem", G.window_problem(win, None) is not None)
-check("another app in that window → problem",
-      G.window_problem(win, WritingTarget(77, 4242, "Firefox", "Gmail", 0, 0, 1, 1)) is not None)
-check("the page changed (marker gone) → problem",
-      "different page" in (G.window_problem(win, WritingTarget(77, 4242, "Opera", "Instagram", 0, 0, 1, 1)) or ""))
-wt = G.ActTask(); wt.expected = win
-check("authorize refuses when the window isn't the expected one",
-      wt.authorize(G.PRESS_BUTTON, True, None) is not None and wt.steps_used == 0)
 
 print(f"\n{sum(PASS)}/{len(PASS)} passed")
 sys.exit(0 if all(PASS) else 1)

@@ -1,9 +1,9 @@
 """How far a Write request has got, as a percent, and the clock that decides a handoff.
 
-A Write request is a short list of steps: write the draft, check where it goes, maybe open a
-page or press a button and check again, then type. Each step has a weight: roughly how many
+A Write request is a short list of steps: write the draft, check where it goes, maybe wait for
+the user to click the box, then type. Each step has a weight: roughly how many
 seconds it takes, from the timings in Clicky's own log (draft 2-7 s, where-to-type check
-2.5-8.5 s, opening a page about 3 s, the page settling about 2.5 s, typing under 1 s). The
+2.5-8.5 s, typing under 1 s). The
 percent is the weight of the steps that are finished over the weight of all of them.
 
 The lists are fixed here for the common kinds of task (email, chat message, form, comment),
@@ -22,28 +22,22 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-DRAFT, CHECK, OPEN, SETTLE, SWITCH, PRESS, CLICK, TYPE = (
-    "draft", "check", "open", "settle", "switch", "press", "click", "type",
-)
-WEIGHTS = {DRAFT: 4.5, CHECK: 5.0, OPEN: 3.0, SETTLE: 2.5, SWITCH: 1.0, PRESS: 2.5, CLICK: 3.0, TYPE: 1.0}
+DRAFT, CHECK, CLICK, TYPE = "draft", "check", "click", "type"
+WEIGHTS = {DRAFT: 4.5, CHECK: 5.0, CLICK: 3.0, TYPE: 1.0}
 
 EMAIL, CHAT, FORM, COMMENT, GENERAL = "email", "chat", "form", "comment", "general"
-# An email usually needs Compose or Reply pressed first (and a second check on the box that opens).
 PLANS: dict[str, tuple[str, ...]] = {
-    EMAIL: (DRAFT, CHECK, PRESS, CHECK, TYPE),
+    EMAIL: (DRAFT, CHECK, TYPE),
     CHAT: (DRAFT, CHECK, TYPE),
     FORM: (DRAFT, CHECK, TYPE),
     COMMENT: (DRAFT, CHECK, TYPE),
     GENERAL: (DRAFT, CHECK, TYPE),
 }
 
-HINT_STEPS = (OPEN, SWITCH, PRESS, CLICK, TYPE)  # the only names a `steps_left` hint may hold
+HINT_STEPS = (CLICK, TYPE)  # the only names a `steps_left` hint may hold
 MAX_HINTS = 6
 # What a hinted step stands for: the action, then the check that follows it on the new screen.
 _HINT_CHUNKS = {
-    OPEN: (OPEN, SETTLE, CHECK),
-    SWITCH: (SWITCH, CHECK),
-    PRESS: (PRESS, CHECK),
     CLICK: (CLICK, CHECK),
     TYPE: (TYPE,),
 }
@@ -81,14 +75,14 @@ class Progress:
         return self._left[0] if self._left else ""
 
     def finish(self, step: str) -> None:
-        """A step is finished. Steps listed before it that never happened (a Compose press that
+        """A step is finished. Steps listed before it that never happened (a click that
         wasn't needed) are dropped: they count neither as done nor as still to come."""
         if step in self._left:
             del self._left[: self._left.index(step) + 1]
         self._done += WEIGHTS.get(step, 0.0)
 
     def expect(self, step: str) -> None:
-        """The check asked for a step (open, press, click) the list didn't have next: it is added,
+        """The check asked for a step (click) the list didn't have next: it is added,
         with the check that follows it."""
         chunks = _HINT_CHUNKS.get(step)
         if chunks is None or self.stage == step:

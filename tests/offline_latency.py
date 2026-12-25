@@ -118,7 +118,7 @@ RECORDS.clear()
 t = WritingTarget(51, 5151, "Mousepad", f"notes {M}", 0, 0, 1200, 800)
 r = asyncio.run(F.check_plan(f"draft {M}", __import__("gate_fakes").words(f"req {M}"), t, Plan(), "fast", "strong", Limits(), capture, fields_of))
 check("the check logs how long the boxes took", any("the boxes were listed in" in x for x in RECORDS))
-check("the check logs the screenshot's size and time", any("screenshot (4 KB) and buttons ready in" in x for x in RECORDS), [x for x in RECORDS if "screenshot" in x])
+check("the check logs the screenshot's size and time", any("screenshot (4 KB) ready in" in x for x in RECORDS), [x for x in RECORDS if "screenshot" in x])
 check("the check logs its total time and outcome", any("the check took" in x and "(go)" in x for x in RECORDS))
 check("none of the timing lines carries text from the draft, request, title or box", M not in "".join(RECORDS))
 

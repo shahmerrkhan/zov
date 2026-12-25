@@ -259,7 +259,6 @@ spin(0.3)
 check("it is not typed a second time", sm._typer.calls == [f"BG typed {MARK}"] and sm.background_count() == 0)
 check("focus goes back to the window the user was in", sm._typer.activated[-1] == OTHER.window_id, sm._typer.activated)
 check("the tray count is back to 0", counts[-1] == 0, counts[-3:])
-check("the background check never opened or pressed anything (no acting task)", sm._act_task is None and not any("acting: task" in x for x in LOG))
 check("the log never has the request or the draft", MARK not in "".join(LOG))
 check("the log has a code for what the bubble showed", any(x == "bubble: showed background_started" for x in LOG)
       and any(x == "bubble: showed background_ready" for x in LOG) and any(x == "bubble: showed typed" for x in LOG),

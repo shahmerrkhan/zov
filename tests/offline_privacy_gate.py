@@ -374,7 +374,7 @@ check("browser check: a clean title is asked through the door, sealed", run(bc("
 check("browser check: the title went as cleared text", "Start page" in last_prompt(p_b))
 
 # =================================================================================================
-# 3.6 Write: cleared prompts, the working window's check (N4, D2, D5), service notes, click-wait match
+# 3.6 Write: cleared prompts, the working window's check (N4, D2, D5), click-wait match
 from clicky.writing import fields as F, fill as FL
 from clicky.writing.target import WritingTarget
 from clicky.privacy import capture as PC, check as PK
@@ -392,8 +392,6 @@ check("Write prompt: an IBAN in box text is [hidden]; the rest of the box text s
 check("Write prompt: box text holding a list phrase is hidden whole", "Enter your password" not in pr)
 check("Write prompt: a card number in the user's own words is [hidden]", pr.count("[hidden]") >= 3)
 check("Write prompt: the whole prompt is gate text", isinstance(F._prompt("d", G.user_words("r"), NOTES_T, [box("Notes")], []), G.Prompt))
-check("service notes: a private title gives no note", F.service_note("Firefox", F.window_title("Sign in - My Bank")) is None)
-check("service notes: the note comes from the cleaned title", F.service_note("Firefox", F.window_title("Inbox (3) - you@example.com - Gmail")) is not None)
 pm = Rec('{"piece": 1}')
 pieces = [F.Step(G.model_reply("Hello", G._new_serial()), G.model_reply("subject", G._new_serial())),
           F.Step(G.model_reply("Body text", G._new_serial()), G.model_reply("message", G._new_serial()))]
@@ -516,19 +514,10 @@ why, took, c = spot(0.5, 2.5)
 check("S52 text box: a 0.5 s look then a 2.5 s answer → no click, cut 2 s after the look", why is not None and "in time" in why and 2.4 <= took < 3.0, (why, took))
 why, took, c = spot(-1, 0.0)
 check("close-up: no image may leave → no click, Gemini never asked", why is not None and c.calls == 0, why)
-SAFE_B = '{"kind": "button", "label": "New message", "safe": true}'
-def button(look_s, gem_s):
-    LOOK_S[0] = look_s; c = SlowClient(gem_s, SAFE_B); HB.sm._client = lambda: c
-    try: return run(CU.ask_in_time(HB.sm._closeup_look_at_button, (300, 300), GD.CLOSEUP_LIMIT_S))
-    except asyncio.TimeoutError: return "timed out"
-check("S52 button: a 3 s look then a 1 s answer → read", button(3.0, 1.0) == {"kind": "button", "label": "New message", "safe": True})
-check("S52 button: a 0.5 s look then a 2.5 s answer → timed out (no click)", button(0.5, 2.5) == "timed out")
-check("close-up: each question took its own fresh look", len(SHOTS) == 5, len(SHOTS))
+check("close-up: each question took its own fresh look", len(SHOTS) == 3, len(SHOTS))
 import inspect
-from clicky.acting import actor as AC
-check("both callers time the close-up with ask_in_time (no wait_for around the look)",
-      "ask_in_time(self._button_look" in inspect.getsource(AC.Actor.click_point) and "ask_in_time(closeup" in inspect.getsource(F.spot_check)
-      and "asyncio.wait_for" not in inspect.getsource(AC.Actor.click_point) and "asyncio.wait_for" not in inspect.getsource(F.spot_check))
+check("the close-up is timed with ask_in_time (no wait_for around the look)",
+      "ask_in_time(closeup" in inspect.getsource(F.spot_check) and "asyncio.wait_for" not in inspect.getsource(F.spot_check))
 ST.cleared_closeup, ST.enumerate_monitors, HB.sm._client, F.atspi = real_cc, real_mon, real_client, real_atspi
 
 # =================================================================================================
@@ -632,7 +621,6 @@ check(f"word scan index: same hits as trying every entry, on {len(samples_)} tex
 # router and Tavily client run, only google-genai's and Tavily's transports are recorded, so a call that
 # got around the door would show up here as a leak.
 asyncio.set_event_loop(HB.loop)  # the 3.7 checks ran their own loops
-from clicky.acting import options as O
 import transport_fakes as TF
 REQ_SAVED = hns["REQ"]
 real_seal_m, real_check_query = D.Door._seal, G.check_query  # later sections record at the door with these
@@ -673,11 +661,6 @@ target_is(PK.CLEAR, "", False); TR.calls.clear(); TR.path = "Write text-only"
 hns["write"](wgem(), boxes=planted_boxes)
 check("leak test: Write text-only (D5): requests went, none holds anything planted, no image", TR.calls and not leaked()
       and not any(c.images for c in TR.calls), leaked())
-# Write's window list (the places to open): a private window only as "private window"
-ctx = O.ActingContext([O.OpenOption("W1", O.WINDOW, "Firefox — x", "", "", WN.WindowInfo(66, 6666, "Firefox", PRIVATE_TITLE, 0, 0, 800, 600)),
-                       O.OpenOption("L1", O.LINK, "Gmail: write a new email")])
-wl = str(F._prompt(G.model_reply("d", G._new_serial()), G.user_words("r"), NOTES_T, [box("Notes")], [], [], ctx))
-check("leak test: Write window list: a private window shows only as 'app — private window'", "My Bank" not in wl and '"private window"' in wl and "Gmail" in wl, wl[-300:])
 # Vision typed (no screenshot may leave from this look: N2) and area select
 from clicky.llm.prefixes import ParsedPrompt
 real_cs, real_cr, real_cc = ST.cleared_screens, ST.cleared_region, ST.cleared_closeup

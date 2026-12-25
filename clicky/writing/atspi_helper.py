@@ -33,14 +33,6 @@ Commands (each prints one JSON line):
   focused <pid>  the editable field that has focus (after a click), described
                  like one entry of `fields` (its "id" is empty)
                  → {"ok": true, "field": {...}}
-  buttons <pid>  the buttons (links, menu items, tabs, …) showing in the app's active window,
-                 at most BUTTON_LIMIT, in reading order → {"ok": true, "buttons": [{"id", "role",
-                 "name", "description", "extra", "x", "y", "w", "h"}, ...]}; "extra" is other
-                 accessibility text (attributes), for Clicky's forbidden-word check only
-  press <pid> <id> <name>
-                 press that button (an id from `buttons`) through its accessibility action,
-                 only if it is still there, still has exactly that name and isn't a text box
-                 → {"ok": true}
   elements <pid> read only: the buttons, links, tabs, menu items, list rows and text boxes showing
                  in the app's active window, at most ELEMENT_LIMIT, in reading order
                  → {"ok": true, "window": "<title>", "frame": [x, y, w, h] or null,
@@ -69,9 +61,6 @@ WALK_LIMIT_S = 5.0  # the fallback walk only; the built-in search is much faster
 FIELD_LIMIT = 60  # at most this many fields are listed
 TEXT_HEAD, TEXT_TAIL = 1200, 800  # a long field's text: its start and its end (signatures sit at the end)
 FOCUS_WAIT_S = 1.0
-BUTTON_LIMIT = 60  # at most this many buttons are listed
-BUTTON_SCAN_LIMIT = 400  # objects looked at for them
-BUTTON_WALK_LIMIT_S = 2.0
 # Role names (get_role_name) of things that can be pressed.
 PRESSABLE_ROLES = {
     "push button", "toggle button", "split button", "button", "link", "menu item", "check menu item",
@@ -429,70 +418,6 @@ def kind_of(node, Atspi):
     return "other"
 
 
-def describe_button(node, Atspi, button_id):
-    try:
-        box = Atspi.Component.get_extents(node, Atspi.CoordType.SCREEN)
-        x, y, w, h = box.x, box.y, box.width, box.height
-    except Exception:  # noqa: BLE001
-        x = y = w = h = -1
-    return {
-        "id": button_id, "role": node.get_role_name(), "name": node.get_name() or "",
-        "description": node.get_description() or "", "extra": _extra_text(node),
-        "x": x, "y": y, "w": w, "h": h,
-    }
-
-
-def _pressables_under(window, Atspi):
-    """Objects under the window that could be pressed (showing), the app's search first, else a walk."""
-    found, started = [], time.monotonic()
-
-    def walk(node, depth):
-        if node is None or depth > 40 or len(found) >= BUTTON_SCAN_LIMIT:
-            return
-        if time.monotonic() - started > BUTTON_WALK_LIMIT_S:
-            return
-        states = node.get_state_set()
-        if not states.contains(Atspi.StateType.SHOWING) and depth > 0:
-            return
-        if depth > 0 and kind_of(node, Atspi) == "control":
-            found.append(node)
-        for i in range(min(node.get_child_count(), 200)):
-            walk(node.get_child_at_index(i), depth + 1)
-
-    walk(window, 0)
-    return found
-
-
-def list_buttons(pid):
-    Atspi = _atspi()
-    found, why = _active_window(pid)
-    if found is None:
-        return {"ok": False, "why": why}
-    window_index, window = found
-    try:
-        frame = Atspi.Component.get_extents(window, Atspi.CoordType.SCREEN)
-        bounds = (frame.x, frame.y, frame.x + frame.width, frame.y + frame.height)
-    except Exception:  # noqa: BLE001 - no frame: positions aren't filtered
-        bounds = None
-    buttons = []
-    for node in _pressables_under(window, Atspi):
-        states = node.get_state_set()
-        if not states.contains(Atspi.StateType.VISIBLE) or not states.contains(Atspi.StateType.SENSITIVE):
-            continue
-        path = _path(node, window)
-        if path is None:
-            continue
-        item = describe_button(node, Atspi, f"{window_index}:" + ".".join(str(i) for i in path))
-        if item["w"] <= 0 or item["h"] <= 0:
-            continue
-        if bounds is not None and not (bounds[0] <= item["x"] + item["w"] // 2 < bounds[2]
-                                       and bounds[1] <= item["y"] + item["h"] // 2 < bounds[3]):
-            continue  # scrolled out of the window
-        buttons.append(item)
-    buttons.sort(key=lambda b: (b["y"], b["x"]))
-    return {"ok": True, "buttons": buttons[:BUTTON_LIMIT]}
-
-
 def element_kind(node, Atspi):
     """"box" (a text box), "control" (a button, link, tab, menu item or list row) or None."""
     role = node.get_role_name() or ""
@@ -615,49 +540,6 @@ def list_elements(pid):
     return dict(collect_elements(window, window_index, Atspi), pid=pid)
 
 
-def _node_at_path(pid, node_id):
-    """The object with that id in the app's active window (any kind), or (None, why)."""
-    found, why = _active_window(pid)
-    if found is None:
-        return None, why
-    window_index, window = found
-    wanted_window, _, path = node_id.partition(":")
-    if wanted_window != str(window_index):
-        return None, "that window isn't the active one any more"
-    node = window
-    for part in [p for p in path.split(".") if p]:
-        node = node.get_child_at_index(int(part)) if node is not None else None
-    if node is None:
-        return None, "that button isn't there any more"
-    return node, ""
-
-
-def press(pid, node_id, expected_name, Atspi=None, node=None):
-    """Press one button, re-checked first: same name, showing, enabled, not a text box."""
-    Atspi = Atspi or _atspi()
-    if node is None:
-        node, why = _node_at_path(pid, node_id)
-        if node is None:
-            return {"ok": False, "why": why}
-    name = node.get_name() or ""
-    if not name or name != expected_name:
-        return {"ok": False, "why": "that button changed, so it wasn't pressed"}
-    states = node.get_state_set()
-    if not states.contains(Atspi.StateType.SHOWING) or not states.contains(Atspi.StateType.SENSITIVE):
-        return {"ok": False, "why": "that button can't be pressed right now"}
-    if states.contains(Atspi.StateType.EDITABLE):
-        return {"ok": False, "why": "that's a text box, not a button"}
-    names = _action_names(node, Atspi)
-    index = next((i for i, n in enumerate(names) if n in PRESS_ACTIONS), 0 if names else None)
-    if index is None:
-        return {"ok": False, "why": "that button has no action to press"}
-    try:
-        done = Atspi.Action.do_action(node, index)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "why": f"press refused ({exc.__class__.__name__})"}
-    return {"ok": bool(done), "why": "" if done else "press refused"}
-
-
 def spot(node, Atspi):
     """What a point shows: the deepest object there, or the first text box or control above it
     (a label inside a button counts as the button)."""
@@ -710,14 +592,8 @@ def main():
     if command == "fields":
         print(json.dumps(list_fields(pid)))
         return
-    if command == "buttons":
-        print(json.dumps(list_buttons(pid)))
-        return
     if command == "elements":
         print(json.dumps(list_elements(pid)))
-        return
-    if command == "press":
-        print(json.dumps(press(pid, sys.argv[3], sys.argv[4])))
         return
     if command == "at":
         print(json.dumps(what_is_at(pid, int(sys.argv[3]), int(sys.argv[4]))))

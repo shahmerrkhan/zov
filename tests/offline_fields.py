@@ -218,7 +218,7 @@ async def fake_atspi(cmd, pid, *args, text=""):
         return {"ok": ok, "why": "focus didn't move to that field"}
     if cmd == "focused":
         return {"ok": True, "field": fdict(FOCUSED["box"])} if FOCUSED["box"] is not None else {"ok": False}
-    if cmd == "at":  # what is at the click point: a text box (the refusals are in offline_acting_press)
+    if cmd == "at":  # what is at the click point: a text box (the refusals are in offline_closeup)
         return {"ok": True, "found": True, "kind": "text", "role": "entry", "name": "", "description": "", "extra": ""}
     return {"ok": False}
 async def fake_run(*cmd, stdin=None, timeout=5.0):

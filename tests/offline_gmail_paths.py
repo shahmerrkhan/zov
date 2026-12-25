@@ -1,15 +1,10 @@
-"""The Gmail-path fixes: a "type" into a box with a signature becomes "add at the start", the page
-and press waits follow the box list instead of a fixed pause, a link's tab is found in a browser
-window that isn't active, and every outcome leaves a log line with a code (never text).
+"""An email with a signature: a "type" into a box that holds one becomes "add at the start", and
+every outcome leaves a log line with a code (never text).
 Fakes only: fake windows, fake box lists, a fake typer. Nothing on the desktop is touched."""
 import asyncio, logging, os, sys, time
 sys.path.insert(0, sys.argv[1])
 os.environ["GEMINI_API_KEY"] = "fake"
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
-from clicky.acting import actor as A, windows as WN
-from clicky.acting.guard import ActTask, ExpectedWindow
-from clicky.acting.links import LINKS
-from clicky.acting.options import LINK, Button, OpenOption, needs_buttons
 from clicky.writing import fields as F, fill as FL, typer as TY
 from clicky.writing.target import WritingTarget
 
@@ -94,121 +89,9 @@ check("Esc: nothing typed, code esc", ty.calls == [] and out.stopped and out.cod
 out, ty = fill([F.Step("x", "message")], body_empty)
 check("no box chosen: code no_box", out.code == "no_box" and ty.calls == [])
 
-# ---------- 4. buttons with the first request on an inbox
-addr, search = box("0:1", "Address field", "mail.google.com"), box("0:2", "Search mail", "")
-check("inbox (address bar + empty search, no focus): the buttons are listed at once", needs_buttons([addr, search]))
-check("compose open (a multi-line empty box): no buttons", not needs_buttons([addr, search, body_empty]))
-check("a focused box: no buttons", not needs_buttons([addr, box("0:2", "Search mail", "", focused=True)]))
+check("no draft text in the log", not any(M in r for r in RECORDS))
 check("a timeout is logged in round numbers", F.describe_error(TimeoutError(), 1.98748) == "timed out after 2 s"
       and F.describe_error(TimeoutError(), 3.0) == "timed out after 3 s")
-
-# ---------- 5. the actor's waits
-A.POLL_S = 0.01
-WINS, ACTIVE, LISTS, OPENED = {}, [1], [], []
-WN.list_windows = lambda: list(WINS.values())
-WN.window_info = lambda wid: WINS.get(wid)
-WN.active_window_id = lambda: ACTIVE[0]
-async def activate(wid): ACTIVE[0] = wid; return True
-WN.activate = activate
-def script_fields(*lists):
-    seq = list(lists); calls = []
-    async def f(pid):
-        calls.append(time.monotonic()); return list(seq.pop(0) if len(seq) > 1 else seq[0])
-    f.calls = calls; return f
-def actor(limit_s=60.0):
-    task = ActTask(limit_s=limit_s); shown = []
-    return A.Actor(task, lambda: True, "", shown.append), task
-GX = WN.WindowInfo(55, 998, "Opera GX", "Compose Mail - Gmail", 0, 0, 1000, 800)
-compose = [addr, search, box("0:3", "To recipients", "", focused=True), box("0:4", "Subject", ""), body_empty]
-
-async def settle(window, fields_fn, settle_s=0.5):
-    A.list_fields, A.SETTLE_S = fields_fn, settle_s
-    a, task = actor(); t0 = time.monotonic(); await a._settle(window); return time.monotonic() - t0
-f = script_fields([addr], [addr], [addr], compose)
-dt = asyncio.run(settle(GX, f))
-check("a browser page with only its address bar listed is still loading: the wait goes on until the boxes are there",
-      len(f.calls) >= 5, len(f.calls))
-f = script_fields([addr])
-dt = asyncio.run(settle(GX, f, settle_s=0.15))
-check("a page that never lists more: the wait ends at its limit", 0.12 < dt < 0.5, f"{dt:.2f}")
-f = script_fields([addr, search], compose, compose)
-asyncio.run(settle(GX, f))
-check("a box list that is still changing isn't ready yet (two looks the same are needed)", len(f.calls) == 3, len(f.calls))
-NOTES = WN.WindowInfo(60, 700, "Mousepad", "notes", 0, 0, 1, 1)
-f = script_fields([box("0:1", "editor", "", multi=True)])
-dt = asyncio.run(settle(NOTES, f))
-check("a desktop app with one box is ready after two looks", len(f.calls) == 2 and dt < 0.2, (len(f.calls), dt))
-SIGN = WN.WindowInfo(56, 998, "Opera GX", "Sign in - Google Accounts", 0, 0, 1, 1)
-f = script_fields([box("0:1", "Email or phone", "")])
-dt = asyncio.run(settle(SIGN, f))
-check("a sign-in page isn't waited on for more boxes", len(f.calls) == 2 and dt < 0.2, (len(f.calls), dt))
-check("the wait's limits are constants", (A.OPEN_WAIT_S, A.BROWSER_MIN_BOXES, A.PRESS_WAIT_S) == (15.0, 2, 3.0))
-
-async def press(fields_fn, press_wait=0.4):
-    A.list_fields, A.PRESS_MIN_S, A.PRESS_WAIT_S = fields_fn, 0.0, press_wait
-    pressed = []
-    async def fake_press(pid, button): pressed.append(button.name); return True, ""
-    A.press_button = fake_press
-    a, task = actor(); task.expected = ExpectedWindow(55, 998, "Opera GX", ()); WINS.clear(); WINS[55] = GX
-    t0 = time.monotonic()
-    why = await a.press(GX.as_target(), Button("0:9", "push button", "Compose"), True, "opens the compose box")
-    return why, pressed, time.monotonic() - t0, a
-inbox = [addr, search]
-f = script_fields(inbox, inbox, inbox, compose)
-why, pressed, dt, a = asyncio.run(press(f))
-check("after a press Clicky waits until the box list changes, then carries on", why is None and pressed == ["Compose"] and dt < 0.3, f"{dt:.2f}")
-f = script_fields(inbox)
-RECORDS.clear()
-why, pressed, dt, a = asyncio.run(press(f, press_wait=0.15))
-check("a press that changes nothing: the wait ends at its limit, and the log says so",
-      why is None and 0.12 < dt < 0.5 and any("was the same" in r for r in RECORDS), f"{dt:.2f}")
-why, pressed, dt, a = asyncio.run(press(script_fields(inbox)) if False else press(script_fields(inbox), 0.05))
-async def refused():
-    A.list_fields = script_fields(inbox); pressed = []
-    async def fake_press(pid, button): pressed.append(button.name); return True, ""
-    A.press_button = fake_press
-    a, task = actor(); task.expected = ExpectedWindow(55, 998, "Opera GX", ())
-    out = []
-    for name, safe in (("Send", True), ("Compose", False), ("Compose", "true"), ("", True), ("Delete forever", True)):
-        out.append(await a.press(GX.as_target(), Button("0:9", "push button", name), safe, "opens a box"))
-    return out, pressed, a.last_code
-out, pressed, code = asyncio.run(refused())
-check("Send, an unsafe verdict, a non-boolean verdict, a nameless button and Delete are all refused, nothing pressed",
-      all(o is not None for o in out) and pressed == [] and code == "button_refused", (out, pressed))
-
-# ---------- 6. the link's tab in a browser window that isn't active
-GMAIL = next(l for l in LINKS if l.key == "gmail_compose")
-async def open_link(after, active=1, wait_s=0.3, settle=compose):
-    A.OPEN_WAIT_S, A.SETTLE_S = wait_s, 0.2
-    A.list_fields = script_fields(settle)
-    WINS.clear()
-    WINS[1] = WN.WindowInfo(1, 500, "Xfce4-terminal", "Terminal", 0, 0, 1, 1)
-    WINS[55] = WN.WindowInfo(55, 998, "Opera GX", "Instagram", 0, 0, 1, 1)
-    ACTIVE[0] = active
-    def fake_open(link, command): OPENED.append(link.key); after()
-    A.open_link = fake_open
-    a, task = actor()
-    task.expected = ExpectedWindow(1, 500, "Xfce4-terminal", ())
-    target, why = await a.open(OpenOption("L1", LINK, GMAIL.label, "email", "gmail", GMAIL))
-    return target, why, a, task
-def retitle(title, cls="Opera GX"):
-    def go(): WINS[55] = WN.WindowInfo(55, 998, cls, title, 0, 0, 1, 1)
-    return go
-target, why, a, task = asyncio.run(open_link(retitle("Compose Mail - someone - Gmail")))
-check("the new tab is found in an Opera GX window that wasn't the active one, and Clicky switches to it",
-      target is not None and target.window_id == 55 and ACTIVE[0] == 55 and a.last_code == "", why)
-check("the window Clicky works in next is that page (its title must keep the word)", task.expected.window_id == 55 and "gmail" in task.expected.markers)
-RECORDS.clear()
-target, why, a, task = asyncio.run(open_link(lambda: None))
-check("no page window: 'didn't open in time', code no_window_in_time", target is None and "didn't open in time" in why and a.last_code == "no_window_in_time")
-check("the log says what was seen instead, as counts", any("no page window within" in r and "0 window(s) new or retitled" in r for r in RECORDS), RECORDS[-2:])
-target, why, a, task = asyncio.run(open_link(retitle(f"Some other page {M}")))
-check("a retitled window without the page's words isn't taken", target is None)
-check("no window title ever reaches the log", not any(M in r for r in RECORDS))
-target, why, a, task = asyncio.run(open_link(retitle("Compose Mail - Gmail", cls="Thunar")))
-check("a window that isn't a browser isn't taken, whatever its title", target is None)
-target, why, a, task = asyncio.run(open_link(retitle("Sign in - Google Accounts")))
-check("a sign-in page in the browser is taken (the user is then asked to sign in)", target is not None and target.window_id == 55)
 
 print(f"\n{sum(PASS)}/{len(PASS)} passed")
 sys.exit(0 if all(PASS) else 1)

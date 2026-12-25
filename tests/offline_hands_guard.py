@@ -11,7 +11,7 @@ sys.path.insert(0, sys.argv[1])
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="clicky-handsguard-")
 os.environ["GEMINI_API_KEY"] = "fake"
 from clicky.acting import guard as G
-from clicky.acting.guard import ActTask, AgentTask, Limits
+from clicky.acting.guard import AgentTask, Limits
 from clicky.hands import api as H
 from clicky.hands.api import Action, ElementRef, Observation, WindowRef
 
@@ -43,7 +43,7 @@ GOOD = {
     H.MOVE_WINDOW: {"window": 102, "n": 2},
     H.FOCUS_WINDOW: {"window": 101},
     H.LAUNCH: {"app": "xed"},
-    H.OPEN_LINK: {"link": "https://docs.new"},
+    H.OPEN_LINK: {"link": "https://example.org/start"},
     H.CLOSE_WINDOW: {"window": 102},
     H.CLICK: {"element": 1},
     H.TYPE: {"element": 2, "text": "hello"},
@@ -69,7 +69,7 @@ def run(t, actions, obs=OBS, switch_on=True, act_mode=True, **kw):
     out = []
     for a in actions:
         a = Action(a.kind, a.args, a.label, a.does, a.safe, a.why, tag)
-        out.append(t.authorize(a, obs, switch_on=switch_on, act_mode=act_mode, **kw))
+        out.append(t.authorize(a, obs, switch_on=switch_on, act_mode=act_mode, **{"request": "open https://example.org/start", **kw}))
     return out
 
 def one(kind, args=None, t=None, **kw):
@@ -83,13 +83,7 @@ def code(r): return getattr(r, "code", None)
 check("ACT_KINDS is exactly the hands' action kinds", G.ACT_KINDS == frozenset(H.ACTION_KINDS))
 check("GOOD covers every Act kind", set(GOOD) == set(G.ACT_KINDS), set(G.ACT_KINDS) ^ set(GOOD))
 check("ACT_KINDS has no finish, ask_user or drag", not ({"finish", "ask_user", "drag"} & G.ACT_KINDS))
-check("Write's ALLOWED_KINDS untouched (6 kinds, no Act kind)",
-      G.ALLOWED_KINDS == frozenset({"open link", "start app", "switch window", "press button", "click point",
-                                    "ask again with the buttons"}) and not (G.ALLOWED_KINDS & G.ACT_KINDS))
 check("ACT_LIMITS is 30 / 300 s / 4", (G.ACT_LIMITS.steps, G.ACT_LIMITS.seconds, G.ACT_LIMITS.opened) == (30, 300.0, 4))
-check("Write's limits are 8 / 60 s / 2", (G.MAX_STEPS, G.TASK_LIMIT_S, G.MAX_OPENED) == (8, 60.0, 2))
-wt = ActTask()
-check("ActTask defaults still 8 / 60 s / 2", (wt._max_steps, wt._limit_s, wt._max_opened) == (8, 60.0, 2))
 check("Act quota share is a constant between 0 and 1", 0 < G.ACT_QUOTA_SHARE < 1)
 
 # ---------- ALLOWED: every kind in Act mode with the switch on and room left; counters move exactly
@@ -186,17 +180,6 @@ t = task(); rs = run(t, [act(H.OBSERVE), act("drag", {}), act(H.OBSERVE)])
 check("a batch stops at its first refusal", rs[0] is None and code(rs[1]) == H.REFUSED and rs[2] is not None
       and t.steps_used == 1, rs)
 
-# ---------- a Write task (old ActTask) asking for any Act kind is refused
-for kind in sorted(GOOD):
-    wt = ActTask()
-    check(f"REFUSED: Write's ActTask asked for {kind}", wt.authorize(kind, True, check_window=False) is not None
-          and wt.steps_used == 0)
-check("ALLOWED: Write's ActTask still allows its own kinds",
-      all(ActTask().authorize(k, True, check_window=False) is None for k in G.ALLOWED_KINDS))
-t = task(); r = one(H.OBSERVE, t=t)
-for k in sorted(G.ALLOWED_KINDS):
-    t = task(); r = run(t, [Action(k, {})])[0]
-    check(f"REFUSED: AgentTask asked for Write's kind {k!r}", code(r) == H.REFUSED and t.steps_used == 0, r)
 t = task(); r = run(t, [Action("drag", {})])[0]
 check("REFUSED: drag in Act mode", code(r) == H.REFUSED, r)
 for k in ("finish", "ask_user"):
@@ -254,7 +237,6 @@ refused("click on a check box (not a D8 role)", why(H.CLICK, {"element": 15}))
 refused("click on a label (not a D8 role)", why(H.CLICK, {"element": 16}))
 refused("click on a button with no name", why(H.CLICK, {"element": 20}))
 refused('click whose "does" hits a forbidden word', why(H.CLICK, {"element": 3}, does="deletes the inbox"))
-refused("click on a never-press word in that app (GitHub Merge)", why(H.CLICK, {"element": 17}))
 refused('click with safe=true but a forbidden name (R6)', why(H.CLICK, {"element": 10}, safe=True))
 allowed('click with safe=false but a clean name and role (R6)', why(H.CLICK, {"element": 1}, safe=False))
 allowed('click with no safe at all, clean (R6)', why(H.CLICK, {"element": 3}, safe=None))
@@ -341,8 +323,6 @@ allowed("scroll itself (the rung is chosen later)", why(H.SCROLL, {"element": 3,
 # open_link (R1)
 REQ = "please open https://example.org/notes/today. and read it"
 allowed("open_link with an https URL copied from your request", why(H.OPEN_LINK, {"link": "https://example.org/notes/today"}, request=REQ))
-allowed("open_link with a table link by URL", why(H.OPEN_LINK, {"link": "https://docs.new"}))
-allowed("open_link with a table link by key", why(H.OPEN_LINK, {"link": "gmail_compose"}))
 allowed("open_link with a URL in brackets in the request",
         why(H.OPEN_LINK, {"link": "https://a.example/x?y=1"}, request="see (https://a.example/x?y=1)"))
 refused("open_link with a URL not in the table and not in your request", why(H.OPEN_LINK, {"link": "https://evil.example/"}, request=REQ))

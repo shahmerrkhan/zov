@@ -31,7 +31,7 @@ r = FL.read_reply(reply(replies=good), [box], [])
 check("the buttons come inside the where-to-type reply Clicky already gets", r.replies == Q(good) and r.status == FL.GO)
 r = FL.read_reply(reply(replies=[{"label": "Send", "means": "click send"}]), [box], [])
 check("bad buttons never spoil the plan itself", r is not None and r.status == FL.GO and r.replies == [] and len(r.steps) == 1)
-check("a button can never be a step: the plan has nothing to press or click", r.press is None and r.click is None and r.open_option is None)
+check("a button can never be a step: the plan has nothing to press or click", not any(hasattr(r, x) for x in ("press", "click", "open_option")))
 check("the prompt asks for the buttons, with the fixed meanings, and says they never press anything on the page",
       '"replies"' in FL.PLAN_SYSTEM_PROMPT and all(f'"{m}"' in FL.PLAN_SYSTEM_PROMPT for m in FL.REPLY_MEANS) and "never presses anything on the page" in FL.PLAN_SYSTEM_PROMPT)
 

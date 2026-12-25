@@ -1,5 +1,5 @@
 """Offline tests for the follow-up fixes: named timeout logs, the race's stray request,
-fast-first Write drafts, and the one-time re-ask with the buttons listed. Fakes only, no network."""
+and fast-first Write drafts. Fakes only, no network."""
 import asyncio, logging, os, sys, time
 sys.path.insert(0, sys.argv[1])
 os.environ["XDG_STATE_HOME"] = sys.argv[2]
@@ -167,98 +167,7 @@ async def draft_order():
     check("vision (no fast_tries): fast then strong", order == ["fast", "strong"])
 
 
-# ---------- 4. the check itself: an unlisted button → NEED_BUTTONS; the re-ask lists the buttons
-async def reask_check():
-    from clicky.acting.options import LINK, ActingContext, Button, OpenOption
-    from clicky.acting.links import LINKS
-    from clicky.screen.capture import CapturedScreen
-    from clicky.screen.monitors import MonitorInfo
-    from clicky.writing.target import WritingTarget
-    import dataclasses
-
-    mon_fields = {f.name for f in dataclasses.fields(MonitorInfo)}
-    mon = MonitorInfo(**{k: v for k, v in dict(index=1, x=0, y=0, width=1920, height=1080, is_primary=True, name="m").items() if k in mon_fields})
-    screen = CapturedScreen(monitor=mon, image_data=b"jpeg", width_pixels=1600, height_pixels=900, is_primary_focus=True)
-    async def capture(): return [screen]
-    def fld(id, name, text, y):
-        return F.Field(id, "entry", name, "", False, False, 300, y, 700, 40, True, text, len(text))
-    BOXES = [fld("0:1", "Address field", "mail.google.com", 40), fld("0:2", "Search mail", "", 100)]
-    async def fields_of(pid): return list(BOXES)
-    COMPOSE = Button("0:9", "push button", "Compose", "", "", 20, 160, 140, 55)
-    SENDB = Button("0:8", "push button", "Send", "", "", 20, 260, 140, 55)
-    listed = []
-    async def buttons_of(pid): listed.append(pid); return [COMPOSE, SENDB]
-    opts = [OpenOption(f"L{i}", LINK, l.label, l.purpose, l.service, l) for i, l in enumerate(LINKS, 1)]
-    acting = ActingContext(opts, buttons_of=buttons_of)
-    target = WritingTarget(44, 998, "Opera", "Inbox - Gmail", 0, 0, 1920, 1080)
-
-    class Client:
-        CHECKS_SEAL = True  # B3R R2: stands in for a provider that checks the door's seal
-        def __init__(self, replies): self.replies, self.prompts = list(replies), []
-        async def generate_text(self, request, system_prompt, model, thinking_level="low", max_output_tokens=0):
-            self.prompts.append(request.user_prompt)
-            return self.replies.pop(0) if self.replies else '{"status": "unsure", "steps": []}'
-
-    async def run(client, **kw):
-        return await F.check_plan("draft", __import__("gate_fakes").words("write an email to sam@example.com"), target, client, "fast-m", "strong-m",
-                                  Limits(), capture, fields_of, fast_timeout_s=0.5, strong_timeout_s=0.5,
-                                  retry_timeout_s=0.3, second_request_s=0.3, acting=acting, **kw)
-
-    # An inbox (only one-line boxes, none focused): the buttons go with the first request, so "Compose"
-    # is pressed without a second round.
-    c = Client(['{"status": "focus", "press": 1, "safe": true, "does": "opens compose", "why": "x"}'])
-    r = await run(c)
-    check("inbox: the buttons are listed with the first request, and the answer is a normal 'focus'",
-          listed == [998] and r.status == F.FOCUS and r.press == COMPOSE and len(c.prompts) == 1, (listed, r.status))
-    listed.clear()
-    # First check with an empty multi-line box: no buttons are listed; Gemini asks to press button 1 anyway.
-    BOXES.append(F.Field("0:3", "text", "Notes", "", True, False, 300, 300, 700, 300, True, "", 0))
-    c = Client(['{"status": "focus", "press": 1, "safe": true, "does": "opens compose", "why": "x"}'])
-    LOGS.lines.clear()
-    r = await run(c)
-    check("unlisted button → NEED_BUTTONS from the first answer (no second request, no other model)",
-          r.status == F.NEED_BUTTONS and len(c.prompts) == 1 and r.press is None, (r.status, len(c.prompts)))
-    check("the normal check lists no buttons (stays as small as before)", listed == [] and "buttons in this window" not in c.prompts[0])
-    check("the log names it", any("press a button that wasn't listed" in l for l in LOGS.lines), LOGS.lines)
-    c = Client(['{"status": "focus", "press": {"point": [44, 46], "screen": 1}, "safe": true}'])
-    r = await run(c)
-    check("a 'focus' with a point instead of a button number → NEED_BUTTONS", r.status == F.NEED_BUTTONS)
-
-    # The re-ask: the buttons are listed whatever the boxes are, and the answer picks one.
-    listed.clear()
-    c = Client(['{"status": "focus", "press": 1, "safe": true, "does": "opens the compose window", "why": "x"}'])
-    r = await run(c, with_buttons=True)
-    check("re-ask: the buttons are listed in the prompt", listed == [998] and '"Compose"' in c.prompts[0]
-          and "buttons in this window" in c.prompts[0], c.prompts[0][-400:])
-    check("re-ask: a listed button comes back as a normal 'focus' answer",
-          r.status == F.FOCUS and r.press == COMPOSE and r.safe is True and r.buttons == [COMPOSE, SENDB])
-    c = Client(['{"status": "focus", "press": 7, "safe": true}'])
-    r = await run(c, with_buttons=True)
-    check("re-ask: a number outside the list → NEED_BUTTONS again (the caller then uses the click wait)", r.status == F.NEED_BUTTONS)
-    check("click_wait_result: one piece, the click wait (not 'too slow')",
-          (lambda w: w.status == F.UNSURE and len(w.steps) == 1 and w.steps[0].text == "draft" and not w.no_plan)(F.click_wait_result(r, "draft")))
-
-    # No buttons can be listed: Gemini isn't asked at all.
-    async def none_of(pid): return []
-    acting.buttons_of = none_of
-    c = Client(['{"status": "focus", "press": 1, "safe": true}'])
-    r = await run(c, with_buttons=True)
-    check("re-ask with no buttons readable: Gemini is told so, and a button number still can't be used",
-          r.status == F.NEED_BUTTONS and len(c.prompts) == 1 and "none could be read" in c.prompts[0])
-    c = Client(['{"status": "focus", "point": [100, 200], "screen": 1, "label": "Compose", "safe": true, "does": "opens compose"}'])
-    r = await run(c, with_buttons=True)
-    check("re-ask with no buttons readable: it may point at a button it sees (the actor checks the spot before any click)",
-          r.status == F.FOCUS and r.press is None and r.click is not None and r.click.label == "Compose" and r.safe is True, r.status)
-    acting.buttons_of = buttons_of
-
-    # Without the acting switch, a 'focus' answer stays unreadable, as before.
-    c = Client(['{"status": "focus", "press": 1, "safe": true}'] * 4)
-    r = await F.check_plan("draft", __import__("gate_fakes").words("req"), target, c, "fast-m", "strong-m", Limits(), capture, fields_of,
-                           fast_timeout_s=0.3, strong_timeout_s=0.3, retry_timeout_s=0.2, second_request_s=0.2)
-    check("acting off: 'focus' is unreadable, never NEED_BUTTONS", r.status == F.UNSURE and r.no_plan, r.status)
-
-
-SECTIONS = [named_logs, stray_request, draft_order, reask_check]
+SECTIONS = [named_logs, stray_request, draft_order]
 
 
 async def main():

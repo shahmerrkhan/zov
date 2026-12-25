@@ -13,33 +13,31 @@ def check1(name, cond, extra=""):
 # ====================== Part 1
 check1("there is a fixed step list for email, chat, form and comment, and a general one",
        set(P.PLANS) == {"email", "chat", "form", "comment", "general"} and all(p[0] == "draft" and p[-1] == "type" for p in P.PLANS.values()))
-check1("the weights come from the logged timings (draft 2-7 s, check 2.5-8.5 s, open ~3 s, settle ~2.5 s, typing < 1 s)",
-       2 <= P.WEIGHTS["draft"] <= 7 and 2.5 <= P.WEIGHTS["check"] <= 8.5 and P.WEIGHTS["open"] == 3.0 and P.WEIGHTS["settle"] == 2.5 and P.WEIGHTS["type"] <= 1.0)
+check1("the weights come from the logged timings (draft 2-7 s, check 2.5-8.5 s, typing < 1 s)",
+       2 <= P.WEIGHTS["draft"] <= 7 and 2.5 <= P.WEIGHTS["check"] <= 8.5 and P.WEIGHTS["type"] <= 1.0)
 p = P.Progress("chat")
 seen = [p.percent()]
 for step in ("draft", "check", "type"): p.finish(step); seen.append(p.percent())
 check1("a chat message: 0% at the start, growing with each finished step, 100% when typed", seen == [0, 43, 90, 100], seen)
-p = P.Progress("email"); p.finish("draft"); a = p.percent(); p.finish("check"); b = p.percent()
-check1("an email after the draft and the first check is still under 60% (Compose is still to press)", a == 25 and b == 53, (a, b))
-p.finish("press"); c = p.percent(); p.finish("check"); d = p.percent()
-check1("after the press it is past 60%", c == 67 and d == 94, (c, d))
-p = P.Progress("email"); p.finish("draft"); p.finish("check"); p.finish("type")
-check1("an email that needed no press: the unused steps are dropped, 100% when typed", p.percent() == 100 and p.left == [])
-p = P.Progress("general"); p.finish("draft"); p.finish("check"); before = p.percent(); p.expect("open")
-check1("the check asks to open a page: the open, the settling and another check are added, so the percent drops",
-       p.left == ["open", "settle", "check", "type"] and p.percent() < before and p.stage == "open", (p.left, before, p.percent()))
+p = P.Progress("email"); p.finish("draft"); p.set_left(["click", "type"]); a = p.percent(); p.finish("check"); b = p.percent()
+check1("a click still to come keeps the percent low until the check after it", a == 33 and b == 90, (a, b))
+p = P.Progress("email"); p.finish("draft"); p.finish("check"); p.expect("click"); p.finish("type")
+check1("an email whose click wasn't needed: the unused steps are dropped, 100% when typed", p.percent() == 100 and p.left == [])
+p = P.Progress("general"); p.finish("draft"); p.finish("check"); before = p.percent(); p.expect("click")
+check1("the user has to click the box: the click and another check are added, so the percent drops",
+       p.left == ["click", "check", "type"] and p.percent() < before and p.stage == "click", (p.left, before, p.percent()))
 p = P.Progress("mystery kind")
 check1("an unknown kind of task gets the general list", p.kind == "general" and p.left == ["draft", "check", "type"])
 
-p = P.Progress("general"); p.finish("draft"); p.finish("check"); p.set_left(["open", "press", "type"])
+p = P.Progress("general"); p.finish("draft"); p.finish("check"); p.set_left(["click", "type"])
 check1("a steps_left hint replaces the steps still to come (each action followed by a check)",
-       p.left == ["open", "settle", "check", "press", "check", "type"], p.left)
-p.set_left(["press"])
-check1("a hint without 'type' still ends with the typing", p.left == ["press", "check", "type"])
-for bad in (["open", "send"], ["delete"], "open", [1, 2], ["open"] * 7, None, {"open": 1}, ["OPEN"], [["open"]]):
+       p.left == ["click", "check", "type"], p.left)
+p.set_left(["click"])
+check1("a hint without 'type' still ends with the typing", p.left == ["click", "check", "type"])
+for bad in (["click", "send"], ["open"], ["press"], ["switch"], ["delete"], "click", [1, 2], ["click"] * 7, None, {"click": 1}, ["CLICK"], [["click"]]):
     q = P.Progress("general"); q.finish("draft"); q.set_left(bad)
     check1(f"a hint that isn't only the fixed names, at most 6, is ignored as a whole: {str(bad)[:40]}", q.left == ["check", "type"] and P.valid_hints(bad) is None)
-check1("the only names a hint may hold are open, switch, press, click and type", P.HINT_STEPS == ("open", "switch", "press", "click", "type") and P.MAX_HINTS == 6)
+check1("the only names a hint may hold are click and type", P.HINT_STEPS == ("click", "type") and P.MAX_HINTS == 6)
 check1("nothing in the progress module can act (it imports no acting, typing or Gemini code)",
        not any(w in open(P.__file__).read() for w in ("import asyncio", "from .acting", "from .writing", "from .llm", "subprocess", "xdotool")))
 
@@ -72,18 +70,18 @@ r = FL.read_reply(reply(steps_left=["type"]), [box], [])
 check1("the check's reply may carry a steps_left hint", r is not None and r.status == FL.GO and r.steps_left == ["type"])
 r = FL.read_reply(reply(), [box], [])
 check1("a reply without the hint works as before", r is not None and r.status == FL.GO and r.steps_left is None)
-for bad in (["open", "send"], "type", ["type"] * 7, [{"open": "http://x"}], ["delete everything"]):
+for bad in (["open", "type"], ["press"], "type", ["type"] * 7, [{"open": "http://x"}], ["delete everything"]):
     r = FL.read_reply(reply(steps_left=bad), [box], [])
     check1(f"a bad hint is dropped and the plan itself still stands: {str(bad)[:36]}", r is not None and r.status == FL.GO and r.steps_left is None and len(r.steps) == 1)
-r = FL.read_reply(reply(steps_left=["open", "press", "click", "type"]), [box], [])
+r = FL.read_reply(reply(steps_left=["click", "type"]), [box], [])
 check1("a hint can never cause an action: the plan stays a plain 'go' with nothing to open, press or click",
-       r.status == FL.GO and r.open_option is None and r.press is None and r.click is None and r.steps_left == ["open", "press", "click", "type"])
-r = FL.read_reply(json.dumps(dict(status="open", open="L1", steps_left=["open", "type"])), [box], [])
-check1("without the acting switch an 'open' answer is still unreadable, hint or not", r is None)
+       r.status == FL.GO and not any(hasattr(r, x) for x in ("open_option", "press", "click")) and r.steps_left == ["click", "type"])
+r = FL.read_reply(json.dumps(dict(status="open", open="L1", steps_left=["click", "type"])), [box], [])
+check1("an 'open' answer is unreadable, hint or not", r is None)
 check1("the prompt asks for the hint with the fixed names only, and says Clicky never acts on it",
        '"steps_left"' in FL.PLAN_SYSTEM_PROMPT and "never acts on it" in FL.PLAN_SYSTEM_PROMPT and all(f'"{n}"' in FL.PLAN_SYSTEM_PROMPT for n in P.HINT_STEPS))
-r = FL.read_reply(reply(steps_left=["press", "type"]), [box], []); r.decided_by = "fast"
-check1("the log line for a plan shows the hint (fixed names only)", "steps left: press type" in FL.plan_summary(r), FL.plan_summary(r))
+r = FL.read_reply(reply(steps_left=["click", "type"]), [box], []); r.decided_by = "fast"
+check1("the log line for a plan shows the hint (fixed names only)", "steps left: click type" in FL.plan_summary(r), FL.plan_summary(r))
 
 if "--part1" in sys.argv:
     print(f"\n{sum(PASS1)}/{len(PASS1)} passed"); sys.exit(0 if all(PASS1) else 1)

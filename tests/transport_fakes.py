@@ -178,11 +178,11 @@ def replies(stream_text: str, plan_text: str):
     from clicky.llm import length as LEN, memory as MEM, search_query as SQ, spoken as SPK
     from clicky.writing import browsers as BR, fields as F, my_name as MN
 
-    table = [  # BUTTON before CLOSEUP: they share their first sentence
+    table = [
         (F.PLAN_SYSTEM_PROMPT, plan_text), (F.MATCH_SYSTEM_PROMPT, '{"piece": 1}'),
         (MN.NAME_SYSTEM_PROMPT, '{"kind": "name", "name": "Sam"}'), (SPK.SUMMARY_SYSTEM_PROMPT, "A short summary."),
         (MEM.SUMMARY_SYSTEM_PROMPT, "The user asked about lunch."), (SQ.SEARCH_QUERY_SYSTEM_PROMPT, '"lunch places".'),
-        (CU.BUTTON_PROMPT, '{"kind": "button", "label": "New message", "safe": true}'), (CU.CLOSEUP_PROMPT, '{"text_box": true}'),
+        (CU.CLOSEUP_PROMPT, '{"text_box": true}'),
         (BR.SYSTEM_PROMPT, '{"browser": false}'), (LEN.JUDGE_SYSTEM_PROMPT, "1: instruction"),
     ]
     starts = [(start.split("{")[0], answer) for start, answer in table]

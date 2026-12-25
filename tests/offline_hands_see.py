@@ -276,7 +276,6 @@ check("drift: CONTROL_ROLES the same", HP.CONTROL_ROLES == D.CONTROL_ROLES, HP.C
 check("drift: BOX_ROLES the same", HP.BOX_ROLES == D.BOX_ROLES)
 check("drift: control roles are buttons, links, tabs, menu items, list rows only (D8)",
       all(any(w in r for w in ("button", "link", "tab", "menu", "item", "row")) for r in D.CONTROL_ROLES))
-check("drift: Write's buttons cap unchanged", HP.BUTTON_LIMIT == 60)
 
 # ====================================================================== desktop.clean_elements / number
 good = {"id": "0:1", "role": "push button", "name": "OK", "kind": "control", "focused": False, "x": 1, "y": 2, "w": 3, "h": 4}

@@ -10,10 +10,8 @@
      junk, a timeout, an error, a daily limit) is "not a browser", isn't kept, and the class
      isn't asked about again for RETRY_AFTER_S.
 
-The answer only says browser or not. It never allows a click, a key or a step: the acting
-guard's checks run exactly as before, whatever it says.
-Used by the where-to-type check (a web page's boxes are never the easy case, fields.py) and
-by the wait for a page Clicky opened (acting/actor.py).
+The answer only says browser or not. It never allows a click, a key or a step.
+Used by the where-to-type check (a web page's boxes are never the easy case, fields.py).
 """
 
 from __future__ import annotations

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import json
 import logging
 import os
 import re
@@ -86,26 +85,15 @@ from .transcription.listener import PART_MISSING, AutoStop, VoiceListener
 from .transcription.whisper import WhisperTranscriber
 from .tts.piper import PiperSpeaker, SpokenAnswer, play_error_sound
 from .writing.target import WritingTarget, active_window_target, refresh_target
-from .writing.esc_guard import DEADLINE_MARGIN_S, SPEECH_MARGIN_S, EscGrab, speaking_time_s, typing_deadline_s
+from .writing.esc_guard import SPEECH_MARGIN_S, EscGrab, speaking_time_s, typing_deadline_s
 from .acting import windows
-from .acting.actor import Actor, blocked_reason
-from .acting.apps import app_options
-from .acting.buttons import list_buttons
-from .acting.closeup import CLOSEUP_H, CLOSEUP_W, look_at_button, spot_is_text_box
-from .acting.guard import ASK_WITH_BUTTONS, TASK_LIMIT_S, ActTask, ExpectedWindow, window_problem
-from .acting.links import LINKS, service_of_title
-from .acting.services import CHAT, CODE, EMAIL, service_for
-from .acting.options import LINK, WINDOW, ActingContext, OpenOption, cheapest
+from .acting.closeup import CLOSEUP_H, CLOSEUP_W, spot_is_text_box
 from .writing.browsers import BrowserCheck, listed
 from .writing.typer import DraftTyper, TypedDraft, TypeResult, explanation, set_clipboard_text
 from .writing.fields import (
-    BLOCKED,
     FAILED,
     FAILED_TEXT,
-    FOCUS,
     GO,
-    NEED_BUTTONS,
-    OPEN,
     TOO_SLOW_TEXT,
     STOP,
     UNSURE,
@@ -115,7 +103,6 @@ from .writing.fields import (
     Place,
     Step,
     check_plan,
-    click_wait_result,
     focus_when_asked,
     focused_field,
     still_typed,
@@ -172,7 +159,6 @@ EARLY_WATCH_MS = 400  # how often the early check looks whether the input bar is
 CHECKING_LINE = "checking the screen…"  # the bubble while a typed Vision question's privacy check runs
 PLACE_SHOT_QUALITY = 75
 HIDE_FOR_LOOK_S = 0.15  # after hiding Clicky's windows for a look: the compositor drops them in this time
-SENDING_KINDS = (EMAIL, CHAT, CODE)  # apps where typed text still has to be sent by the user
 WRITING_FAST_TRIES = 2  # Write drafts without the strong button: fast, fast, then strong
 # A Write request with one of these runs as a background task (tasks.py): Clicky says it will
 # come back, the input bar stays free, and the finished draft is typed once the user pauses.
@@ -308,7 +294,6 @@ class CompanionStateMachine(QObject):
     """
 
     EARLY_CHECK_ON = True  # tests switch the early privacy check off
-    act_on = False  # Zov opens no apps, switches no windows and presses no buttons on the desktop. No setting turns it on.
 
     state_changed = pyqtSignal(CompanionState)
     background_changed = pyqtSignal(int)  # how many background tasks are running (for the tray)
@@ -370,9 +355,6 @@ class CompanionStateMachine(QObject):
         # A checked draft: what went into which box, by window id (a follow-up there is checked again).
         self._last_fill: tuple[int, list[Earlier]] | None = None
         self._check_task: asyncio.Task | None = None  # the where-to-type check (Esc stops it)
-        # Acting (opening apps, switching windows, pressing buttons for a Write draft): one task at a time.
-        self._act_task: ActTask | None = None
-        self._act_grab: EscGrab | None = None  # Esc, held from the first action until typing ends
         self._waiting: _Waiting | None = None  # the click wait or the name question
         self._wait_voice_task: asyncio.Task | None = None  # a spoken reply while waiting
         self._pending_question: tuple[str, bool] | None = None  # (text, spoken): runs once the draft is done
@@ -472,9 +454,9 @@ class CompanionStateMachine(QObject):
         """The web hands' "may I?" in the bubble. True only when the user clicks `yes` with the mouse.
 
         Nothing typed, spoken or sent by a program answers it. Esc, ×, a new question, 60 s, or the asker
-        giving up (the page changed: it cancels this) all mean no. While the bubble is in use, or a
-        desktop acting task runs (it could press buttons), nothing is shown and the answer is no."""
-        if self._bubble_busy() or self._act_task is not None:
+        giving up (the page changed: it cancels this) all mean no. While the bubble is in use nothing
+        is shown and the answer is no."""
+        if self._bubble_busy():
             return False
         self._ask = asyncio.get_running_loop().create_future()
         self._overlay.show_ask(question, yes, no)
@@ -488,7 +470,7 @@ class CompanionStateMachine(QObject):
 
     def _on_ask_answered(self, yes: bool) -> None:
         if self._ask is not None and not self._ask.done():
-            self._ask.set_result(yes and self._act_task is None)
+            self._ask.set_result(yes)
 
     def _decline_ask(self) -> bool:
         """No to a waiting "may I?". True if there was one."""
@@ -609,9 +591,6 @@ class CompanionStateMachine(QObject):
             return
         privacy_capture.warm_cancel()  # Esc drops the early privacy check (its own tesseract only)
         if self._speech_grab is not None:
-            return
-        if self._act_task is not None and not self._act_task.stopped:
-            self._stop_acting("Esc")  # Esc is the only hard stop: nothing more acts or is typed
             return
         if self._stop_typing():
             return
@@ -1681,12 +1660,9 @@ class CompanionStateMachine(QObject):
 
     @staticmethod
     def _task_kind(target: WritingTarget | None) -> str:
-        """Which step list fits the window (progress.py): from the app table, else by the kind of window."""
+        """Which step list fits the window (progress.py): by the kind of window."""
         if target is None:
             return stages.GENERAL
-        service = service_for(target.app_class, target.title)
-        if service is not None:
-            return {EMAIL: stages.EMAIL, CHAT: stages.CHAT, CODE: stages.COMMENT}.get(service.kind, stages.GENERAL)
         return stages.FORM if listed(target.app_class) else stages.GENERAL
 
     async def _watch_handoff(self, job: _WriteJob) -> None:
@@ -1694,7 +1670,7 @@ class CompanionStateMachine(QObject):
 
         Never while it waits for the user (the clock is paused then), never once typing has
         started, and not while no background task can start. A where-to-type check in flight is
-        cancelled (its answer is never used); an acting step in flight finishes first; the draft
+        cancelled (its answer is never used); the draft
         stage is woken through `job.go`.
         """
         while True:
@@ -2017,11 +1993,7 @@ class CompanionStateMachine(QObject):
         """One try at putting a finished background draft into the window it was asked from.
 
         The where-to-type check runs again on the screen as it is now (things may have moved).
-        With the tray's acting switch on, a try may open a page, switch windows, press a button
-        (Compose, Reply) or click one seen only on the screenshot, exactly as in the foreground:
-        through the acting guard, within its step and time limits for this one try, never a
-        forbidden button, never Enter. The window is checked again on every try (same window, same
-        app). Focus goes back to the window the user was in after the try, however it ended.
+        The window is checked again on every try (same window, same app). Never Enter. Focus goes back to the window the user was in after the try, however it ended.
         """
         target = refresh_target(task.target)
         now = windows.window_info(task.target.window_id) if target is not None else None
@@ -2041,14 +2013,12 @@ class CompanionStateMachine(QObject):
         self._overlay.update_bubble_text(task.draft)
         self._explain("putting your background draft in…")
         self._ensure_clients()
-        act = self._begin_acting(target)  # a fresh guard for this try: its own step and time limits
         try:
-            return await self._place_and_type_in(task.draft, task.request, target, act, bg=task)
+            return await self._place_and_type_in(task.draft, task.request, target, bg=task)
         finally:
-            self._end_acting(act)
             self._delivering = None
             # Back to where the user was (never one of Clicky's own windows).
-            if was_in is not None and (was_in.window_id != target.window_id or (act is not None and act.steps_used > 0)):
+            if was_in is not None and was_in.window_id != target.window_id:
                 try:
                     await self._typer.activate(was_in)
                 except Exception:  # noqa: BLE001 - the draft is typed; focus stays where it is
@@ -2165,15 +2135,6 @@ class CompanionStateMachine(QObject):
         client, model = self._client(), settings.gemini_fast_model
         return lambda: spot_is_text_box(client, model, image)
 
-    async def _closeup_look_at_button(self, point: tuple[int, int]):
-        """The second look before a screenshot-guided click (actor.click_point): the same fresh ringed
-        crop; the question (what is there, is one click safe) is handed back for the caller to time."""
-        image = await self._closeup_image(point)
-        if image is None:
-            return None
-        client, model = self._client(), settings.gemini_fast_model
-        return lambda: look_at_button(client, model, image)
-
     async def _type_draft(self, draft: str, target: WritingTarget | None = None) -> TypeResult:
         """Type the draft into the remembered window; explain the outcome in the bubble."""
         target = target or self._writing_target
@@ -2216,20 +2177,6 @@ class CompanionStateMachine(QObject):
         a TypeResult by default).
         """
         cancel = asyncio.Event()
-        act = self._act_task
-        if act is not None and self._act_grab is not None:
-            # An acting task already holds Esc: the same grab covers the typing (no gap).
-            if act.stopped:
-                why = "stopped before typing"
-                return refused(why) if refused is not None else TypeResult(False, why_not=why, stopped=True)
-            grab = self._act_grab
-            grab.extend(typing_deadline_s(draft))
-            self._typing_cancel = cancel
-            try:
-                result = await run(cancel)
-            finally:
-                self._typing_cancel = None
-            return self._note_expired(grab, result)
         loop = asyncio.get_running_loop()
         # Esc is held while typing: it stops the typing and never reaches the app.
         esc = EscGrab(lambda: loop.call_soon_threadsafe(cancel.set), typing_deadline_s(draft))
@@ -2257,36 +2204,21 @@ class CompanionStateMachine(QObject):
     async def _place_and_type(self, draft: str, request: str, target: WritingTarget | None) -> str | None:
         """Work out what goes in which box (fields.py), apply the safety rules (fill.py), then type.
 
-        With the tray's acting switch on, the check may first answer "open" (a link, an open
-        window, an app), "focus" (press a button so the box appears) or "blocked" (a page only
-        the user can deal with). Clicky then acts through the guard (clicky/acting) and checks
-        again on what it opened, until the check says where to type, or a limit, a refusal or
-        Esc ends the task. Returns the spoken status line (None: say nothing, Esc stopped the typing).
+        Returns the spoken status line (None: say nothing, Esc stopped the typing).
         """
         self._explain("checking where to type…")
         self._ensure_clients()
-        act = self._begin_acting(target)
-        try:
-            return await self._place_and_type_in(draft, request, target, act)
-        finally:
-            self._end_acting(act)
+        return await self._place_and_type_in(draft, request, target)
 
     async def _place_and_type_in(
-        self, draft: str, request: str, target: WritingTarget | None, act: ActTask | None, bg: BgTask | None = None
+        self, draft: str, request: str, target: WritingTarget | None, bg: BgTask | None = None
     ) -> str | Delivery | None:
-        """The check, acting and typing loop. In the foreground it returns the spoken status line.
+        """The check, then typing. In the foreground it returns the spoken status line.
 
-        `bg`: one try of a background task. The same loop, but an ending that typed nothing is
+        `bg`: one try of a background task. The same, but an ending that typed nothing is
         handed back as a `Delivery` (tasks.py decides whether it is tried again) instead of being
-        shown in the bubble, and nothing waits for the user (a page only they can deal with is a
-        failed try).
+        shown in the bubble, and nothing waits for the user.
         """
-        actor = (
-            Actor(act, lambda: self.act_on, settings.link_browser_command, self._explain, self._browser_check,
-                  self._closeup_look_at_button)
-            if act else None
-        )
-
         async def ended(why: str, line: str, bubble: str, outcome: str = RETRY, code: str = "", needs_user: bool = True):
             """Nothing was typed. Foreground: the bubble says why. Background: how the try ended."""
             if bg is not None and outcome != FINAL:
@@ -2302,161 +2234,71 @@ class CompanionStateMachine(QObject):
             if job is not None and job.handoff and not job.typing:
                 raise _Handoff
 
-        with_buttons = False  # the one re-ask of a check, with the window's buttons listed
-        # The foreground: is this request a follow-up to what Clicky typed last in this window? Decided
-        # once, at the first check (from the boxes it lists), as (that window's id, the pieces that
-        # count), and kept for the rest of the request; like the background's rule, see below.
-        kept: tuple[int | None, list[Earlier]] | None = None
-        while True:
-            handoff_point()
-            if job is not None:
-                job.stage = "check"
-            decide = bg is None and kept is None
-            if decide:
-                earlier = self._earlier_in(target)  # only a candidate: the first check decides
-            elif bg is None:  # only in the window it was decided for (never a window Clicky switched to)
-                earlier = kept[1] if target is not None and target.window_id == kept[0] else []
-            else:  # what the task noted when the user asked, and only in the window it was asked from
-                earlier = bg.earlier if target is not None and target.window_id == bg.target.window_id else []
-            name_known = my_name.pick_name(settings.my_name, None, self._persisted.my_name)[0] is not None
-            no_screen = False
-            if target is not None:
-                # The working window (plan-privacy N4, D2, D5): private → refused; its inside not read and
-                # no clean OCR look → no typing; confirmed through accessibility → the box list only.
-                self._explain("checking the screen…")
-                # The try's one look (plan-privacy R5), taken with Clicky's own windows hidden: the
-                # window check uses its proof and the try's screenshot is cut from it.
-                screen = await self._without_clicky(check_target(target.window_id, target.pid),
-                                                    self._target_area(target))
-                refusal = refusal_line(screen)
-                if refusal is not None:
-                    code = "private" if screen.private else "not_checked"
-                    logger.info("fill: nothing typed: the target window is %s", "private" if screen.private
-                                else "one Zov couldn't check")
-                    return await ended(refusal, refusal, draft, FINAL, code)
-                no_screen = not screen.sendable
-                self._explain("checking where to type…")
-            acting = self._acting_context(target) if act is not None and target is not None and not no_screen else None
-            asked = act.tag() if act is not None else None
-            look = screen.shot if target is not None else None  # this try's look only, dropped below
-            check = asyncio.ensure_future(
-                check_plan(
-                    draft, request, target, self._client(), settings.gemini_fast_model, settings.gemini_model,
-                    self._usage, lambda target=target, look=look: self._capture_target_window(target, look),
-                    earlier=earlier,
-                    max_output_tokens=settings.max_tokens, name_known=name_known,
-                    acting=acting, tag=asked, with_buttons=with_buttons, browser_check=self._browser_check,
-                    decide_follow_up=decide, no_screen=no_screen,
-                )
-            )
-            self._check_task = check
-            try:
-                result: CheckResult = await check
-            except asyncio.CancelledError:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    raise  # the whole run was cancelled (bubble closed, a new question, the tray)
-                if job is not None and job.handoff and not job.typing:
-                    raise _Handoff from None  # the handoff cancelled this check: its answer is never used
-                return await ended("stopped with Esc", "Stopped before typing.", draft, FINAL, "esc", needs_user=False)
-            finally:
-                self._check_task = None
-                check = look = screen = None  # the try's look is never kept past the try
-            if result.label:  # a few words naming the task: shown in the reminder only, never typed
-                if job is not None:
-                    job.label = result.label
-                if bg is not None:
-                    bg.label = result.label
-            if decide:
-                # What the first check decided (none when the boxes couldn't be listed): from here on
-                # the safety rules and the typing get this list, never whatever was typed last.
-                earlier = list(result.earlier or [])
-                kept = (target.window_id if target is not None else None, earlier)
-            if job is not None:
-                job.progress.finish(stages.CHECK)
-                job.progress.set_left(result.steps_left)  # a hint: changes the percent only
-                if result.status == OPEN:
-                    job.progress.expect(stages.OPEN)
-                elif result.status == FOCUS:
-                    job.progress.expect(stages.PRESS if result.press is not None else stages.CLICK)
-
-            asked_with_buttons, with_buttons = with_buttons, False
-            if act is None:
-                if result.status in (OPEN, FOCUS, BLOCKED, NEED_BUTTONS):  # never without the acting switch
-                    result = CheckResult(FAILED, why="couldn't work out where the text goes")
-                break
-            # The check carries the tag it was asked with; an answer without one belongs to this request.
-            if not act.accept_answer(result.tag if result.tag is not None else asked):
-                # Esc (or another stop) came first: a late or second answer never acts or types.
-                logger.info("acting: task %s: answer for step %s dropped (%s)", act.id,
-                            result.tag[1] if isinstance(result.tag, tuple) else "?", act.stop_reason or "not current")
-                return await ended("stopped with Esc", "Stopped before typing.", draft, FINAL, "esc", needs_user=False)
-            # A sign-in (or other) page only the user can deal with comes first: the page Clicky
-            # opened may have turned into one (its title then lacks the expected words).
-            blocked = ""
-            if result.status == BLOCKED:
-                blocked = result.why or "the page needs you"
-            elif act.steps_used > 0:
-                now = windows.window_info(act.expected.window_id)
-                if now is not None and now.window_id == act.expected.window_id:
-                    blocked = blocked_reason(now, result.fields)
-            if not blocked and act.steps_used > 0:
-                problem = window_problem(act.expected, windows.window_info(act.expected.window_id))
-                if problem is not None:
-                    act.stop(problem)
-                    return await ended(problem, f"Not typed: {problem}.", f"Didn't type anything: {problem}.\n\n{draft}",
-                                       code="window_problem")
-            if blocked:
-                if bg is not None:  # nobody is asked in the background: a failed try
-                    act.stop(blocked)
-                    return Delivery(RETRY, blocked, "page_needs_you")
-                stopped = await self._page_needs_you(act, blocked, draft, request)
-                if stopped is not None:
-                    return stopped
-                act.next_step()
-                continue
-            if result.status == NEED_BUTTONS:
-                # A button that wasn't in the list: ask once more with the buttons listed. The re-ask
-                # counts as a step; a second such answer goes to the click wait.
-                if asked_with_buttons:
-                    if bg is not None:
-                        return Delivery(RETRY, "the box for it couldn't be found", "no_usable_button")
-                    logger.info("acting: task %s: still no usable button after asking again, so the user clicks", act.id)
-                    result = click_wait_result(result, draft)
-                    break
-                why = act.authorize(ASK_WITH_BUTTONS, self.act_on, windows.window_info(act.expected.window_id))
-                if why is not None:
-                    act.stop(why)
-                    return await ended(why, f"Not typed: {why}.", f"Didn't type anything: {why}.\n\n{draft}",
-                                       code="guard_refused")
-                logger.info("acting: task %s: step %d: asking again with the buttons listed", act.id, act.step + 1)
-                act.next_step()
-                with_buttons = True
-                self._explain("looking at the buttons in the window…")
-                continue
-            if result.status not in (OPEN, FOCUS):
-                break
-            if job is not None:
-                job.stage = "act"  # a step in flight always finishes; the handoff waits for it
-            target, why = await self._act_step(act, actor, result, target, acting)
-            if job is not None and target is not None:
-                for done in ((stages.OPEN, stages.SETTLE) if result.status == OPEN else
-                             (stages.PRESS,) if result.press is not None else (stages.CLICK,)):
-                    job.progress.finish(done)
-            if target is None:
-                if act.stopped and act.stop_reason == "Esc":
-                    return await ended("stopped with Esc", "Stopped.", draft, FINAL, "esc", needs_user=False)
-                act.stop(why)
-                # A button the forbidden words or Gemini's verdict refused is a safety refusal: in
-                # the background that ends the task. Anything else (too slow, not there) is a failed try.
-                refused = actor.last_code in ("button_refused", "click_refused")
-                return await ended(why, f"Not typed: {why}.", f"Didn't type anything: {why}.\n\n{draft}",
-                                   GIVE_UP if refused else RETRY, f"refused_{actor.last_code}" if refused else actor.last_code or "act_failed")
+        # The foreground: is this request a follow-up to what Clicky typed last in this window? The check
+        # decides (from the boxes it lists). A background task noted it when the user asked.
+        handoff_point()
+        if job is not None:
+            job.stage = "check"
+        decide = bg is None
+        if decide:
+            earlier = self._earlier_in(target)  # only a candidate: the check decides
+        else:  # only in the window it was asked from
+            earlier = bg.earlier if target is not None and target.window_id == bg.target.window_id else []
+        name_known = my_name.pick_name(settings.my_name, None, self._persisted.my_name)[0] is not None
+        no_screen = False
+        if target is not None:
+            # The working window (plan-privacy N4, D2, D5): private → refused; its inside not read and
+            # no clean OCR look → no typing; confirmed through accessibility → the box list only.
+            self._explain("checking the screen…")
+            # The try's one look (plan-privacy R5), taken with Clicky's own windows hidden: the
+            # window check uses its proof and the try's screenshot is cut from it.
+            screen = await self._without_clicky(check_target(target.window_id, target.pid),
+                                                self._target_area(target))
+            refusal = refusal_line(screen)
+            if refusal is not None:
+                code = "private" if screen.private else "not_checked"
+                logger.info("fill: nothing typed: the target window is %s", "private" if screen.private
+                            else "one Zov couldn't check")
+                return await ended(refusal, refusal, draft, FINAL, code)
+            no_screen = not screen.sendable
             self._explain("checking where to type…")
+        look = screen.shot if target is not None else None  # this try's look only, dropped below
+        check = asyncio.ensure_future(
+            check_plan(
+                draft, request, target, self._client(), settings.gemini_fast_model, settings.gemini_model,
+                self._usage, lambda target=target, look=look: self._capture_target_window(target, look),
+                earlier=earlier,
+                max_output_tokens=settings.max_tokens, name_known=name_known,
+                browser_check=self._browser_check,
+                decide_follow_up=decide, no_screen=no_screen,
+            )
+        )
+        self._check_task = check
+        try:
+            result: CheckResult = await check
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise  # the whole run was cancelled (bubble closed, a new question, the tray)
+            if job is not None and job.handoff and not job.typing:
+                raise _Handoff from None  # the handoff cancelled this check: its answer is never used
+            return await ended("stopped with Esc", "Stopped before typing.", draft, FINAL, "esc", needs_user=False)
+        finally:
+            self._check_task = None
+            check = look = screen = None  # the try's look is never kept past the try
+        if result.label:  # a few words naming the task: shown in the reminder only, never typed
+            if job is not None:
+                job.label = result.label
+            if bg is not None:
+                bg.label = result.label
+        if decide:
+            # What the check decided (none when the boxes couldn't be listed): from here on
+            # the safety rules and the typing get this list, never whatever was typed last.
+            earlier = list(result.earlier or [])
+        if job is not None:
+            job.progress.finish(stages.CHECK)
+            job.progress.set_left(result.steps_left)  # a hint: changes the percent only
 
-        if act is not None and result.status != GO:
-            # Unsure, stop, failed: the acting task ends here (the click wait works as always).
-            self._end_acting(act)
         if bg is not None:
             return await self._type_background(bg, target, result, earlier)
         handoff_point()
@@ -2508,128 +2350,6 @@ class CompanionStateMachine(QObject):
         return Delivery(TYPED if typed else FINAL, "" if typed else "it wasn't typed in full",
                         "typed" if typed else "not_typed", boxes=typed_into if typed else [])
 
-    async def _act_step(
-        self, act: ActTask, actor: Actor, result: CheckResult, target: WritingTarget, acting: ActingContext
-    ) -> tuple[WritingTarget | None, str]:
-        """One "open" or "focus" answer carried out. Returns the window to check next, or (None, why not)."""
-        if self._act_grab is None and not self._acquire_act_grab(act):
-            return None, "Zov couldn't hold the Esc key (another program has it), so it didn't open or press anything"
-        started = time.monotonic()
-        if result.status == OPEN:
-            option = cheapest(result.open_option, acting.options)
-            new_target, why = await actor.open(option)
-            logger.info("acting: task %s: open %s %s after %.1f s (%s)", act.id, option.kind,
-                        "worked" if new_target is not None else "failed", time.monotonic() - started,
-                        actor.last_code or "ok")
-            if new_target is None:
-                return None, why
-            act.next_step()
-            return new_target, ""
-        if result.press is not None:
-            path = "accessibility press"
-            why = await actor.press(target, result.press, result.safe, result.does)
-        else:
-            path = "screenshot click"
-            current = refresh_target(target) or target  # where the window is now
-            why = await actor.click_point(current, result.click.point, result.click.label, result.safe, result.does)
-        logger.info("acting: task %s: %s %s after %.1f s (%s)", act.id, path, "worked" if why is None else "failed",
-                    time.monotonic() - started, actor.last_code or "ok")
-        if why is not None:
-            return None, why
-        act.next_step()
-        return target, ""
-
-    async def _page_needs_you(self, act: ActTask, why: str, draft: str, request: str) -> str | None:
-        """A sign-in, password, two-factor, captcha, payment or permission page: the user deals with
-        it, then replies "done" (Esc stops). Nothing acts meanwhile, and the time doesn't count.
-
-        Returns None to carry on (check again), or the status line when the task ends here.
-        """
-        self._release_act_grab()  # nothing acts during the wait: Esc goes back to the user's apps
-        act.pause()
-        self._overlay.update_bubble_text(draft)
-        self._overlay.bring_back()
-        self._explain(f'{why}. Please do that yourself (Zov never types passwords), then reply "done". Esc stops.')
-        self._show_replies(DEFAULT_REPLIES)
-        logger.info("acting: task %s: waiting for the user (a page only they can deal with)", act.id)
-        replies: asyncio.Queue = asyncio.Queue()
-        self._waiting = _Waiting("page", replies, asyncio.current_task())
-        try:
-            try:
-                with self._waiting_for_user():
-                    reply = await asyncio.wait_for(replies.get(), WAIT_S)
-            except TimeoutError:
-                reply = None
-        finally:
-            self._waiting = None
-            self._show_replies([])
-            act.resume()
-        if reply is None or act.stopped or not is_done(str(reply)):
-            act.stop(act.stop_reason or "the page needed you")
-            self._remember(request, draft)
-            line = "Stopped." if act.stop_reason == "Esc" else "Not typed: the page needed you, so Zov stopped."
-            return await self._nothing_typed(draft, line, draft, needs_user=act.stop_reason != "Esc")
-        self._explain("checking where to type…")
-        return None
-
-    def _begin_acting(self, target: WritingTarget | None) -> ActTask | None:
-        """A new acting task for this draft (the tray switch on, a window that isn't a terminal)."""
-        if not self.act_on or target is None or target.pid is None or target.is_terminal:
-            return None
-        if self._act_task is not None:
-            self._stop_acting("a new draft started")
-            self._end_acting(self._act_task)
-        self._decline_ask()
-        task = ActTask()
-        task.expected = ExpectedWindow(target.window_id, target.pid, target.app_class, ())
-        self._act_task = task
-        return task
-
-    def _end_acting(self, task: ActTask | None) -> None:
-        if task is None:
-            return
-        if not task.stopped:
-            task.stop("the task is over")  # an ended task never acts again, however it ended
-        if self._act_task is not task:
-            return
-        self._release_act_grab()
-        self._act_task = None
-
-    def _acquire_act_grab(self, task: ActTask) -> bool:
-        """Grab Esc for the rest of the task (acting and typing): its thread stops the task at once."""
-        loop = asyncio.get_running_loop()
-        holder: dict[str, EscGrab] = {}
-
-        def on_escape() -> None:
-            grab = holder.get("grab")
-            reason = "it took too long" if grab is not None and grab.expired else "Esc"
-            task.stop(reason)  # straight from the grab's thread: nothing starts after this
-            loop.call_soon_threadsafe(self._stop_acting, reason)
-
-        grab = EscGrab(on_escape, TASK_LIMIT_S + DEADLINE_MARGIN_S, what="acting")
-        holder["grab"] = grab
-        if not grab.acquire():
-            return False
-        self._act_grab = grab
-        return True
-
-    def _release_act_grab(self) -> None:
-        grab, self._act_grab = self._act_grab, None
-        if grab is not None:
-            grab.release()
-
-    def _acting_context(self, target: WritingTarget) -> ActingContext:
-        """What the check may offer: links from the table, open windows, installed apps, and buttons."""
-        options = [OpenOption(f"L{i}", LINK, link.label, link.purpose, link.service, link) for i, link in enumerate(LINKS, 1)]
-        others = [w for w in windows.list_windows() if w.window_id != target.window_id]
-        options += [
-            OpenOption(f"W{i}", WINDOW, f"{w.app_class} — {json.dumps(w.title[:60], ensure_ascii=False)}", "",
-                       service_of_title(w.title), w)
-            for i, w in enumerate(others, 1)
-        ]
-        options += app_options()
-        return ActingContext(options, buttons_of=list_buttons)
-
     async def _type_checked(
         self, draft: str, request: str, target: WritingTarget | None, result: CheckResult,
         *,
@@ -2669,13 +2389,7 @@ class CompanionStateMachine(QObject):
             if name is None:
                 unsigned = [replace(s, text=my_name.fill_name(s.text, None)) for s in steps]
                 self._overlay.update_bubble_text(shown_text(unsigned))
-                act = self._act_task
-                if act is not None:  # nothing acts while Clicky asks: Esc goes back to the user meanwhile
-                    act.pause()
-                    self._release_act_grab()
                 name, name_note = await self._ask_name(result)
-                if act is not None:
-                    act.resume()
             steps = [replace(s, text=my_name.fill_name(s.text, name)) for s in steps]
         shown = shown_text(steps)
         self._overlay.update_bubble_text(shown)
@@ -2709,9 +2423,7 @@ class CompanionStateMachine(QObject):
             if typed_into is not None:
                 typed_into += [(target.window_id, t.box) for t in outcome.typed if t.box is not None]
             status = await self._report_fill(outcome, result, target, earlier)
-            acted = self._act_task is not None and self._act_task.steps_used > 0
-            service = service_for(target.app_class, target.title)
-            if outcome.typed and (acted or (service is not None and service.kind in SENDING_KINDS)):
+            if outcome.typed:
                 # Clicky only ever fills boxes: sending is the user's own click.
                 self._add_note("Nothing was sent: check it and press Send yourself.")
         if name_note:
@@ -2999,19 +2711,18 @@ class CompanionStateMachine(QObject):
     def _offer_reply(self, text: str, spoken: bool) -> bool:
         """Something the user sent while Clicky waits. True when the wait takes it.
 
-        The click wait and the page wait take "done" and "not now" (typed, spoken, or a button);
+        The click wait takes "done" and "not now" (typed, spoken, or a button);
         the name question takes any reply.
         """
         waiting = self._waiting
         if waiting is None:
             return False
-        if waiting.kind in ("box", "page"):
+        if waiting.kind == "box":
             means = self._reply_meaning(text)
             if means == DONE:
                 waiting.replies.put_nowait("done")
             elif means == NOT_NOW:
-                # The click wait hands the draft to the background; the page wait just ends.
-                waiting.replies.put_nowait(LATER if waiting.kind == "box" else "")
+                waiting.replies.put_nowait(LATER)  # the draft goes to the background
             else:
                 return False
         else:
@@ -3303,24 +3014,6 @@ class CompanionStateMachine(QObject):
         cursor_pos = QCursor.pos()
         self._overlay.show_cursor_at(cursor_pos.x(), cursor_pos.y())
         self._overlay.fly_cursor_to(global_x, global_y)
-
-    def _stop_acting(self, reason: str) -> None:
-        """Stop the acting task for good: nothing more is opened, pressed or typed for it.
-
-        Safe to call from the Esc grab's thread for the flag itself (ActTask.stop); the rest
-        runs on the event loop.
-        """
-        task = self._act_task
-        if task is None:
-            return
-        task.stop(reason)
-        logger.info("acting: task %s stopped (%s)", task.id, reason)
-        if self._check_task is not None and not self._check_task.done():
-            self._check_task.cancel()
-        if self._typing_cancel is not None:
-            self._typing_cancel.set()
-        if self._waiting is not None and self._waiting.kind == "page":
-            self._waiting.replies.put_nowait("")  # the page wait ends: nothing more happens
 
     def _cancel_current_task(self) -> None:
         if self._current_task and not self._current_task.done():

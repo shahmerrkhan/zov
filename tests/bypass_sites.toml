@@ -63,7 +63,6 @@ pixel_ok_sites = [["clicky/screen/capture.py", "raw_grab"]]
 [approved]
 # 1. every reference to a sensitive name, by (file, function, what)
 names = [
-  ["clicky/acting/closeup.py", "look_at_button", "client.generate_text"],
   ["clicky/acting/closeup.py", "spot_is_text_box", "client.generate_text"],
   ["clicky/llm/door.py", "_seal", "gate.seal"],
   ["clicky/llm/door.py", "answer", "gate.model_reply"],
@@ -143,24 +142,16 @@ templates = [
   ["clicky/llm/spoken.py", "summarize", "SUMMARY_SUBJECTS.get(mode, 'a text')"],
   ["clicky/screen/capture.py", "label_for_model", "' — primary focus' if self.is_primary_focus else ''"],
   ["clicky/state.py", "draft_once", "WITH_SCREEN_INSTRUCTIONS if request.images else SCREEN_INSTRUCTIONS"],
-  ["clicky/writing/fields.py", "_check_plan", "ACTING_PROMPT if acting is not None else ''"],
-  ["clicky/writing/fields.py", "_check_plan", "POINT_PROMPT if point_ok else ''"],
   ["clicky/writing/fields.py", "_describe_field", "', HAS FOCUS' if f.focused else ''"],
   ["clicky/writing/fields.py", "_describe_field", "', clicky typed into it last time' if earlier_for(f, earlier) is not None else ''"],
   ["clicky/writing/fields.py", "_describe_field", "'multi-line' if f.multi_line else 'one line'"],
-  ["clicky/writing/fields.py", "_prompt", "o.id"],  # Clicky's own option ids
-  ["clicky/writing/fields.py", "_prompt", "o.kind"],  # Clicky's own option kinds
   ["clicky/writing/fields.py", "match_piece", "'multi-line' if box.multi_line else 'one line'"],
-  ["clicky/writing/fields.py", "service_note", "note"],  # from Clicky's services table
 ]
 # 2. none: no getattr/setattr/__dict__ on sensitive or computed names outside the gate
 dynamic = [
 ]
 # 3. every process start: (file, function, api, program)
 spawn = [
-  ["clicky/acting/actor.py", "click_once", "_run", "'xdotool'"],
-  ["clicky/acting/apps.py", "start", "asyncio.create_subprocess_exec", "launcher"],  # gtk-launch
-  ["clicky/acting/apps.py", "start", "subprocess.Popen", "argv"],  # an Act app's .desktop command (after gtk-launch failed)
   ["clicky/app.py", "exec_now", "os.execv", "sys.executable"],  # the restart: Clicky's own Python
   ["clicky/audio/recorder.py", "start", "asyncio.create_subprocess_exec", "*self._command"],  # parec (voice_files.RECORD_COMMAND)
   ["clicky/browser.py", "open_in_default_browser", "PyQt6.QtGui.QDesktopServices.openUrl", "QUrl(url)"],  # Qt's default-browser opener
@@ -206,7 +197,6 @@ pixels = [
 # every GeminiRequest built: (file, function)
 requests = [
   ["clicky/llm/answer_shape.py", "classify_hard"],
-  ["clicky/acting/closeup.py", "look_at_button"],
   ["clicky/acting/closeup.py", "spot_is_text_box"],
   ["clicky/llm/length.py", "_ask_model"],
   ["clicky/llm/memory.py", "_summarize"],

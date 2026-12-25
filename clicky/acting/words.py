@@ -3,7 +3,7 @@
 - forbidden_words.txt: a button (or anything else Clicky might press) whose name,
   description, tooltip or other text matches is never pressed.
 - blocked_page_words.txt: a window title that matches is a sign-in, password,
-  two-factor, captcha or payment page: the acting task stops and asks the user.
+  two-factor, captcha or payment page: the web hands do nothing there.
 
 File format (both files): `#` starts a comment; other lines hold entries separated
 by `|`, optionally after a language tag like `de:` (kept with each entry).
