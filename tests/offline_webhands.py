@@ -549,6 +549,34 @@ async def the_request(zov, chrome):
     check("the request is never in the log", "example.org/q" not in LOG.getvalue() and "webhands: request ok" in LOG.getvalue())
 
 
+async def no_made_up(zov, chrome):
+    """Commit 7: typed text brings in no contact the user didn't write."""
+    async def types(text, **more):
+        await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[thing(1, "Notes", "text box")], skipped=0))
+        got = asyncio.ensure_future(chrome.answer(ok=True, role="text box"))
+        r = await asyncio.to_thread(CLI.ask, {"cmd": "type", "args": dict({"n": 1, "text": text}, **more)})
+        await asyncio.sleep(0.02)
+        reached = got.done()
+        if not reached:
+            await terminal("list")
+            await got
+        return reached, r
+
+    zov._request = None
+    reached, r = await types("hello")
+    check("type with no request: refused", not reached and "doesn't know what you asked" in r["text"], r)
+    reached, r = await types("ann@example.org", request="write to ann@example.org")
+    check("a contact only in the command's own request field: refused", not reached, r)
+    await confirm("tell ann@example.org or 0300 123 4567 about https://example.org/x and https://example.org/")
+    for text in ("ann@example.org", "Call 0300 123 4567", "see https://example.org/x.", "just words", "at 5 pm on 2026-12-24"):
+        reached, r = await types(text)
+        check(f"typed: {text!r}", reached and r["ok"], r)
+    for text in ("bob@example.org", "Call 0300 999 4567", "see https://evil.example/x", "ann@example.org and bob@example.org"):
+        reached, r = await types(text)
+        check(f"not typed: {text!r}", not reached and "isn't in your request" in r["text"], r)
+    check("...and the refusal repeats none of it", "bob@" not in LOG.getvalue() and "evil" not in LOG.getvalue())
+
+
 async def main():
     reports = []
     path = S.socket_path()
@@ -583,6 +611,7 @@ async def main():
     check("when the browser allows, the bubble says so, and until when",
           "Browser allowed" in reports[-1][0] and "until you turn it off" in reports[-1][0], reports[-1])
 
+    await confirm("open https://example.org/ and look")
     items = [thing(1, SECRET + "\x1b[2J", "text box"), thing(7, "Seven")]
     r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=1))
     check("list: items reach the terminal", r["ok"] and r["items"] == as_shown(items), r)
@@ -616,12 +645,12 @@ async def main():
     await asyncio.gather(terminal("click", "7"), chrome.answer(ok=True, role="button"))
     check("...and Zov looks once before a click", chrome.looked == before + 1)
 
-    await confirm("open https://example.org/ and look")
     await naming(zov, chrome, reports)
     await on_top(zov, chrome)
     await stop_pages(zov, chrome)
     await ask_first(zov, chrome)
     await the_request(zov, chrome)
+    await no_made_up(zov, chrome)
     await confirm(f"open https://example.org/{SECRET} please")
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 

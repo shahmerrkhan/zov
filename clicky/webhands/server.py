@@ -69,6 +69,7 @@ FAILURES = {
     "cannot_ask": "Zov has to ask you before pressing number {n} and couldn't, so nothing was done.",
     "no_request": "Zov doesn't know what you asked for, so nothing was done. Set it with: request \"...\"",
     "not_in_request": "That address isn't written in your request, so it wasn't opened.",
+    "made_up": "That text has an address, phone number or link that isn't in your request, so nothing was typed.",
     "not_https": "Zov opens only https addresses, so nothing was opened.",
     "request_declined": "You didn't say yes, so your request wasn't changed.",
     "no_ask_words": "Zov's list of things to ask about can't be read, so it clicks nothing.",
@@ -479,6 +480,8 @@ class WebHandsServer:
                 raise Refused("busy")
             if cmd == "open":
                 checks.check_open(args["url"], self._request, local_http=self._local_http)
+            if cmd == "type":
+                checks.check_text(args["text"], self._request)
             self._busy = True
             try:
                 connected = {b.name for b in self._browsers}

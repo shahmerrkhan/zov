@@ -248,3 +248,14 @@ def check_open(url: str, request: str, local_http: bool = False) -> None:
         raise Refused("not_https")
     if url not in (part for word in request.split() for part in (word, word.lstrip(_EDGES_START).rstrip(_EDGES_END))):
         raise Refused("not_in_request")
+
+
+def check_text(text: str, request: str) -> None:
+    """Typed text may hold an email address, phone number or link only if the user's request holds it.
+    (What the box already held isn't asked for: it never leaves the browser.)"""
+    from ..writing.fill import made_up_contacts  # here, not above: it loads far more than the terminal needs
+
+    if not request:
+        raise Refused("no_request")
+    if made_up_contacts([text], [request]):
+        raise Refused("made_up")
