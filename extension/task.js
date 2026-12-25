@@ -39,7 +39,7 @@ export async function lock(tab) {
   } catch {
     throw new Fail('cannot_debug');
   }
-  task = { tabId: tab.id, behind: null, main: null, windowId: tab.windowId, sessions: new Map(), items: new Map(), listed: 0,
+  task = { tabId: tab.id, behind: null, main: null, windowId: tab.windowId, sessions: new Map(), items: new Map(), listed: 0, looked: null,
     dead: null, dialog: false, onDialog: null, fileAsked: false, opened: false, onOpened: null };
   try {
     await send(task, 'DOM.getDocument', { depth: 0 });

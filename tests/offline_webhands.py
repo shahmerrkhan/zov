@@ -50,6 +50,9 @@ class FakeBrowser:
         self.proc = subprocess.Popen([str(ROOT / "clicky/webhands/host.py")], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, env=dict(os.environ))
         self.seen = []
+        self.items = {}   # the last list it gave, by number
+        self.looks = {}   # number -> what a look at it answers instead, or on top of, the usual
+        self.looked = 0
         self.send({"role": "browser", "browser": name})
 
     def send(self, message):
@@ -61,9 +64,27 @@ class FakeBrowser:
         head = self.proc.stdout.read(4)
         return json.loads(self.proc.stdout.read(struct.unpack("=I", head)[0]))
 
+    def look(self, n):
+        """A look at number n: the item on top, as it was listed."""
+        cursor = "pointer" if self.items.get(n, {}).get("role") == "clickable" else "default"
+        usual = dict(self.items.get(n, {}), ok=True, frames=[MAIN],
+                     under={"inside": True, "uncovered": True, "chain": [part(item=True, cursor=cursor)]})
+        return dict(usual, **self.looks.get(n, {}))
+
+    async def next(self):
+        """The next command for the page itself: looks are answered on the way."""
+        while True:
+            message = await asyncio.to_thread(self.read)
+            if message["cmd"] != "peek" or self.looks is None:
+                return message
+            self.looked += 1
+            self.send(dict(self.look(message["args"]["n"]), id=message["id"]))
+
     async def answer(self, **reply):
-        message = await asyncio.to_thread(self.read)
+        message = await self.next()
         self.seen.append(message)
+        if message["cmd"] == "list" and isinstance(reply.get("items"), list):
+            self.items = {i["n"]: i for i in reply["items"] if isinstance(i, dict)}
         self.send(dict(reply, id=message["id"]))
         return message
 
@@ -87,6 +108,15 @@ def thing(n, label="", role="button", **more):
     texts.update(more.pop("texts", {}))
     return dict({"n": n, "role": role, "label": label, "filled": False, "input": "", "texts": texts,
                  "full": {"label": len(label), "visible": len(label)}, "frame": 0}, **more)
+
+
+MAIN = {"url": "https://example.org/page", "title": "A page", "fields": [], "read": True, "parent": None}
+
+
+def part(**more):
+    """One thing at the spot, as a look reports it."""
+    return dict({"tag": "div", "role": "", "href": False, "onclick": False, "tabindex": False, "editable": False,
+                 "control": False, "own": False, "cursor": "default", "item": False}, **more)
 
 
 def as_shown(items):
@@ -148,7 +178,7 @@ async def naming(zov, chrome, reports):
     check("...and a new list works again", r["ok"], r)
 
     async def changes_midway():
-        message = await asyncio.to_thread(chrome.read)
+        message = await chrome.next()
         chrome.send({"event": "changed"})
         chrome.send({"id": message["id"], "ok": True, "items": [thing(1, "Next")], "skipped": 0})
     await asyncio.gather(terminal("list"), changes_midway())
@@ -166,6 +196,78 @@ async def naming(zov, chrome, reports):
     await asyncio.sleep(0.2)
     r = await refused("click", "1")
     check("turning the permission off or on clears it too", "Run list" in r["text"], r)
+
+
+async def on_top(zov, chrome):
+    """Commit 2: the item itself is under the mouse; a thing of unknown kind must plainly be a button."""
+    async def attempt(item, look, *words):
+        """(clicked or typed?, the answer). A look is answered; anything after it counts as done."""
+        await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[item], skipped=0))
+        chrome.looks = {1: look}
+        done = []
+
+        async def browser():
+            message = await chrome.next()
+            done.append(message["cmd"])
+            chrome.send({"id": message["id"], "ok": True, "role": item["role"]})
+        waiting = asyncio.ensure_future(browser())
+        r = await terminal(*words)
+        if not done:  # nothing came: end the wait with a command that does get through
+            await terminal("scroll", "down")
+        await waiting
+        chrome.looks = {}
+        return done[:1] == [words[0]], r
+
+    def spot(*parts, uncovered=True):
+        return {"under": {"inside": bool(parts and parts[-1].get("item")), "uncovered": uncovered, "chain": list(parts)}}
+
+    button, box = thing(1, "Next"), thing(1, "Message", "text box")
+    it = part(tag="button", item=True)
+    fine = {"the item itself": spot(it), "its plain text": spot(part(tag="span"), it),
+            "its icon": spot(part(tag="path"), part(tag="svg"), it),
+            "a pointing hand it got from the item": spot(part(tag="span", cursor="pointer"), part(tag="button", item=True, cursor="pointer"))}
+    for what, look in fine.items():
+        done, r = await attempt(button, look, "click", "1")
+        check(f"on top: {what}: clicked", done and r["ok"], r)
+    done, r = await attempt(thing(1, "Upload", "button"), spot(part(tag="input", own=True), part(tag="label", item=True)), "click", "1")
+    check("on top: the box behind a label that is the item: clicked", done, r)
+    bad = {"a cover": spot(part(role="button"), part(tag="body")), "nothing": spot(), "another frame's cover": spot(it, uncovered=False),
+           "a link": spot(part(tag="a", href=True), it), "another button": spot(part(tag="button"), it),
+           "a field": spot(part(tag="input"), it), "a page inside": spot(part(tag="iframe"), it),
+           "another control's label": spot(part(tag="label", control=True), it), "something with a role": spot(part(role="switch"), it),
+           "something with onclick": spot(part(onclick=True), it), "something with tabindex": spot(part(tabindex=True), it),
+           "an editable box": spot(part(editable=True), it), "its own pointing hand": spot(part(cursor="pointer"), it),
+           "a control under plain text": spot(part(tag="span"), part(tag="a", href=True), it),
+           "a report that makes no sense": {"under": "x"}, "a report without a spot": {"under": None}}
+    for what, look in bad.items():
+        done, r = await attempt(button, look, "click", "1")
+        check(f"on top: {what}: no click", not done and "covered" in r["text"], r)
+    written = part(role="textbox", editable=True, item=True)
+    done, r = await attempt(box, spot(part(tag="p", editable=True), written), "type", "1", "x")
+    check("typing: the box's own text on top: typed", done and r["ok"], r)
+    done, r = await attempt(box, spot(part(role="button", editable=True), written), "type", "1", "x")
+    check("typing: a homemade button inside the box at the spot: nothing typed", not done and "covered" in r["text"], r)
+    done, r = await attempt(button, {"ok": False, "code": "gone"}, "click", "1")
+    check("a look that fails: its reason is given and nothing is clicked", not done and "no longer there" in r["text"], r)
+
+    hand = part(item=True, cursor="pointer")
+    async def homemade(label, visible=None, look=None, **full):
+        item = thing(1, label[:80], "clickable", texts={"visible": label if visible is None else visible})
+        item["full"] = {"label": len(label), "visible": len(label if visible is None else visible), **full}
+        return await attempt(item, look or spot(hand), "click", "1")
+    for what, call in {"pointing hand, short name": homemade("Next page"), "40 characters": homemade("a" * 40),
+                       "a word in another script": homemade("\u6b21\u3078")}.items():
+        done, r = await call
+        check(f"homemade: {what}: clicked", done and r["ok"], r)
+    for what, call in {"no pointing hand": homemade("Next page", look=spot(part(item=True))),
+                       "a picture as cursor": homemade("Next page", look=spot(part(item=True, cursor="url(x.png), pointer"))),
+                       "41 characters": homemade("a" * 41), "only a symbol": homemade("\u2713"),
+                       "a short name on a long block": homemade("Next", "word " * 20), "lengths missing": homemade("Next", look=dict(spot(hand), full={})),
+                       }.items():
+        done, r = await call
+        check(f"homemade: {what}: only looked at", not done and "only looks" in r["text"], r)
+    done, r = await homemade("Next", look=spot(part(role="button"), part(tag="body")))
+    check("homemade: covered: no click", not done and "covered" in r["text"], r)
 
 
 async def main():
@@ -231,10 +333,12 @@ async def main():
     except S.Refused:
         refused = True
     check("peek is Zov's own: not a terminal command", refused and CLI.parse(["peek", "1"]) is None)
-    reply, seen = await asyncio.gather(zov._ask(zov._browsers[0], "peek", {"n": 1}), chrome.answer(ok=True, texts={}))
-    check("...and Zov can send it to the browser", reply["ok"] and seen["cmd"] == "peek" and seen["args"] == {"n": 1}, seen)
+    before = chrome.looked
+    await asyncio.gather(terminal("click", "7"), chrome.answer(ok=True, role="button"))
+    check("...and Zov looks once before a click", chrome.looked == before + 1)
 
     await naming(zov, chrome, reports)
+    await on_top(zov, chrome)
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
     for bad in (["type", "1", "a\nb"], ["type", "1", "a\tb"], ["type", "1", "a\u2028b"], ["open", "file:///etc/passwd"],
@@ -250,16 +354,15 @@ async def main():
         check(f"refused by Zov too: {bad!r}", refused)
 
     async def slow():
-        message = await asyncio.to_thread(chrome.read)
+        message = await chrome.next()
         second = await terminal("scroll", "down")
         chrome.send({"id": message["id"], "ok": True, "role": "button"})
         return second
     r, second = await asyncio.gather(terminal("click", "1"), slow())
     check("a second command while one runs is refused", r["ok"] and not second["ok"] and "still running" in second["text"], second)
 
-    r = await terminal("click", "1")   # the fake browser never answers this one
+    r, _ = await asyncio.gather(terminal("click", "1"), chrome.next())   # the click itself is never answered
     check("no answer in time is reported", not r["ok"] and "didn't answer" in r["text"], r)
-    await asyncio.to_thread(chrome.read)
 
     await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
     other = FakeBrowser("chrome")

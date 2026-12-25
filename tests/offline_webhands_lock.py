@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -207,6 +208,7 @@ export function insert(text) { if (active) active.value += text; }
 export function change(what, id, value) {
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
+  if (what === 'coverNow') body.add(E('div', { role: 'button' }, ['Cover'])).rect = byId[id].rect;
   if (what === 'cover') {
     hover = () => {
       const cover = body.add(E('div', { role: 'button' }, ['Cover'], { style: { cursor: 'pointer' } }));
@@ -314,8 +316,10 @@ check("the read frame reports its title, address and password field",
 steps = [["reply", "list"]]
 for label in ("Notes", "Lines", "Password", "Draft", "Reply", "Send it"):
     steps.append(["reply", "peek", {"n": n[label]}])
-steps += [["reply", "type", {"n": n["Empty"], "text": "hello"}], ["reply", "type", {"n": n["Notes"], "text": "more"}],
-          ["reply", "peek", {"n": n["Empty"]}], ["reply", "click", {"n": n["Send it"]}], ["reply", "list"]]
+steps += [["reply", "peek", {"n": n["Empty"]}], ["reply", "type", {"n": n["Empty"], "text": "hello"}],
+          ["reply", "peek", {"n": n["Notes"]}], ["reply", "type", {"n": n["Notes"], "text": "more"}],
+          ["reply", "peek", {"n": n["Empty"]}],
+          ["reply", "peek", {"n": n["Send it"]}], ["reply", "click", {"n": n["Send it"]}], ["reply", "list"]]
 r = start("c", *steps, secret=SECRET)
 replies = r["results"]
 check("every list, peek, type and click answered", all(x["ok"] for x in replies),
@@ -323,17 +327,18 @@ check("every list, peek, type and click answered", all(x["ok"] for x in replies)
 check("typed text never appears in any reply", SECRET not in json.dumps(replies),
       json.dumps(replies)[max(0, json.dumps(replies).find(SECRET) - 150):][:200])
 check("...including what Zov itself just typed", "hello" not in json.dumps(replies), "")
-check("an empty box reads filled once Zov typed in it", replies[-3]["filled"] is True, replies[-3])
+check("an empty box reads filled once Zov typed in it", replies[-4]["filled"] is True, replies[-4])
 
 r = start("c", ["reply", "list"], ["page", "attr", "send", "Now with a title"],
-          ["ask", "click", {"n": n["Send it"]}], ["ask", "peek", {"n": n["Send it"]}], secret=SECRET)
-check("a text that changed since list: no click", r["results"][-2:] == ["gone", "gone"] and "mousePressed" not in r["input"], r["results"][-2:])
+          ["ask", "peek", {"n": n["Send it"]}], ["ask", "click", {"n": n["Send it"]}], secret=SECRET)
+check("a text that changed since list: no click", r["results"][-2:] == ["gone", "changed"] and "mousePressed" not in r["input"], r["results"][-2:])
 r = start("c", ["reply", "list"], ["page", "inner", "icon", "Archive"],
-          ["ask", "click", {"n": icon[0]["n"]}], secret=SECRET)
-check("...an icon's name changing counts too", r["results"][-1] == "gone" and "mousePressed" not in r["input"], r["results"][-1])
+          ["ask", "peek", {"n": icon[0]["n"]}], ["ask", "click", {"n": icon[0]["n"]}], secret=SECRET)
+check("...an icon's name changing counts too", r["results"][-2:] == ["gone", "changed"] and "mousePressed" not in r["input"], r["results"][-1])
 
 for step in (["loads"], ["address", "main"]):
-    r = start("c", ["reply", "list"], step, ["ask", "click", {"n": n["Send it"]}], secret=SECRET)
+    r = start("c", ["reply", "list"], ["ask", "peek", {"n": n["Send it"]}], step,
+              ["ask", "click", {"n": n["Send it"]}], secret=SECRET)
     check(f"numbers from before the page changed point at nothing ({step[0]})",
           r["results"][-1] == "gone" and "mousePressed" not in r["input"], r["results"][-1])
 
@@ -346,6 +351,38 @@ r = start("c", ["reply", "list"], ["page", "cover", "send"], ["reply", "peek", {
 under = r["results"][-1]["under"]
 check("peek sees what appears on hover, and its cursor", not under["inside"] and under["chain"][0]["role"] == "button"
       and under["chain"][0]["cursor"] == "pointer", under)
+
+
+# One look, one click: the extension presses only what Zov has just looked at, unchanged.
+send, empty = {"n": n["Send it"]}, {"n": n["Empty"], "text": "x"}
+
+
+def pressed(r):
+    return "mousePressed" in r["input"] or "Input.insertText" in r["input"]
+
+
+def together(cases):
+    """Independent page visits, a few at a time: name -> what start() gave for its steps after the list."""
+    with ThreadPoolExecutor(4) as pool:
+        runs = {name: pool.submit(start, "c", ["reply", "list"], *steps, secret=SECRET) for name, steps in cases.items()}
+        return {name: run.result() for name, run in runs.items()}
+
+
+look = ["ask", "peek", send]
+click = ["ask", "click", send]
+cases = {"without a look: no click": [click], "without a look: nothing typed": [["ask", "type", empty]],
+         "a look at one number is no look at another": [look, ["ask", "type", empty]],
+         "a new list ends an old look": [look, ["reply", "list"], click]}
+for what, change in (("something slid over it", "coverNow"), ("one of its texts changed", "attr")):
+    for cmd, args, where in (("click", send, "send"), ("type", empty, "empty")):
+        cases[f"after the look {what}: no {cmd}"] = [["ask", "peek", args], ["page", change, where, "New"], ["ask", cmd, args]]
+got = together({**cases, "twice": [look, click, click], "once": [look, click]})
+for name in cases:
+    check(name, got[name]["results"][-1] == "changed" and not pressed(got[name]), got[name]["results"][1:])
+check("a look is good for one click only", got["twice"]["results"][1:] == ["ok", "ok", "changed"]
+      and got["twice"]["input"].count("mousePressed") == 1, got["twice"]["results"][1:])
+check("the mouse is moved before the look, never between the look and the press",
+      got["once"]["input"] == ["mouseMoved", "mousePressed", "mouseReleased"], got["once"]["input"])
 
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"{sum(RESULTS)}/{len(RESULTS)} passed")

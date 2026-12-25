@@ -56,6 +56,8 @@ FAILURES = {
     "no_list": "Nothing is listed yet, so nothing was done. Run list first.",
     "page_changed": "The page changed since the list, so nothing was done. Run list again.",
     "unnamed": "Number {n} has no name Zov can read, so it wasn't pressed.",
+    "look_only": "Number {n} isn't clearly a button, so Zov only looks at it. Nothing was clicked.",
+    "changed": "Something about number {n} changed just before the click, so nothing was done. Run list again.",
     "no_tab": "There is no browser tab in front to use, so nothing was done.",
     "terminal_off": "Terminal commands only work when Zov is started in developer mode (make dev).",
     "tab_closed": "The listed tab was closed, so nothing was done. Run list on another tab.",
@@ -366,6 +368,17 @@ class WebHandsServer:
             self._keep_list(browser, reply, since)
         return reply
 
+    async def _press(self, browser: _Browser, cmd: str, args: dict) -> dict:
+        """A click, or the click before typing: judged on the last list, then on a fresh look with the
+        mouse already there. The extension clicks only if nothing changed since that look."""
+        checks.check_named(self._item(browser, args["n"]))
+        look = await self._ask(browser, "peek", {"n": args["n"]})
+        if not look.get("ok"):
+            return look
+        checks.check_on_top(look)
+        checks.check_kind(look)
+        return await self._ask(browser, cmd, args)
+
     async def _run(self, message: dict) -> dict:
         started = time.monotonic()
         cmd, args, name = "?", {}, ""
@@ -387,9 +400,7 @@ class WebHandsServer:
                 if cmd in ("list", "open") and name != self._current:
                     for other in [b for b in self._browsers if b.name == self._current]:
                         await self._ask(other, "end", {})  # one locked tab at a time
-                if cmd in ("click", "type"):
-                    checks.check_named(self._item(browser, args["n"]))
-                reply = await self._ask(browser, cmd, args)
+                reply = await (self._press if cmd in ("click", "type") else self._ask)(browser, cmd, args)
                 if reply.get("ok") and cmd != "end":
                     self._use(name)
             finally:

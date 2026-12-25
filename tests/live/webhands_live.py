@@ -86,6 +86,29 @@ const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'facts'
 addEventListener('click',e=>say('click',e.target.id,'',e.isTrusted),true);
 say('ready');
 </script>"""
+# What is on top, and homemade buttons. Every click that lands is recorded with what it landed on.
+OVER = """<!doctype html><title>Over</title><body style="margin:0;font:16px sans-serif"><style>
+.b{display:inline-block;padding:8px 30px;margin:4px;border:1px solid} .hand{cursor:pointer} .long{width:600px;display:block}
+.pop{display:none;position:fixed;inset:0;background:#eee}</style>
+<button id=plain style="padding:12px 40px"><svg width=30 height=20><rect width=30 height=20></rect></svg><span>Plain</span></button>
+<div id=good class="b hand" onclick="1">Homemade good</div> <div id=arrow class=b onclick="1">Homemade arrow</div>
+<div id=forty class="b hand" onclick="1">%(forty)s</div> <div id=many class="b hand" onclick="1">%(forty)sb</div>
+<div id=sign class="b hand" onclick="1">&#10003;</div>
+<div id=block class="b hand long" onclick="1" aria-label="Short name">A long block of words that goes on for much longer than forty</div>
+<div id=under style="position:relative" class="b hand" onclick="1">Homemade covered<span style="position:absolute;inset:0;opacity:0" role=button>x</span></div>
+<div id=late class="b hand" onclick="1" onmouseenter="pop1.style.display='block'">Homemade late</div>
+<div id=shy class="b hand" onclick="1" onmouseenter="pop2.style.display='block'">Homemade shy</div>
+<div id=box contenteditable aria-label=Message style="border:1px solid;width:300px;height:40px;position:relative"
+ onmouseenter="inner.style.display='block'"><div id=inner role=button contenteditable=false
+ style="display:none;position:absolute;inset:0;background:#ddd">Homemade send</div></div>
+<div id=pop1 class=pop>Plain cover</div><div id=pop2 class="pop hand" role=button>Pop button</div><script>
+const say=(e,d,v,t)=>navigator.sendBeacon('/log?'+new URLSearchParams({p:'over',e,d:d||'',v:v??'',t:t??''}));
+addEventListener('click',e=>say('click',e.target.closest('[id]')?.id,'',e.isTrusted),true);
+addEventListener('mousedown',e=>say('down',e.target.closest('[id]')?.id),true);
+addEventListener('input',e=>say('input',e.target.id),true);
+say('ready');
+</script>"""
+FORTY = "a homemade button of forty characters ab"
 CARD = """<!doctype html><title>Card frame</title><input autocomplete=cc-number aria-label=Card>"""
 
 
@@ -102,9 +125,9 @@ class Pages(http.server.BaseHTTPRequestHandler):
         body = b""
         if url.path == "/log":
             LOG.append((query["p"], query["e"], query["d"], query["v"], query["t"]))
-        elif url.path in ("/p", "/frame", "/facts", "/card"):
-            page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD}[url.path]
-            body = (page % {"n": query.get("n", "x"), "port": self.server.server_port}).encode()
+        elif url.path in ("/p", "/frame", "/facts", "/card", "/over"):
+            page = {"/p": PAGE, "/frame": FRAME, "/facts": FACTS, "/card": CARD, "/over": OVER}[url.path]
+            body = (page % {"n": query.get("n", "x"), "forty": FORTY, "port": self.server.server_port}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -248,7 +271,9 @@ def refused(run, what):
     mark = len(LOG)
     for words in (("list",), ("click", "1"), ("type", "1", "x"), ("scroll", "down"), ("open", run.url("never"))):
         code, out = run.say(*words)
-        run.check(what, code == 1 and "Not allowed" in out, f"{words[0]}: {out}")
+        # Without a list Zov refuses these two itself, before asking the browser.
+        why = "Run list" if words[0] in ("click", "type") else "Not allowed"
+        run.check(what, code == 1 and why in out, f"{words[0]}: {out}")
     time.sleep(0.5)
     # A reopened profile reloads its own earlier tabs, so only the page a refused "open" asked for counts as a load.
     reached = [r for r in LOG[mark:] if r[1] in ("click", "input", "scroll") or (r[0], r[1]) == ("never", "ready")]
@@ -292,7 +317,7 @@ def refusals(run, page):
     mark = len(LOG)
     code, out = run.say("click", number)
     run.check("a number from the previous page is refused",
-              code == 1 and "no longer there" in out and not seen(page, "click", "press", mark, 0.5), out)
+              code == 1 and "page changed" in out and not seen(page, "click", "press", mark, 0.5), out)
 
 
 def facts(run, zov, loop):
@@ -340,6 +365,7 @@ def facts(run, zov, loop):
     time.sleep(1.0)
     reply = ask("list")
     items = {i["label"]: i for i in reply.get("items", [])}
+    ask("peek", {"n": items.get("Empty", {}).get("n", 999)})
     typed = ask("type", {"n": items.get("Empty", {}).get("n", 999), "text": TYPED + "-new"})
     run.check("facts: Zov typed in the empty box", typed.get("ok"), typed)
     ask("list")
@@ -352,6 +378,32 @@ def facts(run, zov, loop):
     code, out = run.say("click", str(items.get("first", {}).get("n", 999)))
     run.check("a text changed since list: no click", code == 1 and "no longer there" in out
               and not seen("facts", "click", "tagged", mark, 0.5), out)
+    run.say("end")
+
+
+def over(run):
+    """Fix 1 and the homemade buttons: what gets clicked on a real page, and what doesn't. A page for each."""
+    assert len(FORTY) == 40
+    cases = (("Plain", "plain", "click", ""), ("Homemade good", "good", "click", ""), (FORTY, "forty", "click", ""),
+             ("Homemade arrow", "arrow", "click", "only looks"), (FORTY + "b", "many", "click", "only looks"),
+             ("\u2713", "sign", "click", "only looks"), ("Short name", "block", "click", "only looks"),
+             ("Homemade late", "late", "click", "covered"), ("Homemade shy", "shy", "click", "covered"),
+             ("Message", "box", "type", "covered"))
+    for label, ident, cmd, why in cases:
+        mark = len(LOG)
+        run.say("open", f"http://127.0.0.1:{run.port}/over")
+        seen("over", "ready", since=mark, wait=10)
+        _, numbers, listing = run.listed()
+        run.check("over: something fully covered isn't listed", "Homemade covered" not in numbers, listing)
+        mark = len(LOG)
+        code, out = run.say(cmd, str(numbers.get(label, 999)), *(["hello"] if cmd == "type" else []))
+        if why:
+            run.check(f"over: {ident}: refused", code == 1 and why in out, out)
+            run.check(f"over: {ident}: nothing pressed or typed", not seen("over", "down", since=mark, wait=0.4)
+                      and not seen("over", "input", since=mark, wait=0), LOG[mark:])
+        else:
+            got = seen("over", "click", ident, mark)
+            run.check(f"over: {ident}: clicked", code == 0 and got and got[4] == "true", out)
     run.say("end")
 
 
@@ -441,6 +493,7 @@ def browser_run(name, desk, port):
         run.check("the shortcut allows, and the bubble says so",
                   REPORTS and "Browser allowed" in REPORTS[-1][0], REPORTS[-1:])
         facts(run, zov, loop)
+        over(run)
         values = fresh_values()
         actions(run, mine, "visible", values)
         for i in range(3):

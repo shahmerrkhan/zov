@@ -24,6 +24,7 @@ async function list() {
     await send(t, 'Runtime.releaseObjectGroup', { objectGroup: 'zov' }, sessionId).catch(() => {});
   }
   t.items.clear();
+  t.looked = null;
   let { frames, skipped } = await readFrames(t);
   const items = [];
   const facts = await frameFacts(t, frames);
@@ -85,27 +86,53 @@ async function mouse(t, events) {
   t.onDialog = null;
 }
 
-const press = (t, x, y, modifiers = 0) => mouse(t, [{ type: 'mouseMoved', x, y, modifiers },
-  ...['mousePressed', 'mouseReleased'].map((type) => ({ type, x, y, modifiers, button: 'left', clickCount: 1 }))]);
+// What is at the spot right now. `state` is everything Zov judges, to notice when any of it changes.
+async function look(t, { item, x, y, local, frames, frame }) {
+  let seen, under;
+  try {
+    seen = await onElement(t, item.sessionId, item.objectId, 'describe');
+    under = await onElement(t, item.sessionId, item.objectId, 'under', local.x, local.y);
+  } catch {
+    throw new Fail('gone');
+  }
+  const at = await origin(t, frames, frame);
+  const still = Math.abs(at.x + local.x - x) < 1 && Math.abs(at.y + local.y - y) < 1; // its frame didn't move
+  under.uncovered = still && await uncovered(t, frames, frame, x, y);
+  return { seen, under, state: JSON.stringify([seen.connected, seen.role, seen.label, wording(seen), under]) };
+}
 
 // Moves the mouse to number n, lets hover effects happen, then says what is there now. No click.
 async function peek({ n }) {
   const t = await current();
-  const { item, x, y, local, frames, frame } = await locate(t, n);
-  await mouse(t, [{ type: 'mouseMoved', x, y }]);
+  t.looked = null;
+  const spot = await locate(t, n);
+  await mouse(t, [{ type: 'mouseMoved', x: spot.x, y: spot.y }]);
   await sleep(150);
-  let seen;
-  try {
-    seen = await onElement(t, item.sessionId, item.objectId, 'describe');
-  } catch {
-    throw new Fail('gone');
-  }
-  const under = await onElement(t, item.sessionId, item.objectId, 'under', local.x, local.y);
-  under.uncovered = await uncovered(t, frames, frame, x, y);
-  const facts = await frameFacts(t, frames);
+  const { seen, under, state } = await look(t, spot);
+  const facts = await frameFacts(t, spot.frames);
+  t.looked = { n, spot, state, when: Date.now() };
+  const { frame } = spot;
   return { role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
     full: seen.full, under, frame: facts.index.get(frame.id), frames: facts.frames };
 }
+
+// The spot Zov has just looked at and judged, and only while nothing there has changed since.
+// Every click goes through here, right before the button goes down; the mouse is already there.
+function looked(t, n) {
+  if (!t.items.has(n)) throw new Fail(n <= t.listed ? 'gone' : 'no_number');
+  if (t.looked?.n !== n || Date.now() - t.looked.when > 10000) throw new Fail('changed');
+  return t.looked.spot;
+}
+
+async function judged(t, n) {
+  looked(t, n);
+  const last = t.looked;
+  t.looked = null; // one look, one click
+  if ((await look(t, last.spot)).state !== last.state) throw new Fail('changed');
+}
+
+const press = (t, x, y, modifiers = 0) => mouse(t, ['mousePressed', 'mouseReleased']
+  .map((type) => ({ type, x, y, modifiers, button: 'left', clickCount: 1 })));
 
 // Clicks, and if the click opens a tab in front of the user, puts their tab straight back. Only a
 // click the locked page itself answered by opening something (or our own Ctrl+click) counts, so a
@@ -149,11 +176,12 @@ async function clickKeepingPlace(t, x, y, newTabLink) {
 
 async function click({ n }) {
   const t = await current();
-  const { item, x, y } = await locate(t, n);
+  const { item, x, y } = looked(t, n);
   if (item.role === 'dropdown') throw new Fail('dropdown');
   if (item.role === 'file picker') throw new Fail('file_picker');
   const newTabLink = await onElement(t, item.sessionId, item.objectId, 'opensTab');
   t.fileAsked = false;
+  await judged(t, n);
   const result = await clickKeepingPlace(t, x, y, newTabLink);
   if (t.fileAsked) throw new Fail('file_asked');
   return { role: item.role, ...result };
@@ -164,7 +192,7 @@ const plain = (s) => s.replace(/\u00a0/g, ' ').replace(/\n+$/, '');
 // Adds text after what the box holds. If that can't be done without wiping, nothing is typed.
 async function type({ n, text }) {
   const t = await current();
-  const { item, x, y } = await locate(t, n);
+  const { item, x, y } = looked(t, n);
   if (item.role === 'password box') throw new Fail('password');
   if (item.role !== 'text box') throw new Fail('not_a_box');
   const ask = (operation) => onElement(t, item.sessionId, item.objectId, operation);
@@ -174,6 +202,7 @@ async function type({ n, text }) {
   const old = before.value;
   const gap = old && !/\s$/.test(old) && !/^\s/.test(text) ? ' ' : '';
   if (before.max !== null && old.length + gap.length + text.length > before.max) throw new Fail('too_long');
+  await judged(t, n);
   await press(t, x, y);
   await sleep(150);
   const where = await ask('toEnd');

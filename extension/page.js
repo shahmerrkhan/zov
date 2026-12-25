@@ -132,12 +132,31 @@ export function pageAgent(element, operation, x, y) {
     return top;
   }
 
+  // What holds this element, stepping over shadow roots.
+  function outer(node) {
+    let next = up(node);
+    while (next && next.nodeType !== 1) next = up(next);
+    return next;
+  }
+  const cursorOf = (node) => (node ? getComputedStyle(node).cursor : '');
+  // The item, or the label that stands for it.
+  const itself = (node, el) => node === el || (node.localName === 'label' && node.control === el);
+  // The box behind an item that is itself a label.
+  const own = (node, el) => el.localName === 'label' && el.control === node;
+
+  // Would a click on this part of the page, inside the item, be its own click and not the item's?
+  function another(node, el) {
+    if (node.nodeType !== 1 || own(node, el)) return false;
+    return node.matches(`${NATIVE},[role],[onclick],[tabindex],iframe,frame,object,embed,audio,video`)
+      || (node.localName === 'label' && Boolean(node.control))
+      || (node.isContentEditable && !el.isContentEditable)
+      || (cursorOf(node) === 'pointer' && cursorOf(outer(node)) !== 'pointer');
+  }
+
   function hits(el, px, py) {
     for (let node = topAt(px, py); node; node = up(node)) {
-      if (node === el) return true;
-      if (node.localName === 'label' && node.control === el) return true;
-      // Another control sits between the point and the element: a click there would be its click.
-      if (node.matches?.(NATIVE) && !(el.localName === 'label' && el.control === node)) return false;
+      if (itself(node, el)) return true;
+      if (another(node, el)) return false;
     }
     return false;
   }
@@ -204,8 +223,8 @@ export function pageAgent(element, operation, x, y) {
         onclick: node.hasAttribute('onclick'), tabindex: node.hasAttribute('tabindex'),
         editable: Boolean(node.isContentEditable),
         control: node.localName === 'label' && Boolean(node.control) && node.control !== element,
-        cursor: getComputedStyle(node).cursor.slice(0, 100), item: node === element });
-      if (node === element) break;
+        own: own(node, element), cursor: cursorOf(node).slice(0, 100), item: itself(node, element) });
+      if (itself(node, element)) break;
     }
     return { inside: chain.some((node) => node.item), chain };
   }
