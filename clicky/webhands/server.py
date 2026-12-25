@@ -28,6 +28,9 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import checks
+from .checks import Refused
+
 logger = logging.getLogger(__name__)
 
 SOCKET_ENV = "ZOV_WEBHANDS_SOCKET"
@@ -51,6 +54,8 @@ FAILURES = {
     "two_browsers": "Two copies of {browser} are connected, so nothing was done. Close one.",
     "not_allowed": "Not allowed, so nothing was done. In the browser, click the Zov icon or press Ctrl+Shift+Y. It stays on.",
     "no_list": "Nothing is listed yet, so nothing was done. Run list first.",
+    "page_changed": "The page changed since the list, so nothing was done. Run list again.",
+    "unnamed": "Number {n} has no name Zov can read, so it wasn't pressed.",
     "no_tab": "There is no browser tab in front to use, so nothing was done.",
     "terminal_off": "Terminal commands only work when Zov is started in developer mode (make dev).",
     "tab_closed": "The listed tab was closed, so nothing was done. Run list on another tab.",
@@ -75,12 +80,6 @@ FAILURES = {
     "browser_gone": "The browser disconnected during the command. Check the page.",
     "error": "The browser reported an error, so the command may not have happened.",
 }
-
-
-class Refused(Exception):
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
 
 
 def socket_path() -> Path | None:
@@ -209,6 +208,10 @@ class WebHandsServer:
         self._busy = False
         self._ids = itertools.count(1)
         self._writers: set[asyncio.StreamWriter] = set()
+        # What the last list said about each number, kept only until the page or the locked tab changes.
+        self._listed: tuple[_Browser, dict[int, dict]] | None = None
+        self._unlisted = "no_list"  # why there is no list: the code a click is refused with
+        self._forgotten = 0         # how many times it was cleared, to notice a change during a list
 
     def _recall(self) -> str:
         try:
@@ -227,6 +230,28 @@ class WebHandsServer:
             self._memory.write_text(name)
         except OSError as exc:
             logger.warning("webhands: couldn't save the browser's name (%s)", type(exc).__name__)
+
+    def _forget_list(self, why: str) -> None:
+        self._listed = None
+        self._unlisted = why
+        self._forgotten += 1
+
+    def _keep_list(self, browser: _Browser, reply: dict, since: int) -> None:
+        if self._forgotten != since:
+            return  # the page changed while it was being listed
+        items = reply.get("items")
+        self._listed = (browser, {item["n"]: item for item in items if isinstance(item, dict)
+                                  and type(item.get("n")) is int} if isinstance(items, list) else {})
+
+    def _item(self, browser: _Browser, n: int) -> dict:
+        """What the list said about number n. Raises Refused when nothing fresh is known."""
+        if self._listed is None:
+            raise Refused(self._unlisted)
+        if self._listed[0] is not browser:
+            raise Refused("no_list")
+        if n not in self._listed[1]:
+            raise Refused("no_number")
+        return self._listed[1][n]
 
     async def start(self) -> None:
         # Zov runs once, so a socket already here is left over. Anything else is not ours to remove.
@@ -279,6 +304,8 @@ class WebHandsServer:
             while True:
                 message = await _read(reader)
                 if "event" in message:
+                    # At once, not in the task below: the next command must already see it.
+                    self._forget_list("page_changed" if message["event"] == "changed" else "no_list")
                     task = asyncio.ensure_future(self._event(browser, message))
                     self._tasks.add(task)
                     task.add_done_callback(self._tasks.discard)
@@ -288,6 +315,8 @@ class WebHandsServer:
                     future.set_result(message)
         finally:
             self._browsers.remove(browser)
+            if self._listed and self._listed[0] is browser:
+                self._forget_list("no_list")
             for future in browser.waiting.values():
                 if not future.done():
                     future.set_result({"ok": False, "code": "browser_gone"})
@@ -319,17 +348,23 @@ class WebHandsServer:
         return found[0]
 
     async def _ask(self, browser: _Browser, cmd: str, args: dict) -> dict:
+        if cmd in ("list", "open", "end"):
+            self._forget_list("no_list")
         number = next(self._ids)
+        since = self._forgotten
         future = asyncio.get_running_loop().create_future()
         browser.waiting[number] = future
         browser.writer.write(json.dumps({"id": number, "cmd": cmd, "args": args}).encode() + b"\n")
         try:
             await browser.writer.drain()
-            return await asyncio.wait_for(future, self._timeout)
+            reply = await asyncio.wait_for(future, self._timeout)
         except TimeoutError:
             return {"ok": False, "code": "no_answer"}
         finally:
             browser.waiting.pop(number, None)
+        if cmd == "list" and reply.get("ok"):
+            self._keep_list(browser, reply, since)
+        return reply
 
     async def _run(self, message: dict) -> dict:
         started = time.monotonic()
@@ -352,6 +387,8 @@ class WebHandsServer:
                 if cmd in ("list", "open") and name != self._current:
                     for other in [b for b in self._browsers if b.name == self._current]:
                         await self._ask(other, "end", {})  # one locked tab at a time
+                if cmd in ("click", "type"):
+                    checks.check_named(self._item(browser, args["n"]))
                 reply = await self._ask(browser, cmd, args)
                 if reply.get("ok") and cmd != "end":
                     self._use(name)

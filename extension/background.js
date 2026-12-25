@@ -3,7 +3,7 @@
 import { actions } from './actions.js';
 import { Fail } from './debugger.js';
 import { isAllowed, onUserClicks, setAllowed, showBadge } from './permission.js';
-import { end, onUserCancels } from './task.js';
+import { end, onPageChanges, onUserCancels } from './task.js';
 
 const HOST = 'com.zov.hands';
 let port = null;
@@ -48,6 +48,7 @@ onUserClicks(() => {
   }).catch(() => {});
 });
 onUserCancels(() => tell({ event: 'off' }));
+onPageChanges(() => tell({ event: 'changed' }));
 
 // Listening for these wakes the extension when the browser starts.
 chrome.runtime.onStartup.addListener(connect);

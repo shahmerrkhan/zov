@@ -96,6 +96,10 @@ const steps = {
   cancel: async () => { await onDetach.fire({ tabId: front }, 'canceled_by_user'); await settle(); },
   close: async () => { closed.add(front); await onDetach.fire({ tabId: front }, 'target_closed');
     await onRemoved.fire(front); await settle(); },
+  loads: async (parentId) => { await chrome.debugger.onEvent.fire({ tabId: front }, 'Page.frameNavigated',
+    { frame: { id: parentId ? 'inner' : 'main', parentId } }); },
+  address: async (frameId) => { await chrome.debugger.onEvent.fire({ tabId: front }, 'Page.navigatedWithinDocument',
+    { frameId, url: 'https://example.org/other' }); },
   front: async (id) => { front = id; },
   zovGone: async () => { await port.onDisconnect.fire(); await new Promise((done) => setTimeout(done, 3300)); },
 };
@@ -273,6 +277,12 @@ check("...and it stays off after a restart", r["results"] == ["not_allowed"], r)
 r = start("b", ["click"], ["ask", "list"])
 check("a click after that allows again", r["results"] == ["ON", "ok"], r)
 
+for what, step, told in (("a page load", ["loads"], True), ("an address change without a load", ["address", "main"], True),
+                         ("a frame inside loading", ["loads", "main"], False),
+                         ("a frame inside changing its address", ["address", "inner"], False)):
+    r = start("b", ["ask", "list"], step)
+    check(f"{what}: Zov is {'told' if told else 'not told'}", r["told"] == (["changed"] if told else []), r["told"])
+
 # What the extension reports, from the real page.js on the stand-in page.
 SECRET = "zqxtyped"
 r = start("c", ["click"], ["reply", "list"], secret=SECRET)
@@ -321,6 +331,11 @@ check("a text that changed since list: no click", r["results"][-2:] == ["gone", 
 r = start("c", ["reply", "list"], ["page", "inner", "icon", "Archive"],
           ["ask", "click", {"n": icon[0]["n"]}], secret=SECRET)
 check("...an icon's name changing counts too", r["results"][-1] == "gone" and "mousePressed" not in r["input"], r["results"][-1])
+
+for step in (["loads"], ["address", "main"]):
+    r = start("c", ["reply", "list"], step, ["ask", "click", {"n": n["Send it"]}], secret=SECRET)
+    check(f"numbers from before the page changed point at nothing ({step[0]})",
+          r["results"][-1] == "gone" and "mousePressed" not in r["input"], r["results"][-1])
 
 r = start("c", ["reply", "list"], ["reply", "peek", {"n": n["Send it"]}], secret=SECRET)
 under = r["results"][-1]["under"]

@@ -80,10 +80,92 @@ async def connected(zov, count):
     return False
 
 
+def thing(n, label="", role="button", **more):
+    """One item as the extension lists it. Its texts can be given one by one."""
+    texts = dict(dict.fromkeys(("label", "visible", "title", "value", "alt", "name", "description", "inner"), ""),
+                 visible=label)
+    texts.update(more.pop("texts", {}))
+    return dict({"n": n, "role": role, "label": label, "filled": False, "input": "", "texts": texts,
+                 "full": {"label": len(label), "visible": len(label)}, "frame": 0}, **more)
+
+
+def as_shown(items):
+    return [{k: i[k] for k in ("n", "role", "label", "filled")} for i in items]
+
+
 async def terminal(*words):
     message = CLI.parse(list(words))
     assert message is not None, words
     return await asyncio.to_thread(CLI.ask, message)
+
+
+async def naming(zov, chrome, reports):
+    """Commit 1: nothing unnamed is pressed, judged on what the last list said and only while it is fresh."""
+    async def listing(*items):
+        await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=list(items), skipped=0))
+
+    async def refused(*words):
+        """The command's answer; the browser must have been sent nothing."""
+        ids = next(zov._ids)
+        r = await terminal(*words)
+        return r if not r["ok"] and next(zov._ids) == ids + 1 else {"text": "it reached the browser", **r}
+
+    nameless = {
+        "no text at all": thing(1),
+        "only an HTML name": thing(1, texts={"name": "submit_btn"}),
+        "only a description": thing(1, texts={"description": "Sends the form"}),
+        "only blanks and invisible characters": thing(1, texts={"visible": "\u200b \u00ad\u2060"}),
+        "only an icon font's private code": thing(1, texts={"visible": "\ue8b6"}),
+        "a checkbox without words": thing(1, role="checkbox"),
+        "a button-type input without words": thing(1, input="button"),
+        "texts missing from the report": {"n": 1, "role": "button", "label": ""},
+        "texts that aren't texts": dict(thing(1), texts=[SECRET]),
+    }
+    for what, item in nameless.items():
+        await listing(item)
+        r = await refused("click", "1")
+        check(f"unnamed, not pressed: {what}", "no name Zov can read" in r["text"], r)
+    named = {kind: thing(1, texts={kind: "Next"}) for kind in ("label", "visible", "title", "value", "alt", "inner")}
+    named |= {"a symbol": thing(1, "\u2713"), "a word in another script": thing(1, "\u6b21"),
+              "a bare submit input": thing(1, input="submit"), "a text box without a name": thing(1, role="text box")}
+    for what, item in named.items():
+        await listing(item)
+        r, _ = await asyncio.gather(terminal("click", "1"), chrome.answer(ok=True, role="button"))
+        check(f"named, pressed: {what}", r["ok"], r)
+
+    await listing(thing(1, "Next"))
+    r = await refused("click", "2")
+    check("a number that isn't in the list is refused by Zov", "no number 2" in r["text"], r)
+    chrome.send({"event": "changed"})
+    await asyncio.sleep(0.2)
+    before = len(reports)
+    for words in (("click", "1"), ("type", "1", "x")):
+        r = await refused(*words)
+        check(f"the page changed: {words[0]} refused, list again", "page changed" in r["text"] and "list again" in r["text"], r)
+    check("...told in the bubble only as an answer to a command", len(reports) == before + 2, reports[before:])
+    await listing(thing(1, "Next"))
+    r, _ = await asyncio.gather(terminal("click", "1"), chrome.answer(ok=True, role="button"))
+    check("...and a new list works again", r["ok"], r)
+
+    async def changes_midway():
+        message = await asyncio.to_thread(chrome.read)
+        chrome.send({"event": "changed"})
+        chrome.send({"id": message["id"], "ok": True, "items": [thing(1, "Next")], "skipped": 0})
+    await asyncio.gather(terminal("list"), changes_midway())
+    r = await refused("click", "1")
+    check("a page that changed while it was listed: refused, list again", "list again" in r["text"], r)
+    for what, words, reply in (("a failed list", ("list",), {"ok": False, "code": "error"}),
+                               ("open", ("open", "https://example.org/"), {"ok": True}),
+                               ("end", ("end",), {"ok": True})):
+        await listing(thing(1, "Next"))
+        await asyncio.gather(terminal(*words), chrome.answer(**reply))
+        r = await refused("click", "1")
+        check(f"{what} clears the old list", "Run list" in r["text"], r)
+    await listing(thing(1, "Next"))
+    chrome.send({"event": "allowed"})
+    await asyncio.sleep(0.2)
+    r = await refused("click", "1")
+    check("turning the permission off or on clears it too", "Run list" in r["text"], r)
 
 
 async def main():
@@ -120,10 +202,10 @@ async def main():
     check("when the browser allows, the bubble says so, and until when",
           "Browser allowed" in reports[-1][0] and "until you turn it off" in reports[-1][0], reports[-1])
 
-    items = [{"n": 1, "role": "button", "label": SECRET + "\x1b[2J", "filled": False}]
+    items = [thing(1, SECRET + "\x1b[2J", "text box"), thing(7, "Seven")]
     r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=1))
-    check("list: items reach the terminal", r["ok"] and r["items"] == items, r)
-    check("list: the bubble gets a count, never page text", "1 thing" in reports[-1][0] and SECRET not in reports[-1][0]
+    check("list: items reach the terminal", r["ok"] and r["items"] == as_shown(items), r)
+    check("list: the bubble gets a count, never page text", "2 thing" in reports[-1][0] and SECRET not in reports[-1][0]
           and "embedded" in reports[-1][0], reports[-1])
     out = "\n".join(CLI.format_items(r["items"]))
     check("terminal output can't carry escape codes from a page", "\x1b" not in out and SECRET in out, repr(out))
@@ -140,10 +222,9 @@ async def main():
     r, _ = await asyncio.gather(terminal("click", "1"), chrome.answer(ok=False, code=SECRET))
     check("an unknown failure code becomes a plain error", SECRET not in r["text"] and "error" in r["text"], r)
 
-    deep = dict(items[0], texts={"visible": SECRET}, full={"label": 9}, input="", frame=0)
     frames = [{"url": "https://example.org/" + SECRET, "title": SECRET, "fields": [], "read": True, "parent": None}]
-    r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[deep, "junk"], frames=frames, skipped=0))
-    check("list: the extra facts stay inside Zov", r["ok"] and r["items"] == items and set(r) == {"ok", "text", "items"}, r)
+    r, _ = await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=[*items, "junk"], frames=frames, skipped=0))
+    check("list: the extra facts stay inside Zov", r["ok"] and r["items"] == as_shown(items) and set(r) == {"ok", "text", "items"}, r)
     try:
         S.check_command({"cmd": "peek", "args": {"n": 1}})
         refused = False
@@ -152,6 +233,9 @@ async def main():
     check("peek is Zov's own: not a terminal command", refused and CLI.parse(["peek", "1"]) is None)
     reply, seen = await asyncio.gather(zov._ask(zov._browsers[0], "peek", {"n": 1}), chrome.answer(ok=True, texts={}))
     check("...and Zov can send it to the browser", reply["ok"] and seen["cmd"] == "peek" and seen["args"] == {"n": 1}, seen)
+
+    await naming(zov, chrome, reports)
+    await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
 
     for bad in (["type", "1", "a\nb"], ["type", "1", "a\tb"], ["type", "1", "a\u2028b"], ["open", "file:///etc/passwd"],
                 ["open", "javascript:alert(1)"], ["click", "-1"], ["start", "firefox"], ["scroll", "left"]):
@@ -177,6 +261,7 @@ async def main():
     check("no answer in time is reported", not r["ok"] and "didn't answer" in r["text"], r)
     await asyncio.to_thread(chrome.read)
 
+    await asyncio.gather(terminal("list"), chrome.answer(ok=True, items=items, skipped=0))
     other = FakeBrowser("chrome")
     await connected(zov, 2)
     r = await terminal("list")
@@ -231,12 +316,15 @@ async def main():
     again = S.WebHandsServer(path, lambda text, ok: reports.append((text, ok)), is_relay=lambda _pid: True)
     await again.start()
     check("the relay reconnects when Zov is back", await connected(again, 1))
+    again._listed = (again._browsers[0], {1: thing(1, "Next")})
     for words in (("list",), ("click", "1"), ("open", "https://example.org/"), ("end",)):
         r = await terminal(*words)
         check(f"not in developer mode, the terminal is refused: {words[0]}",
               not r["ok"] and "developer mode" in r["text"] and reports[-1] == (r["text"], False), r)
-    await again.close()
     chrome.close()
+    await connected(again, 0)
+    check("a browser that disconnects takes its list with it", again._listed is None)
+    await again.close()
     check("the relay exits when the browser closes its pipe", chrome.proc.returncode == 0)
 
     # The real browser check: this process is no relay, and a relay not started by a browser is turned away.

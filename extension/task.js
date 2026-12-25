@@ -8,6 +8,15 @@ let cancelled = () => {};
 // Told when the user presses Cancel on the browser's debugging bar.
 export const onUserCancels = (handler) => { cancelled = handler; };
 
+let changed = () => {};
+// Told when the locked page loads again or its address changes: its numbers mean nothing then.
+export const onPageChanges = (handler) => { changed = handler; };
+
+function pageChanged(t) {
+  t.items.clear();
+  changed();
+}
+
 async function prepare(t, sessionId) {
   await send(t, 'Page.enable', {}, sessionId);
   await send(t, 'DOM.enable', {}, sessionId);
@@ -30,11 +39,12 @@ export async function lock(tab) {
   } catch {
     throw new Fail('cannot_debug');
   }
-  task = { tabId: tab.id, behind: null, windowId: tab.windowId, sessions: new Map(), items: new Map(), listed: 0,
+  task = { tabId: tab.id, behind: null, main: null, windowId: tab.windowId, sessions: new Map(), items: new Map(), listed: 0,
     dead: null, dialog: false, onDialog: null, fileAsked: false, opened: false, onOpened: null };
   try {
     await send(task, 'DOM.getDocument', { depth: 0 });
     await prepare(task, '');
+    task.main ??= (await send(task, 'Page.getFrameTree')).frameTree.frame.id;
   } catch {
     await end();
     throw new Fail('cannot_debug');
@@ -82,9 +92,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   } else if (method === 'Page.fileChooserOpened') {
     t.fileAsked = true;
   } else if (method === 'Page.frameNavigated') {
-    // A new page: its old numbers mean nothing.
-    if (!source.sessionId && !params.frame.parentId) t.items.clear();
-    else for (const [n, item] of t.items) if (item.frameId === params.frame.id) t.items.delete(n);
+    if (!source.sessionId && !params.frame.parentId) {
+      t.main = params.frame.id;
+      pageChanged(t);
+    } else for (const [n, item] of t.items) if (item.frameId === params.frame.id) t.items.delete(n);
+  } else if (method === 'Page.navigatedWithinDocument') {
+    if (!source.sessionId && params.frameId === t.main) pageChanged(t);
   }
 });
 
