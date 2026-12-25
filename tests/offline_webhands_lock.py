@@ -158,6 +158,12 @@ class Element {
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return name in this.attrs; }
   get name() { return this.attrs.name ?? ''; }
+  get type() { // as a browser says it: no type, or one it doesn't know, is "text"
+    const known = ['password', 'search', 'email', 'url', 'tel', 'number', 'submit', 'button', 'reset', 'checkbox'];
+    return known.includes(this.attrs.type) ? this.attrs.type : 'text';
+  }
+  get options() { return this.querySelectorAll('option'); }
+  get selectedOptions() { return this.options.slice(0, 1); }
   get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
   get isContentEditable() { return 'contenteditable' in this.attrs || Boolean(this.parentElement?.isContentEditable); }
   get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }
@@ -177,7 +183,9 @@ class Element {
 }
 const body = new Element('body');
 const document = {
-  title: 'A page', childNodes: [body],
+  title: 'A page', childNodes: [body], documentElement: body,
+  createRange: () => ({ selectNodeContents(node) { this.node = node; },
+    getClientRects() { return this.node.parentNode.getClientRects(); } }),
   querySelectorAll: (s) => [body, ...under(body)].filter((el) => s === '*' || el.matches(s)),
   querySelector: (s) => document.querySelectorAll(s)[0] ?? null,
   getElementById: (id) => byId[id] ?? null,
@@ -250,6 +258,42 @@ function seal(host, kids) {
   sealedRoots.push(root);
   return host;
 }
+// The password rule's pages, one thing each, all on show.
+function on(el) { el.rect = { left: 0, right: 300, top: 900, bottom: 918, width: 300, height: 18 }; el.childNodes.filter((c) => c.nodeType === 1).forEach(on); return el; }
+function rule(which) {
+  body.childNodes.length = 0;
+  on(body);
+  const add = (...els) => els.forEach((el) => body.add(on(el)));
+  const div = (...kids) => E('div', {}, kids);
+  const inline = (...kids) => E('span', {}, kids, { style: { display: 'inline' } });
+  const box = (attrs = {}, more = {}) => E('input', attrs, [], more);
+  const word = div('Password');
+  const cases = {
+    required: () => add(div('Password', box(), inline('Required'))),
+    show: () => add(div('Password', box(), inline('Show'))),
+    far: () => add(div('Forgot your PASSWORD?'), ...Array.from({ length: 40 }, () => div('filler')), div(div(box()))),
+    sealedword: () => { const host = div(); add(div(box()), host); seal(host, [on(div('Passwords'))]); },
+    sealedbox: () => { const host = div(); add(word, host); seal(host, [on(box())]); },
+    glued: () => add(div(inline('Password'), inline('Required')), box()),
+    split: () => add(div(inline('Pass'), inline('word')), box()),
+    one: () => add(div('1Password'), box()),
+    less: () => add(div('Passwordless'), box()),
+    unknown: () => add(word, box({ type: 'txt' })),
+    placeholder: () => add(box({ placeholder: 'Password' })),
+    button: () => add(box({ type: 'submit' }, { value: 'Reset password' }), box()),
+    choice: () => add(E('select', {}, [E('option', {}, ['Password'])]), box()),
+    styled: () => add(E('div', {}, [], { after: '"password"' }), box()),
+    others: () => add(word, box({ type: 'search' }), box({ type: 'email' }), box({ type: 'url' }), box({ type: 'tel' }),
+      box({ type: 'number' }), E('textarea', {}, [])),
+    noword: () => add(div('Name', box())),
+    typed: () => add(box({}, { value: 'password' }), E('textarea', {}, ['password'], { value: 'password' }),
+      E('div', { contenteditable: '' }, ['my password']), E('div', { role: 'textbox' }, ['password'])),
+    hidden: () => add(E('div', {}, ['password'], { style: { display: 'none' } }),
+      E('div', {}, ['password'], { style: { visibility: 'hidden' } }), E('div', { 'aria-label': 'password' }, []), box()),
+    hiddenbox: () => add(word, box({}, { style: { display: 'none' } })),
+  };
+  cases[which]();
+}
 export const snapshot = () => {
   if (unreadable) throw new Error('no snapshot');
   return { strings: ['main', 'closed'], documents: [{ frameId: 0, nodes: {
@@ -312,6 +356,7 @@ export function change(what, id, value, type) {
     body.add(E('div', {}, [E('input', { 'aria-label': 'Find' }, []), E('button', {}, ['Search']),
       E('a', { href: '/login' }, ['Log in'])]));
   }
+  if (what === 'rule') rule(id);
   if (what === 'unreadable') unreadable = true;
   if (what === 'attr') byId[id].attrs.title = value;
   if (what === 'inner') byId[id].childNodes[0].childNodes[0].childNodes[0].textContent = value;
@@ -445,7 +490,8 @@ check("...and changes nothing else: the page is listed, nothing refused", seen["
 top = dict(seen["frames"][0])
 fields = top.pop("fields")
 check("the read frame reports its title, address and password field",
-      top == {"url": "https://example.org/", "title": "A page", "read": True, "shown": True, "parent": None}
+      top == {"url": "https://example.org/", "title": "A page", "read": True, "shown": True, "parent": None,
+              "password_page": False}
       and [f for f in fields if f["type"] == "password"] == [{"type": "password", "autocomplete": "current-password"}], seen["frames"][0])
 check("no box on this page is named for a stop word", not any("words" in f for f in fields), fields)
 
@@ -480,6 +526,58 @@ for what, stopped in (("header", False), ("search", False), ("required", False),
     said = [f["words"] for f in boxes(r["results"][-1]) if f.get("words")]
     check(f"{what}: {'the box says password' if stopped else 'no box says a stop word'}",
           bool(said) is stopped, said)
+for what, stopped in (("required", True), ("show", True), ("far", True), ("sealedword", True), ("sealedbox", True),
+                      ("glued", True), ("split", True), ("one", True), ("unknown", True), ("placeholder", True),
+                      ("button", True), ("choice", True), ("styled", True), ("others", False), ("less", False),
+                      ("noword", False), ("typed", False), ("hidden", False), ("hiddenbox", False)):
+    reply = start("c", ["page", "rule", what], listing, secret=SECRET)["results"][-1]
+    check(f"password rule: {what}: {'a stop page' if stopped else 'not a stop page'}",
+          reply["ok"] and reply["frames"][0]["read"] is True and reply["frames"][0]["password_page"] is stopped,
+          reply.get("frames", reply))
+
+# The word in one frame and the box in another: only a page's shown frames count, and only yes/no comes out.
+FRAMES = r"""
+const [extension, cases] = process.argv.slice(2);
+const { frameFacts } = await import(extension + '/frames.js');
+const out = [];
+for (const { rules, shown } of JSON.parse(cases)) {
+  const inner = Object.keys(rules).filter((id) => id !== 'main');
+  const parent = (id) => (id === 'main' ? null : id === 'deep' ? 'child' : 'main');
+  globalThis.chrome = { debugger: { sendCommand: async (_t, method, p) => {
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: p.frameId };
+    if (method === 'Runtime.evaluate') {
+      if (p.expression.includes('"frameBoxes"')) return { result: { objectId: `boxes of ${p.contextId}` } };
+      if (p.expression.includes('"passwordRule"')) return { result: { value: rules[p.contextId] } };
+      return { result: { value: p.expression === 'document.title' ? '' : [] } };
+    }
+    if (method === 'Runtime.getProperties') return { result: inner.filter((id) => `boxes of ${parent(id)}` === p.objectId)
+      .map((id, i) => ({ name: String(i), value: { objectId: id } })) };
+    if (method === 'DOM.describeNode') return { node: { frameId: p.objectId, attributes: [] } };
+    return { result: { value: shown[p.objectId] ?? true } };
+  } } };
+  const frames = new Map(Object.keys(rules).map((id) => [id, { id, sessionId: '', parentId: parent(id), url: '' }]));
+  out.push((await frameFacts({ tabId: 1 }, frames, [])).frames[0].password_page);
+}
+console.log(JSON.stringify(out));
+"""
+(SCRATCH / "frames.mjs").write_text(FRAMES)
+WORD, BOX, NONE = {"word": True, "box": False}, {"word": False, "box": True}, {"word": False, "box": False}
+split = (
+    ("the word on the page, the box in a frame", {"main": WORD, "child": BOX}, {}, True),
+    ("the word in a frame, the box on the page", {"main": BOX, "child": WORD}, {}, True),
+    ("the word and box in two frames", {"main": NONE, "child": WORD, "other": BOX}, {}, True),
+    ("the word in a frame in a frame", {"main": BOX, "child": NONE, "deep": WORD}, {}, True),
+    ("the word in a hidden frame", {"main": BOX, "child": WORD}, {"child": False}, False),
+    ("the word in a frame inside a hidden frame", {"main": BOX, "child": NONE, "deep": WORD}, {"child": False}, False),
+    ("only the word, anywhere", {"main": WORD, "child": WORD}, {}, False),
+)
+done = subprocess.run(["node", str(SCRATCH / "frames.mjs"), extension.as_uri(),
+                       json.dumps([{"rules": rules, "shown": shown} for _, rules, shown, _ in split])],
+                      capture_output=True, text=True, timeout=60, check=False)
+got = json.loads(done.stdout or "[]")
+for i, (what, _, _, stopped) in enumerate(split):
+    check(f"password rule: {what}: {'a stop page' if stopped else 'not a stop page'}",
+          got[i:i + 1] == [stopped], (got, done.stderr[-300:]))
 r = start("c", ["page", "entries"], listing, secret=SECRET)
 said = " | ".join(f.get("words", "") for f in boxes(r["results"][-1])).split(" | ")
 check("the extension finds every entry of the stop list, in every script", not set(STOP) - set(said), set(STOP) - set(said))

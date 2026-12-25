@@ -365,6 +365,53 @@ export function pageAgent(element, operation, x, y) {
     return { inside: chain.some((node) => node.item), chain };
   }
 
+  // The password rule, on top of the box checks: is the word "password" on show in this frame, and is a
+  // one-line plain text box? Only these two yes/nos leave. Words in something you write in don't count.
+  if (operation === 'passwordRule') {
+    const found = { word: false, box: false };
+    const says = (text) => /(?<!\p{L})passwords?(?!\p{L})/u.test(fold(text));
+    const sized = (rects) => [...rects].some((r) => r.width > 0 && r.height > 0);
+    let run = ''; // what the page draws in one line, so a word split over several elements still counts
+    const piece = (text) => { found.word ||= says(text); run += text; };
+    const flush = () => { found.word ||= says(run); run = ''; };
+    const walk = (node, parent, typing) => {
+      if (node.nodeType === 3) {
+        if (typing || getComputedStyle(parent).visibility !== 'visible') return;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        if (sized(range.getClientRects())) piece(node.textContent);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const style = getComputedStyle(node);
+      // An element with no box of its own (display: contents) can still show what is inside it.
+      if (style.display !== 'contents' && !node.checkVisibility({ opacityProperty: true })) return;
+      const apart = node.localName === 'br' || !/^(inline|contents|ruby)/.test(style.display);
+      if (apart) flush();
+      const visible = style.visibility === 'visible';
+      if (visible && !typing) for (const text of drawnBy(node)) piece(text);
+      if (node.matches('input,textarea,select')) {
+        if (!visible || !sized(node.getClientRects())) return;
+        if (node.localName === 'select') {
+          const choices = node.multiple || node.size > 1 ? node.options : node.selectedOptions;
+          for (const choice of choices) piece(` ${choice.textContent} `);
+        } else if (node.localName === 'input' && ['button', 'submit', 'reset'].includes(node.type)) {
+          piece(` ${node.value} `);
+        } else {
+          if (node.localName === 'input' && node.type === 'text' && !masked(node)) found.box = true;
+          if (!node.value) piece(` ${node.getAttribute('placeholder') || ''} `);
+        }
+      } else {
+        const written = typing || node.isContentEditable || node.matches(claims('textbox', 'searchbox'));
+        for (const child of [...(shadowOf(node)?.childNodes || []), ...node.childNodes]) walk(child, node, written);
+      }
+      if (apart) flush();
+    };
+    walk(document.documentElement, null, false);
+    flush();
+    return found;
+  }
+
   // The boxes the page draws, on screen or not: kind, autofill hint, and for a text box the stop words
   // among its own names and, if it is a plain one (what a shown password is), the words beside it.
   if (operation === 'fields') {

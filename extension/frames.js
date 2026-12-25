@@ -110,6 +110,7 @@ export async function frameFacts(task, frames, stop) {
   const index = new Map();
   const unread = [];
   const drawn = new Map();
+  const rules = new Map(); // per frame: the password rule's two yes/nos
   for (const frame of frames.values()) {
     const fact = { url: frame.url.slice(0, 2000), title: '', fields: [], read: !frame.dark, shown: true, parent: null };
     const at = facts.push(fact) - 1;
@@ -119,6 +120,7 @@ export async function frameFacts(task, frames, stop) {
         { contextId: await world(task, frame), expression: 'document.title', returnByValue: true }, frame.sessionId);
       fact.title = String(result.value ?? '').slice(0, 500);
       fact.fields = await inFrame(task, frame, 'fields', stop);
+      rules.set(frame.id, await inFrame(task, frame, 'passwordRule'));
       for (const objectId of await entries(task, frame.sessionId, await inFrame(task, frame, 'frameBoxes'))) {
         const { node } = await send(task, 'DOM.describeNode', { objectId }, frame.sessionId);
         const shown = await onElement(task, frame.sessionId, objectId, 'drawn');
@@ -137,6 +139,10 @@ export async function frameFacts(task, frames, stop) {
     fact.parent = index.get(frame.parentId) ?? null;
     fact.shown = drawn.get(frame.id) ?? true; // not known: treated as shown
   }
+  // The word may be in one frame and the box in another. A frame the page doesn't show counts for neither.
+  const onShow = (frame) => !frame || (drawn.get(frame.id) !== false && onShow(frames.get(frame.parentId)));
+  const seen = [...frames.values()].filter(onShow).map((frame) => rules.get(frame.id));
+  if (facts.length) facts[0].password_page = seen.some((r) => r?.word) && seen.some((r) => r?.box);
   return { frames: [...facts, ...unread], index };
 }
 

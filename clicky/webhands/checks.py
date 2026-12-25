@@ -215,6 +215,12 @@ def _check_frames(frames: object, at: object) -> None:
             raise Refused("unchecked")
         if any(_private_field(field) for field in fields) and not hidden:
             raise Refused("stop_page")
+    # The word "password" on show anywhere and a plain text box on show: the extension's one yes/no.
+    password_page = frames[0].get("password_page")
+    if password_page is True:
+        raise Refused("stop_page")
+    if password_page is not False:
+        raise Refused("unchecked")
     if dark:
         raise Refused("unchecked")  # a frame on show that wasn't read could hold a password box
     if hidden_hit:

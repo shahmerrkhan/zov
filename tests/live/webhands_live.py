@@ -194,6 +194,18 @@ if(k=='deep'){let d=at;for(let i=0;i<1500;i++)d=d.appendChild(document.createEle
 if(k=='shown')at.innerHTML='<button>Go on</button><div><input><button aria-label="Show password">&#128065;</button></div>';
 if(k=='header')at.innerHTML='<div><input type=search aria-label=Find><button>Go on</button> <a href=/p>Log in</a></div>';
 if(k=='frame')at.innerHTML='<button>Go on</button><iframe src="http://localhost:%(port)d/sealed?k=nested"></iframe>';
+const box='<input aria-label=Name>', go='<button>Go on</button>';
+const child=(q)=>'<iframe src="http://localhost:%(port)d/sealed?k='+q+'" style="height:80px"></iframe>';
+if(k=='required')at.innerHTML=go+'<div><label>Password</label> '+box+' <span>Required</span></div>';
+if(k=='toggle')at.innerHTML=go+'<div><span>Password</span> '+box+' <span>Show</span></div>';
+if(k=='far')at.innerHTML=go+'<p>Forgot your password?</p><div style="height:4000px"></div><div>'+box+'</div>';
+if(k=='sealedword'){at.innerHTML=go+box;part(at,'<p>Passwords</p>');}
+if(k=='wordframe')at.innerHTML=go+box+child('word');
+if(k=='boxframe')at.innerHTML=go+'<p>Password</p>'+child('box');
+if(k=='word')at.innerHTML='<p>Password</p>';
+if(k=='box')at.innerHTML=box;
+if(k=='others')at.innerHTML=go+'<p>Password</p><input type=search aria-label=Find><input type=email aria-label=Mail><textarea></textarea>';
+if(k=='noword')at.innerHTML=go+box+'<p style="display:none">password</p><textarea>password</textarea><div contenteditable>password</div>';
 if(k=='later'){at.innerHTML='<button id=grow>Grow</button>';
   grow.onclick=()=>part(document.body,'<button id=late>Late button</button>');}
 say('ready',k);
@@ -554,6 +566,15 @@ def sealed(run):
         numbers, out = page(k)
         code, out = run.say("click", str(numbers.get("Go on", 999)))
         run.check(f"sealed: {k}: a password box stops the page", code == 1 and "This part is yours" in out, out)
+    for k in ("required", "toggle", "far", "sealedword", "wordframe", "boxframe"):
+        numbers, out = page(k)
+        mark = len(LOG)
+        code, out = run.say("click", str(numbers.get("Go on", 999)))
+        run.check(f"password rule: {k}: stops the page", code == 1 and "This part is yours" in out, out)
+    for k in ("others", "noword"):
+        numbers, out = page(k)
+        code, out = run.say("click", str(numbers.get("Go on", 999)))
+        run.check(f"password rule: {k}: stops nothing", code == 0, out)
     numbers, out = page("header")
     code, out = run.say("click", str(numbers.get("Go on", 999)))
     run.check("sealed: a search box beside a Log in link stops nothing", code == 0, out)

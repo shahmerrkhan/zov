@@ -116,7 +116,8 @@ def thing(n, label="", role="button", **more):
                  "full": {"label": len(label), "visible": len(label)}, "frame": 0}, **more)
 
 
-MAIN = {"url": "https://example.org/page", "title": "A page", "fields": [], "read": True, "parent": None}
+MAIN = {"url": "https://example.org/page", "title": "A page", "fields": [], "read": True, "parent": None,
+        "password_page": False}
 
 
 def part(**more):
@@ -340,6 +341,12 @@ async def stop_pages(zov, chrome):
         for item, cmd in ((button, "click"), (box, "type")):
             reached, r = await attempt(item, *stops[what], cmd=cmd)
             check(f"stop page: {what}: no {cmd}", not reached and "This part is yours" in r["text"], r)
+    for item, cmd in ((button, "click"), (box, "type")):  # the extension's yes/no for the password rule
+        reached, r = await attempt(item, dict(MAIN, password_page=True), cmd=cmd)
+        check(f"stop page: \"password\" and a plain text box: no {cmd}", not reached and "This part is yours" in r["text"], r)
+    for what, answer in (("no answer", None), ("an answer that isn't yes or no", "no")):
+        reached, r = await attempt(button, dict(MAIN, password_page=answer))
+        check(f"the password rule gave {what}: no click", not reached and "couldn't check" in r["text"], r)
     fine = {"an ordinary page": [MAIN], "an ordinary search box": [dict(MAIN, fields=[dict(field("search"), words="Search Go")])],
             "a frame that isn't shown and can't be read": [MAIN, frame(shown=False, read=False)],
             "a word only in the site's name or the question part": [dict(MAIN, url="https://payment.example/news?next=login#login")],
