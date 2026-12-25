@@ -34,6 +34,28 @@ def readable(text: object) -> bool:
     return isinstance(text, str) and any(unicodedata.category(c)[0] in "LNPS" for c in text)
 
 
+# Letters that draw nothing at all (Hangul fillers). Every other invisible character has the category Cf.
+_BLANK_LETTERS = "\u115f\u1160\u3164\uffa0"
+# Alphabets with letters that look the same.
+_ALIKE = ("LATIN", "CYRILLIC", "GREEK", "COPTIC", "ARMENIAN", "CHEROKEE")
+
+
+def as_read(*texts: str) -> list[str]:
+    """The texts, and each one again as the eye reads it: without characters that can't be seen, which
+    would hide a word from a word list ("De-lete" with an invisible hyphen)."""
+    seen = ["".join(c for c in text if unicodedata.category(c) != "Cf" and c not in _BLANK_LETTERS) for text in texts]
+    return [*texts, *(new for new, text in zip(seen, texts, strict=True) if new != text)]
+
+
+def _look_alike(text: str) -> bool:
+    """Does one word mix alphabets whose letters look the same? Then it may not say what it seems to.
+    Two letters are a unit (a Greek "mu" before "m")."""
+    for word in re.findall(r"[^\W\d_]{3,}", unicodedata.normalize("NFKC", "".join(as_read(text)[-1:]))):
+        if len({name for c in word for name in _ALIKE if unicodedata.name(c, "").startswith(name)}) > 1:
+            return True
+    return False
+
+
 def names(item: dict) -> list[str]:
     """Every readable text that names the item."""
     texts = item.get("texts")
@@ -144,7 +166,7 @@ def check_page(look: dict) -> None:
     moment: its title, its address and the fields it shows, on screen or not; then the item itself."""
     _check_frames(look.get("frames"), look.get("frame"))
     texts = look.get("texts") if isinstance(look.get("texts"), dict) else {}
-    if words.blocked_page_hits(str(look.get("label") or ""), *(str(text or "") for text in texts.values())):
+    if words.blocked_page_hits(*as_read(str(look.get("label") or ""), *(str(text or "") for text in texts.values()))):
         raise Refused("stop_item")
 
 
@@ -159,7 +181,7 @@ def _check_frames(frames: object, at: object) -> None:
     hidden_hit = False
     for i, frame in enumerate(frames):
         hidden = any(f.get("shown") is False for f in _holders(frames, i))
-        if words.blocked_page_hits(str(frame.get("title") or ""), _address_words(frame.get("url"))):
+        if words.blocked_page_hits(*as_read(str(frame.get("title") or ""), _address_words(frame.get("url")))):
             if not hidden:
                 raise Refused("stop_page")
             hidden_hit = True
@@ -218,12 +240,12 @@ def question(look: dict) -> tuple[str, str, str] | None:
         raise Refused("no_ask_words")
     every = [str(text) for text in (look.get("texts") or {}).values() if text]
     said = [*names(look), str(look.get("label") or ""), *every]
-    found = next(((family, text) for family in FAMILIES for text in said if words.hits([text], asks[family])), None)
+    found = next(((family, text) for family in FAMILIES for text in said if words.hits(as_read(text), asks[family])), None)
     if found is None:
-        cut = next((text for text in said if len(text) >= TEXT_CUT), None)
-        if cut is None:
+        cut = next((text for text in said if len(text) >= TEXT_CUT or _look_alike(text)), None)
+        if cut is None and look.get("unread") is not True:
             return None
-        found = ("", cut)
+        found = ("", cut or str(look.get("label") or "") or "a button")
     family, matched = found
     name = _plain((names(look) or [matched])[0], 60)
     also = "" if _plain(matched, 60) == name else f" ({_plain(matched, 60)})"
@@ -323,10 +345,10 @@ def for_model(reply: dict) -> list[ModelItem]:
     frames, items = reply.get("frames"), reply.get("items")
     try:
         _check_frames(frames, 0)
-        if check.title_category(str(frames[0].get("title") or "")) or check.address_category(str(frames[0].get("url") or "")):
+        if any(check.title_category(t) for t in as_read(str(frames[0].get("title") or ""))) or check.address_category(str(frames[0].get("url") or "")):
             return []
         private = {i for i, frame in enumerate(frames) if check.address_category(str(frame.get("url") or ""))
-                   or check.text_category(str(frame.get("title") or ""))}
+                   or check.text_category(*as_read(str(frame.get("title") or "")))}
         shown = []
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict) or type(item.get("n")) is not int or not isinstance(item.get("texts"), dict):
@@ -337,7 +359,7 @@ def for_model(reply: dict) -> list[ModelItem]:
             # The texts as they are, before anything is hidden in them. The label is cut short, so a number or
             # address in it may be cut too: the longer texts are looked at as well.
             raw = str(item.get("label") or "")
-            if check.text_category(raw, *(str(text or "") for text in item["texts"].values())):
+            if check.text_category(*as_read(raw, *(str(text or "") for text in item["texts"].values()))):
                 continue
             label = gate.label(gate.cleared(raw))
             if label is None:

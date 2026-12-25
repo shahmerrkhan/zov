@@ -319,6 +319,7 @@ async def stop_pages(zov, chrome):
     stops = {
         "a checkout title": [dict(MAIN, title="Checkout - Shop")],
         "a sign-in title in another language": [dict(MAIN, title="Anmelden")],
+        "a sign-in title with an invisible hyphen": [dict(MAIN, title="Pass\u00adword")],
         "a payment address": [dict(MAIN, url="https://shop.example/payment/3")],
         "a coded address": [dict(MAIN, url="https://x.example/sign%2Din")],
         "a route after #": [dict(MAIN, url="https://x.example/#/checkout")],
@@ -416,6 +417,18 @@ async def ask_first(zov, chrome):
     check("a bare submit input asks", not reached and asked and "submit" in asked[0][0], asked)
     reached, r, asked = await attempt(thing(1, "word " * 100))
     check("a text too long to have been read to its end asks", not reached and len(asked) == 1, asked)
+    for what, label in {"a soft hyphen": "De\u00adlete", "a zero-width space": "De\u200blete", "a joiner": "Se\u200cnd",
+                        "a soft hyphen in another language": "L\u00f6\u00adschen", "an invisible letter": "De\u3164lete",
+                        "a Cyrillic letter that looks the same": "D\u0435lete", "a Greek one": "Send m\u03bfre"}.items():
+        reached, r, asked = await attempt(thing(1, label))
+        check(f"{what} inside the word: still asks", not reached and len(asked) == 1, (r, asked))
+    reached, r, asked = await attempt(thing(1, "Fine", unread=True))
+    check("words in it that couldn't be read: asks", not reached and asked and "\u201cFine\u201d" in asked[0][0], asked)
+    reached, r, asked = await attempt(thing(1, "10 \u00b5m"))
+    check("a unit is no trick", reached and not asked, asked)
+    for label in ("\u041f\u0440\u0438\u0432\u0435\u0442", "T\u30b7\u30e3\u30c4", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "Zoom-\u0437\u0432\u043e\u043d\u043e\u043a"):
+        reached, r, asked = await attempt(thing(1, label))
+        check(f"an ordinary word in another alphabet is just clicked: {label!r}", reached and not asked, (r, asked))
     hand = {"under": {"inside": True, "uncovered": True, "chain": [part(item=True, cursor="pointer")]}}
     reached, r, asked = await attempt(thing(1, "Delete", "clickable"), looks=hand)
     check("a homemade Delete box asks, and no means no click", not reached and len(asked) == 1, asked)
@@ -859,7 +872,7 @@ def model_list():
                                                                   (3, "clickable", "Row", False)], got)
     check("...its names are text the privacy gate cleared", all(type(i.label) is gate.ClearedText for i in got))
     card = "4111 1111 1111 1111"
-    for what, item in {"a card number": thing(1, f"Card {card}"), "a private word": thing(1, "My password"),
+    for what, item in {"a card number": thing(1, f"Card {card}"), "a private word": thing(1, "My password"), "a private word with an invisible hyphen": thing(1, "My pass\u00adword"),
                        "a card number only in a longer text": thing(1, "Row", texts={"visible": "x " * 60 + card}),
                        "a card number the short name cuts": dict(thing(1, "y" * 68 + f" {card}"), label=("y" * 68 + f" {card}")[:80])}.items():
         got = see({"items": [item, thing(2, "Next")], "frames": [main_page]})

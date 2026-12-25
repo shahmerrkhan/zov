@@ -6,11 +6,13 @@ export function pageAgent(element, operation, x, y) {
     + 'combobox,textbox,searchbox,treeitem';
   const BY_ARIA = { button: 'button', link: 'link', checkbox: 'checkbox', radio: 'radio button', tab: 'tab',
     menuitem: 'menu item', menuitemcheckbox: 'menu item', menuitemradio: 'menu item', option: 'option',
-    switch: 'switch', textbox: 'text box', searchbox: 'text box' };
+    switch: 'switch' }; // claiming to be a text box doesn't make it one: only something you can write in is
   const TYPED = ['', 'text', 'search', 'email', 'url', 'tel', 'number'];
   // What these hold is yours, not the page's: it is never among the words reported.
-  const BOXES = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),'
-    + '[role=textbox],[role=searchbox],[role=combobox]';
+  // (A real button or link that only claims to be a box holds the page's words, and those count.)
+  const claims = (...roles) => roles.map((r) => `[role=${r}]:not(button):not(summary):not(a)`).join(',');
+  const BOXES = `input,textarea,select,[contenteditable]:not([contenteditable="false"]),${
+    claims('textbox', 'searchbox')},[role=combobox]`;
   const up = (node) => node.assignedSlot || node.parentNode || node.host;
 
   const editable = (el) => el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable);
@@ -44,7 +46,7 @@ export function pageAgent(element, operation, x, y) {
   function typed(el) {
     for (let node = up(el); node; node = up(node)) {
       if (node.nodeType === 1 && (node.isContentEditable
-        || ['textbox', 'searchbox'].includes(node.getAttribute('role')))) return true;
+        || node.matches(claims('textbox', 'searchbox')))) return true;
     }
     return false;
   }
@@ -82,19 +84,66 @@ export function pageAgent(element, operation, x, y) {
     return clean(words(el, true)) || clean(pictured(el));
   }
 
-  // Names of the icons and pictures inside an item.
+  // Words the page draws around an element from its style sheet, not from its text.
+  function drawnBy(el) {
+    return ['::before', '::after'].flatMap((side) => ((getComputedStyle(el, side).content || '')
+      .match(/"(?:[^"\\]|\\.)*"/g) || []).map((s) => s.slice(1, -1).replace(/\\(.)/g, '$1')));
+  }
+
+  // ...left out when a box is inside: some pages keep a copy of what you type there (`unread` tells).
+  const styled = (el) => (holds(el) || el.querySelector(BOXES) ? [] : drawnBy(el));
+  const mirrors = (root) => Boolean(root.querySelector(BOXES)); // a component with a box may do the same
+
+  // The words inside a web component, which the element's own text leaves out. Never what a box holds.
+  function component(root) {
+    if (mirrors(root)) return '';
+    let out = '';
+    for (const node of root.childNodes) {
+      if (node.nodeType === 3) out += node.textContent;
+      if (node.nodeType !== 1 || ['style', 'script'].includes(node.localName) || holds(node)) continue;
+      out += ` ${component(node)} ${node.shadowRoot ? component(node.shadowRoot) : ''} `;
+    }
+    return out;
+  }
+
+  // Names of the icons and pictures inside an item, and the words only the eye finds there.
   function inner(el) {
     if (holds(el)) return '';
-    const found = [];
+    const found = [...styled(el), el.shadowRoot ? component(el.shadowRoot) : ''];
     for (const root of [el, el.shadowRoot]) {
       for (const node of root ? everything(root) : []) {
         if (typed(node)) continue;
+        found.push(...styled(node), node.shadowRoot && !holds(node) ? component(node.shadowRoot) : '');
         found.push(node.getAttribute('aria-label'), node.getAttribute('title'),
           node.localName === 'img' ? node.getAttribute('alt') : '',
           node.localName === 'title' ? node.textContent : '');
       }
     }
     return [...new Set(found.map(clean).filter(Boolean))].join(' ');
+  }
+
+  // A label presses the control it stands for, even one the page hides: that one's words count too.
+  function behind(el) {
+    const control = el.closest('label')?.control;
+    if (!control || control === el) return '';
+    const button = control.localName === 'input' && ['button', 'submit', 'reset', 'image'].includes(kind(control));
+    return [name(control), words(control, false), inner(control), control.getAttribute('title'), control.getAttribute('name'),
+      button ? control.getAttribute('value') || kind(control) : ''].join(' ');
+  }
+
+  // What a homemade dropdown shows. Only for judging: it is no part of the name.
+  const shown = (el) => [el, ...everything(el)].filter((node) => node.getAttribute('role') === 'combobox'
+    && !node.isContentEditable && !node.matches('input,textarea,select')).map(component).join(' ');
+
+  // Are there words here that Zov doesn't get to judge? They sit where typed text may be too, or where no
+  // extension can look. Zov asks before it presses such a thing.
+  function unread(el) {
+    if (el.matches('input,textarea,select') || el.isContentEditable) return false;
+    return [el, ...everything(el)].some((node) => (node.matches(claims('textbox', 'searchbox')) && !node.isContentEditable
+        && !node.matches('input,textarea'))
+      || (node.shadowRoot && mirrors(node.shadowRoot))
+      || (!holds(node) && node.querySelector(BOXES) && drawnBy(node).some((s) => clean(s)))
+      || (node.localName.includes('-') && !node.shadowRoot && !node.childNodes.length));
   }
 
   // Every text an item carries, kind by kind.
@@ -109,7 +158,7 @@ export function pageAgent(element, operation, x, y) {
         ? el.getAttribute('value') : '',
       alt: el.getAttribute('alt'),
       name: el.getAttribute('name'),
-      description: `${el.getAttribute('aria-description') || ''} ${referenced(el, 'aria-describedby')}`,
+      description: `${el.getAttribute('aria-description') || ''} ${referenced(el, 'aria-describedby')} ${behind(el)} ${shown(el)}`,
       inner: inner(el),
     };
     return Object.fromEntries(['label', 'visible', 'title', 'value', 'alt', 'name', 'description', 'inner']
@@ -119,7 +168,8 @@ export function pageAgent(element, operation, x, y) {
   const value = (el) => ('value' in el && !editable(el) ? el.value : el.textContent);
 
   // Is it something you write or choose in, so that "empty or filled" means anything?
-  const fillable = (el) => ['text box', 'password box', 'dropdown'].includes(role(el)) || (el.localName === 'input'
+  const fillable = (el) => ['text box', 'password box', 'dropdown'].includes(role(el))
+    || el.matches('[role=textbox],[role=searchbox]') || (el.localName === 'input'
     && !['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'range', 'color', 'hidden'].includes(kind(el)));
 
   function topAt(px, py) {
@@ -209,7 +259,7 @@ export function pageAgent(element, operation, x, y) {
   if (operation === 'describe') {
     const whole = name(element);
     return { connected: element.isConnected, role: role(element), label: whole.slice(0, 80),
-      input: element.localName === 'input' ? kind(element) || 'text' : '', texts: texts(element),
+      input: element.localName === 'input' ? kind(element) || 'text' : '', texts: texts(element), unread: unread(element),
       full: { label: whole.length, visible: clean(words(element, true)).length }, point: point(element),
       filled: fillable(element) && value(element).trim() !== '' };
   }

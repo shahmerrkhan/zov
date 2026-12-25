@@ -205,11 +205,27 @@ if (S) {
   put('dialogsend', E('button', {}, ['Go on'])).rect = rect(41);
   byId.list.childNodes[0].add(byId.dialogsend);
   for (const box of [byId.row, byId.dialog, byId.list]) box.rect = null;
+  put('fake', E('button', { role: 'textbox', 'aria-label': 'Fake box' }, ['Wipe all']));
+  put('drawn', E('button', { 'aria-label': 'Drawn' }, [E('i', {}, [], { before: '"Dele" counter(x) "te\\"d"' })]));
+  put('grown', E('div', { onclick: '', 'aria-label': 'Grown' }, [E('textarea', {}, [])], { after: `"${S}-copy"` }));
+  put('part', E('button', { 'aria-label': 'Part' }, []));
+  const inside = E('shadow', {}, ['Remove', E('style', {}, ['zstyle']), E('b', {}, ['all'])]);
+  inside.elementFromPoint = () => null;
+  byId.part.shadowRoot = inside;
+  put('mixed', E('button', { 'aria-label': 'Mixed' }, []));
+  byId.mixed.shadowRoot = E('shadow', {}, [`${S}-copy`, E('textarea', {}, [])]);
+  byId.mixed.shadowRoot.elementFromPoint = () => null;
+  put('closed', E('button', { 'aria-label': 'Closed' }, [E('x-words', {}, [])]));
+  put('choice', E('div', { role: 'combobox', 'aria-label': 'Choice' }, ['Discard']));
+  put('inlabel', E('span', { onclick: '' }, ['Sure']));
+  byId.inlabel.closest = (s) => (s === 'label' ? { control: hidden } : null);
+  const hidden = E('button', { name: 'wipe' }, ['Erase it']);
+  put('stands', E('label', { onclick: '' }, ['Go there'], { control: hidden }));
   put('frame', E('iframe', { src: 'https://other.example/pay' }, [], { frameId: 'never-connected' }));
 }
 const location = { href: 'https://example.org/' };
 export const run = (code) => new Function('location', 'document', 'getComputedStyle', 'innerWidth', 'innerHeight', code)(
-  location, document, (el) => ({ cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
+  location, document, (el, side) => (side ? { content: el[side.slice(2)] ?? 'none' } : { cursor: 'default', display: 'block', visibility: 'visible', webkitTextSecurity: 'none', ...el.style }),
   1000, 1000);
 export function mouse({ type, x, y }) {
   if (type === 'mousePressed') active = document.elementFromPoint(x, y);
@@ -317,6 +333,19 @@ icon = [i for i in seen["items"] if "Delete" in i["texts"]["inner"]]
 check("names of icons and pictures inside a button count as its texts",
       len(icon) == 1 and icon[0]["role"] == "button" and {"Delete", "bin", "trash-can"} <= set(icon[0]["texts"]["inner"].split()),
       icon)
+check("a button that claims to be a text box is a button", items["Fake box"]["role"] == "button"
+      and items["Fake box"]["texts"]["visible"] == "Wipe all", items["Fake box"])
+check("words drawn by the style sheet count", "Dele te\"d" in items["Drawn"]["texts"]["inner"], items["Drawn"]["texts"])
+check("...but never next to a box, where they may repeat what you type", SECRET not in json.dumps(items["Grown"]), items["Grown"])
+check("words inside a web component count, not its styles or boxes", "Remove all" in items["Part"]["texts"]["inner"]
+      and "zstyle" not in json.dumps(items["Part"]) and SECRET not in json.dumps(items["Part"]), items["Part"]["texts"])
+check("words Zov can't be given are told as unread, and only then", {k for k, i in items.items() if i["unread"]}
+      == {"Custom", "Grown", "Mixed", "Closed"} and SECRET not in json.dumps(items), {k: i["unread"] for k, i in items.items()})
+check("what a homemade dropdown shows is judged, but isn't its name", "Discard" in items["Choice"]["texts"]["description"]
+      and items["Choice"]["label"] == "Choice", items["Choice"])
+check("a thing inside a label carries the hidden button's words too", "Erase it" in items["Sure"]["texts"]["description"], items["Sure"])
+check("a label carries the words of the hidden button it presses", "Erase it" in items["Go there"]["texts"]["description"],
+      items["Go there"]["texts"])
 wrap = [i for i in seen["items"] if i["label"] == "Reply"]
 check("a clickable thing around a draft is named by the page's words only",
       len(wrap) == 1 and wrap[0]["texts"]["visible"] == "Reply", wrap)

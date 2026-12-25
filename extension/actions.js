@@ -38,7 +38,7 @@ async function list() {
         const n = items.length + 1;
         t.items.set(n, { frameId: frame.id, sessionId: frame.sessionId, objectId, role: seen.role, label: seen.label,
           words: wording(seen) });
-        items.push({ n, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
+        items.push({ n, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts, unread: seen.unread,
           full: seen.full, frame: facts.index.get(frame.id) });
       }
     } catch (failure) {
@@ -50,7 +50,7 @@ async function list() {
 }
 
 // All that an item said about itself, to tell whether any of it changed.
-const wording = (seen) => JSON.stringify([seen.input, seen.texts, seen.full]);
+const wording = (seen) => JSON.stringify([seen.input, seen.texts, seen.full, seen.unread]);
 
 // Number n, only if it is still the same thing and really on top at the spot we would click.
 async function locate(t, n) {
@@ -119,7 +119,7 @@ async function peek({ n }) {
   const { frame, item } = spot;
   const opensTab = await onElement(t, item.sessionId, item.objectId, 'opensTab');
   return { opens_tab: opensTab, role: seen.role, label: seen.label, filled: seen.filled, input: seen.input, texts: seen.texts,
-    full: seen.full, same: before?.n === n && before.state === state, under, frame: facts.index.get(frame.id), frames: facts.frames };
+    full: seen.full, unread: seen.unread, same: before?.n === n && before.state === state, under, frame: facts.index.get(frame.id), frames: facts.frames };
 }
 
 // The spot Zov has just looked at and judged, and only while nothing there has changed since.
